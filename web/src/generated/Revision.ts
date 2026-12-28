@@ -3,4 +3,4 @@
 /**
  * 让 AI 改已有的一篇，改法。
  */
-export type Revision = { "kind": "continue", asked: string, } | { "kind": "update", } | { "kind": "rewrite", asked: string | null, } | { "kind": "comments", };
+export type Revision = { "kind": "continue", asked: string, } | { "kind": "update", } | { "kind": "rewrite", asked: string | null, } | { "kind": "comments", } | { "kind": "entries", entries: Array<string>, };

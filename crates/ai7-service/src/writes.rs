@@ -14,7 +14,7 @@ use ai7_protocol::{
     error::ServiceError,
     ids::{BookId, ManuscriptId, RequestId, ServiceEpoch, WriteId},
     message::Outcome,
-    ops::WriteOp,
+    ops::{WriteOp, layers::LayerOf},
     write::{Interruption, WriteProgress, interrupted_write},
 };
 use ai7_store::{
@@ -31,6 +31,7 @@ use crate::{
     log::{self, Entry},
     manuscript, marks,
     r3::{asides, documents, review, rules, settings, tasks},
+    r4,
     startup::{self, Opened},
     trial::Trial,
     versions,
@@ -212,7 +213,35 @@ fn home_of(
         | WriteOp::RenamePerson(_)
         | WriteOp::ShelveBook(_)
         | WriteOp::ChooseScheme(_)
-        | WriteOp::ChangeSettings(_) => return Ok(Home::Library),
+        | WriteOp::ChangeSettings(_)
+        | WriteOp::SkipKind(_)
+        | WriteOp::SaveEvaluation(_)
+        | WriteOp::ChangeEvaluation(_)
+        | WriteOp::SaveOutcomes(_)
+        | WriteOp::ConfirmWords(_)
+        | WriteOp::ChangeWordList(_)
+        | WriteOp::ChangeExample(_)
+        | WriteOp::SaveSkillDraft(_)
+        | WriteOp::DiscardSkillDraft(_)
+        | WriteOp::KeepSkill(_)
+        | WriteOp::ChangeSkill(_)
+        | WriteOp::SaveScheme(_)
+        | WriteOp::RemoveScheme(_)
+        | WriteOp::ChangeHabit(_)
+        | WriteOp::SwitchLearning(_)
+        | WriteOp::DecideCard(_)
+        | WriteOp::RollBack(_)
+        | WriteOp::SaveSeries(_)
+        | WriteOp::ChangeMembers(_)
+        | WriteOp::RemoveSeries(_)
+        | WriteOp::SettleConflict(_)
+        | WriteOp::GrantReuse(_)
+        | WriteOp::CorrectVolume(_)
+        | WriteOp::ChangePools(_)
+        | WriteOp::ConfirmAddress(_)
+        | WriteOp::ChangeSearch(_)
+        | WriteOp::ChangeLogin(_)
+        | WriteOp::SwitchUpkeep(_) => return Ok(Home::Library),
         WriteOp::CommitEdit(asked) => asked.manuscript,
         WriteOp::Undo(asked) => asked.manuscript,
         WriteOp::ReplaceAll(asked) => asked.manuscript,
@@ -235,6 +264,44 @@ fn home_of(
         WriteOp::SetStandard(asked) => asked.manuscript,
         WriteOp::SaveBookRules(asked) => asked.manuscript,
         WriteOp::RemoveBookRules(asked) => asked.manuscript,
+        WriteOp::ArrangeEntries(asked) => asked.manuscript,
+        WriteOp::ShelveDocument(asked) => asked.manuscript,
+        WriteOp::SetFinal(asked) => asked.manuscript,
+        WriteOp::SaveMaintenance(asked) => asked.manuscript,
+        WriteOp::SaveLayerRules(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::RemoveLayerRules(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::ConfirmClauses(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::ChangeNorm(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::ChangeMaterial(asked) => match asked.of.and_then(LayerOf::in_book) {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::SetSkillUse(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::DecideSuggestion(asked) => match asked.of.in_book() {
+            Some(manuscript) => manuscript,
+            None => return Ok(Home::Library),
+        },
+        WriteOp::SettleNote(asked) => asked.manuscript,
+        WriteOp::SaveAgreement(asked) => asked.manuscript,
+        WriteOp::DecideClaims(asked) => asked.manuscript,
+        WriteOp::ChangeConversation(asked) => asked.manuscript,
+        WriteOp::SettleProposals(asked) => asked.manuscript,
+        WriteOp::AllowSearch(asked) => asked.manuscript,
     };
     if let Some(book) = homes.get(&manuscript) {
         return Ok(Home::Book(*book));
@@ -277,6 +344,51 @@ fn change(write: &mut Write<'_>, op: &WriteOp, trial: &Trial) -> Result<(), Serv
         WriteOp::SaveBookRules(asked) => rules::save(write, asked),
         WriteOp::RemoveBookRules(asked) => rules::remove(write, asked),
         WriteOp::ChangeSettings(asked) => settings::change(write, asked),
+        WriteOp::ArrangeEntries(asked) => r4::documents::arrange(write, asked),
+        WriteOp::ShelveDocument(asked) => r4::documents::shelve(write, asked),
+        WriteOp::SkipKind(asked) => r4::documents::skip_kind(write, asked),
+        WriteOp::SaveEvaluation(asked) => r4::evaluation::save(write, asked),
+        WriteOp::ChangeEvaluation(asked) => r4::evaluation::change(write, asked),
+        WriteOp::SaveOutcomes(asked) => r4::evaluation::save_outcomes(write, asked),
+        WriteOp::SetFinal(asked) => r4::delivery::set_final(write, asked),
+        WriteOp::SaveMaintenance(asked) => r4::delivery::save_maintenance(write, asked),
+        WriteOp::SaveLayerRules(asked) => r4::rules::save_layer(write, asked),
+        WriteOp::RemoveLayerRules(asked) => r4::rules::remove_layer(write, asked),
+        WriteOp::ConfirmClauses(asked) => r4::norms::confirm(write, asked),
+        WriteOp::ChangeNorm(asked) => r4::norms::change(write, asked),
+        WriteOp::ConfirmWords(asked) => r4::words::confirm(write, asked),
+        WriteOp::ChangeWordList(asked) => r4::words::change(write, asked),
+        WriteOp::ChangeMaterial(asked) => r4::materials::change(write, asked),
+        WriteOp::ChangeExample(asked) => r4::materials::change_example(write, asked),
+        WriteOp::SaveSkillDraft(asked) => r4::skills::save_draft(write, asked),
+        WriteOp::DiscardSkillDraft(asked) => r4::skills::discard_draft(write, asked),
+        WriteOp::KeepSkill(asked) => r4::skills::keep(write, asked),
+        WriteOp::SetSkillUse(asked) => r4::skills::set_use(write, asked),
+        WriteOp::ChangeSkill(asked) => r4::skills::change(write, asked),
+        WriteOp::SaveScheme(asked) => r4::review::save_scheme(write, asked),
+        WriteOp::RemoveScheme(asked) => r4::review::remove_scheme(write, asked),
+        WriteOp::DecideSuggestion(asked) => r4::learning::decide(write, asked),
+        WriteOp::ChangeHabit(asked) => r4::learning::change_habit(write, asked),
+        WriteOp::SwitchLearning(asked) => r4::learning::switch(write, asked),
+        WriteOp::DecideCard(asked) => r4::release::decide(write, asked),
+        WriteOp::RollBack(asked) => r4::release::roll_back(write, asked),
+        WriteOp::SaveSeries(asked) => r4::series::save(write, asked),
+        WriteOp::ChangeMembers(asked) => r4::series::change_members(write, asked),
+        WriteOp::RemoveSeries(asked) => r4::series::remove(write, asked),
+        WriteOp::SettleConflict(asked) => r4::series::settle(write, asked),
+        WriteOp::GrantReuse(asked) => r4::series::grant(write, asked),
+        WriteOp::CorrectVolume(asked) => r4::series::correct(write, asked),
+        WriteOp::SettleNote(asked) => r4::returned::settle_note(write, asked),
+        WriteOp::SaveAgreement(asked) => r4::returned::save_agreement(write, asked),
+        WriteOp::DecideClaims(asked) => r4::factcheck::decide(write, asked),
+        WriteOp::ChangePools(asked) => r4::settings::change_pools(write, asked),
+        WriteOp::ConfirmAddress(asked) => r4::settings::confirm_address(write, asked),
+        WriteOp::ChangeSearch(asked) => r4::search::change(write, asked),
+        WriteOp::ChangeLogin(asked) => r4::clients::change_login(write, asked),
+        WriteOp::SwitchUpkeep(asked) => r4::upkeep::switch(write, asked),
+        WriteOp::ChangeConversation(asked) => r4::workspace::change(write, asked),
+        WriteOp::SettleProposals(asked) => r4::workspace::settle(write, asked),
+        WriteOp::AllowSearch(asked) => r4::workspace::allow_search(write, asked),
     }
 }
 

@@ -22,7 +22,10 @@ type Areas = readonly Area[];
  * 没有的，服务不会通知它变了，每次重新用到都要再问一次。
  */
 const AREAS: Record<
-  Exclude<ReadOp["name"], "versions.compare" | "versions.compare_chapter">,
+  Exclude<
+    ReadOp["name"],
+    "versions.compare" | "versions.compare_chapter" | "returned.notes"
+  >,
   Areas | undefined
 > = {
   "system.status": undefined,
@@ -83,6 +86,86 @@ const AREAS: Record<
   "settings.read": ["settings"],
   // 随软件带来的，不会变。
   "settings.providers": [],
+
+  // 能写哪几种，看有没有全书资料、在不在书系里、标没标“本书不做”。
+  "documents.kinds": ["documents", "findings", "settings", "catalog"],
+  "documents.entries": ["documents", "text"],
+  "evaluation.page": ["settings"],
+  "evaluation.versions": ["settings"],
+  "evaluation.outcomes": ["settings"],
+  // 要看各本书的评分，那些变了不通知这里。
+  "evaluation.calibration": undefined,
+  // 发稿以后稿件改没改过，跟着稿件变。
+  "delivery.finals": ["versions", "text"],
+  "delivery.preview": undefined,
+  "delivery.packages": ["versions", "text"],
+  "delivery.package": ["versions", "text"],
+  "maintenance.page": ["versions", "text"],
+  "rules.layer": ["rules"],
+  "rules.versions": ["rules"],
+  "rules.clashes": ["rules"],
+  // 条款确认以后成了规则。
+  "norms.page": ["materials", "rules"],
+  "norms.clauses": ["materials", "rules"],
+  "words.lists": ["rules"],
+  "words.entries": ["rules"],
+  "words.draft": ["rules"],
+  "materials.page": ["materials"],
+  "materials.text": ["materials"],
+  "materials.find": ["materials"],
+  // 引用它的可能在别的书里。
+  "materials.uses": undefined,
+  "examples.page": ["materials"],
+  "examples.one": ["materials"],
+  "skills.page": ["skills"],
+  "skills.one": ["skills"],
+  "skills.versions": ["skills"],
+  "skills.impact": undefined,
+  "skills.drafts": ["skills"],
+  "skills.draft": ["skills"],
+  "review.scheme_issues": ["settings", "skills"],
+  "learning.state": ["learning"],
+  "learning.suggestions": ["learning"],
+  "learning.evidence": ["learning"],
+  "learning.habits": ["learning"],
+  "learning.influences": ["learning"],
+  "release.candidates": ["learning", "skills"],
+  "release.comparison": ["learning"],
+  "release.cards": ["learning"],
+  "release.history": ["learning"],
+  "release.impact": undefined,
+  "series.one": ["catalog"],
+  "series.impact": undefined,
+  "series.conflicts": ["catalog"],
+  "series.grants": ["catalog"],
+  "series.corrections": ["catalog"],
+  // 还没有确认的返稿，和导入的预览一样。
+  "returned.chapters": undefined,
+  "returned.unplaced": undefined,
+  "returned.result": ["versions", "findings", "text"],
+  "returned.premises": ["versions", "findings", "text"],
+  "agreements.page": ["versions"],
+  "factcheck.counts": ["findings", "text"],
+  "factcheck.claims": ["findings", "text"],
+  "factcheck.claim": ["findings", "text"],
+  "search.settings": ["settings"],
+  // 每次现查这台电脑。
+  "clients.page": undefined,
+  "clients.plan": undefined,
+  "settings.quotas": ["settings"],
+  "settings.pools": ["settings"],
+  "settings.addresses": ["settings"],
+  "upkeep.state": ["settings", "tasks"],
+  "connectors.page": ["settings"],
+  "inspect.archive": undefined,
+  "inspect.candidates": ["findings"],
+  "inspect.sample": ["findings"],
+  "workspace.conversations": ["talks"],
+  "workspace.turns": ["talks"],
+  "workspace.folders": undefined,
+  "workspace.files": ["talks"],
+  "workspace.file": ["talks"],
+  "workspace.proposals": ["talks", "marks", "text"],
 };
 
 export function areasOf(op: ReadOp): Areas | undefined {
@@ -93,6 +176,11 @@ export function areasOf(op: ReadOp): Areas | undefined {
       const { old, new: now } = op.params;
       return [old, now].some(({ at }) => at === "now") ? ["text"] : [];
     }
+    case "returned.notes":
+      // 还没有确认的是预览；收下以后的，指认过、看过都会变。
+      return op.params.of.kind === "import"
+        ? undefined
+        : ["versions", "marks", "text"];
     default:
       return AREAS[op.name];
   }

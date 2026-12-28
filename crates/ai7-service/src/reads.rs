@@ -10,6 +10,8 @@ use ai7_protocol::{
     ops::{
         ReadData, ReadOp,
         credential::{CredentialAccount, CredentialStatus},
+        layers::LayerOf,
+        returned::ReturnedAt,
         system::{DataState, SystemStatus},
     },
     write::{WriteProgress, interrupted_write},
@@ -35,6 +37,7 @@ use crate::{
     manuscript, marks,
     packages::{self, Packages},
     r3::{asides, documents, findings, review, rules, settings, tasks, usage::UsageJournal},
+    r4,
     trial::Trial,
     versions,
 };
@@ -470,6 +473,256 @@ impl Reads {
             R::BookRules(asked) => book(asked.manuscript, asked, rules::page, D::BookRules),
             R::Settings => library((), settings::read, D::Settings),
             R::Providers => library((), settings::providers, D::Providers),
+
+            R::DocumentKinds(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::documents::kinds,
+                D::DocumentKinds,
+            ),
+            R::Entries(asked) => book(asked.manuscript, asked, r4::documents::entries, D::Entries),
+            R::Evaluations => library((), r4::evaluation::page, D::Evaluations),
+            R::EvaluationVersions(asked) => {
+                library(asked, r4::evaluation::versions, D::EvaluationVersions)
+            }
+            R::Outcomes(asked) => library(asked, r4::evaluation::outcomes, D::Outcomes),
+            R::Calibration(asked) => library(asked, r4::evaluation::calibration, D::Calibration),
+
+            R::Finals(asked) => book(asked.manuscript, asked, r4::delivery::finals, D::Finals),
+            R::PreviewDelivery(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::delivery::preview,
+                D::PreviewDelivery,
+            ),
+            R::Deliveries(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::delivery::packages,
+                D::Deliveries,
+            ),
+            R::Delivery(asked) => book(asked.manuscript, asked, r4::delivery::package, D::Delivery),
+            R::Maintenance(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::delivery::maintenance,
+                D::Maintenance,
+            ),
+
+            R::LayerRules(asked) => match asked.of.in_book() {
+                Some(manuscript) => {
+                    book(manuscript, asked, r4::rules::layer_in_book, D::LayerRules)
+                }
+                None => library(asked, r4::rules::layer, D::LayerRules),
+            },
+            R::RuleVersions(asked) => match asked.of.in_book() {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::rules::versions_in_book,
+                    D::RuleVersions,
+                ),
+                None => library(asked, r4::rules::versions, D::RuleVersions),
+            },
+            R::RuleClashes(asked) => match asked.of.in_book() {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::rules::clashes_in_book,
+                    D::RuleClashes,
+                ),
+                None => library(asked, r4::rules::clashes, D::RuleClashes),
+            },
+            R::Norms(asked) => match asked.of.and_then(LayerOf::in_book) {
+                Some(manuscript) => book(manuscript, asked, r4::norms::page_in_book, D::Norms),
+                None => library(asked, r4::norms::page, D::Norms),
+            },
+            R::Clauses(asked) => match asked.of.in_book() {
+                Some(manuscript) => book(manuscript, asked, r4::norms::clauses_in_book, D::Clauses),
+                None => library(asked, r4::norms::clauses, D::Clauses),
+            },
+            R::WordLists => library((), r4::words::lists, D::WordLists),
+            R::WordEntries(asked) => library(asked, r4::words::entries, D::WordEntries),
+            R::WordDraft(asked) => library(asked, r4::words::draft, D::WordDraft),
+
+            R::Materials(asked) => match asked.of.and_then(LayerOf::in_book) {
+                Some(manuscript) => {
+                    book(manuscript, asked, r4::materials::page_in_book, D::Materials)
+                }
+                None => library(asked, r4::materials::page, D::Materials),
+            },
+            R::MaterialText(asked) => match asked.of.and_then(LayerOf::in_book) {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::materials::text_in_book,
+                    D::MaterialText,
+                ),
+                None => library(asked, r4::materials::text, D::MaterialText),
+            },
+            R::FindMaterials(asked) => match asked.manuscript {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::materials::find_in_book,
+                    D::FindMaterials,
+                ),
+                None => library(asked, r4::materials::find, D::FindMaterials),
+            },
+            R::MaterialUses(asked) => match asked.of.and_then(LayerOf::in_book) {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::materials::uses_in_book,
+                    D::MaterialUses,
+                ),
+                None => library(asked, r4::materials::uses, D::MaterialUses),
+            },
+            R::Examples(asked) => library(asked, r4::materials::examples, D::Examples),
+            R::Example(asked) => library(asked, r4::materials::example, D::Example),
+
+            R::Skills(asked) => library(asked, r4::skills::page, D::Skills),
+            R::Skill(asked) => library(asked, r4::skills::one, D::Skill),
+            R::SkillVersions(asked) => library(asked, r4::skills::versions, D::SkillVersions),
+            R::SkillImpact(asked) => library(asked, r4::skills::impact, D::SkillImpact),
+            R::SkillDrafts(asked) => library(asked, r4::skills::drafts, D::SkillDrafts),
+            R::SkillDraft(asked) => {
+                library(asked, r4::skills::draft, |one| D::SkillDraft(Box::new(one)))
+            }
+            R::SchemeIssues(asked) => library(asked, r4::review::scheme_issues, D::SchemeIssues),
+
+            R::Learning => library((), r4::learning::state, D::Learning),
+            R::Suggestions(asked) => match asked.of.in_book() {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::learning::suggestions_in_book,
+                    D::Suggestions,
+                ),
+                None => library(asked, r4::learning::suggestions, D::Suggestions),
+            },
+            R::LearnedFrom(asked) => match asked.of.in_book() {
+                Some(manuscript) => book(
+                    manuscript,
+                    asked,
+                    r4::learning::evidence_in_book,
+                    D::LearnedFrom,
+                ),
+                None => library(asked, r4::learning::evidence, D::LearnedFrom),
+            },
+            R::Habits(asked) => library(asked, r4::learning::habits, D::Habits),
+            R::Influences(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::learning::influences,
+                D::Influences,
+            ),
+            R::Candidates => library((), r4::release::candidates, D::Candidates),
+            R::Comparison(asked) => library(asked, r4::release::comparison, D::Comparison),
+            R::Cards(asked) => library(asked, r4::release::cards, D::Cards),
+            R::Releases(asked) => library(asked, r4::release::history, D::Releases),
+            R::RollBackImpact(asked) => library(asked, r4::release::impact, D::RollBackImpact),
+
+            R::OneSeries(asked) => library(asked, r4::series::one, D::OneSeries),
+            R::SeriesImpact(asked) => library(asked, r4::series::impact, D::SeriesImpact),
+            R::SeriesConflicts(asked) => library(asked, r4::series::conflicts, D::SeriesConflicts),
+            R::ReuseGrants(asked) => library(asked, r4::series::grants, D::ReuseGrants),
+            R::Corrections(asked) => library(asked, r4::series::corrections, D::Corrections),
+
+            R::ReturnedChapters(asked) => here(
+                &self.imports,
+                asked,
+                r4::returned::chapters,
+                D::ReturnedChapters,
+            ),
+            R::ReturnedUnplaced(asked) => here(
+                &self.imports,
+                asked,
+                r4::returned::unplaced,
+                D::ReturnedUnplaced,
+            ),
+            R::ReturnedNotes(asked) => match asked.of {
+                ReturnedAt::Import { .. } => {
+                    here(&self.imports, asked, r4::returned::notes, D::ReturnedNotes)
+                }
+                ReturnedAt::Round { manuscript, .. } => book(
+                    manuscript,
+                    asked,
+                    r4::returned::notes_in_round,
+                    D::ReturnedNotes,
+                ),
+            },
+            R::ReturnedResult(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::returned::result,
+                D::ReturnedResult,
+            ),
+            R::Premises(asked) => {
+                book(asked.manuscript, asked, r4::returned::premises, D::Premises)
+            }
+            R::Agreements(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::returned::agreements,
+                D::Agreements,
+            ),
+
+            R::ClaimCounts(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::factcheck::counts,
+                D::ClaimCounts,
+            ),
+            R::Claims(asked) => book(asked.manuscript, asked, r4::factcheck::claims, D::Claims),
+            R::Claim(asked) => book(asked.manuscript, asked, r4::factcheck::claim, D::Claim),
+            R::Search => library((), r4::search::settings, D::Search),
+
+            R::Clients => library((), r4::clients::page, D::Clients),
+            R::ClientPlan(asked) => library(asked, r4::clients::plan, D::ClientPlan),
+            R::Quotas => library((), r4::settings::quotas, D::Quotas),
+            R::Pools => library((), r4::settings::pools, D::Pools),
+            R::Addresses => library((), r4::settings::addresses, D::Addresses),
+            R::Upkeep => library((), r4::upkeep::state, D::Upkeep),
+            R::Connectors => library((), r4::upkeep::connectors, D::Connectors),
+
+            R::Archive(asked) => match asked.of.in_book() {
+                Some(manuscript) => {
+                    book(manuscript, asked, r4::inspect::archive_in_book, D::Archive)
+                }
+                None => library(asked, r4::inspect::archive, D::Archive),
+            },
+            R::LocalCandidates(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::inspect::candidates,
+                D::LocalCandidates,
+            ),
+            R::SampleReview(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::inspect::sample,
+                D::SampleReview,
+            ),
+
+            R::Conversations(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::workspace::conversations,
+                D::Conversations,
+            ),
+            R::Turns(asked) => book(asked.manuscript, asked, r4::workspace::turns, D::Turns),
+            R::Folders(asked) => book(asked.manuscript, asked, r4::workspace::folders, D::Folders),
+            R::WorkFiles(asked) => {
+                book(asked.manuscript, asked, r4::workspace::files, D::WorkFiles)
+            }
+            R::WorkFile(asked) => book(asked.manuscript, asked, r4::workspace::file, D::WorkFile),
+            R::Proposals(asked) => book(
+                asked.manuscript,
+                asked,
+                r4::workspace::proposals,
+                D::Proposals,
+            ),
         }
     }
 }

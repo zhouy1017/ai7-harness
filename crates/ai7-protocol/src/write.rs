@@ -67,7 +67,32 @@ pub fn interrupted_act(op: &ActOp) -> ServiceError {
         | ActOp::MergeApply(_)
         | ActOp::LegacyPreview(_)
         | ActOp::ExportDocument(_)
-        | ActOp::TestConnection(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
+        | ActOp::TestConnection(_)
+        | ActOp::PrepareDelivery(_)
+        | ActOp::ExportDelivery(_)
+        | ActOp::ExportFindings(_)
+        | ActOp::ExportMaintenance(_)
+        | ActOp::OpenNorm(_)
+        | ActOp::OpenWordFile(_)
+        | ActOp::AddMaterial(_)
+        | ActOp::PlaceMaterial(_)
+        | ActOp::AddExample(_)
+        | ActOp::OpenSkill(_)
+        | ActOp::ExportSkill(_)
+        | ActOp::CaptureSkill(_)
+        | ActOp::OpenReturned(_)
+        | ActOp::AdjustReturned(_)
+        | ActOp::ConfirmReturned(_)
+        | ActOp::CloseReturned(_)
+        | ActOp::DetectClients
+        | ActOp::SignInClient(_)
+        | ActOp::CheckClient(_)
+        | ActOp::InstallClient(_)
+        | ActOp::TestSearch(_)
+        | ActOp::RefreshQuota(_)
+        | ActOp::RefreshModels(_)
+        | ActOp::ExportArchive(_)
+        | ActOp::WriteDiagnostics(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
     };
     kind.into()
 }

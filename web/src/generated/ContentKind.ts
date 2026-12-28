@@ -3,4 +3,4 @@
 /**
  * 发出去的是哪一类内容。
  */
-export type ContentKind = "manuscript" | "archive" | "rules" | "instructions" | "findings" | "document" | "reference" | "request";
+export type ContentKind = "manuscript" | "archive" | "rules" | "instructions" | "findings" | "document" | "reference" | "request" | "queries" | "claims" | "excerpts" | "whole_material" | "skill_source" | "feedback" | "conversation";

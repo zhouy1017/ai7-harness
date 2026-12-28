@@ -8,6 +8,8 @@ import type { UnmatchedScore } from "./UnmatchedScore";
 
 /**
  * 一份报告的评分。换打分方式，换的是方法名、格式号和里面的项目，类型不变。
+ *
+ * 里面的分数全是十分之一分的整数，网页上除以十再显示。
  */
 export type ScoreSheet = { 
 /**
@@ -23,7 +25,7 @@ format: number, items: Array<ScoreItem>,
  */
 risks: Array<Risk>, 
 /**
- * 程序加起来的。有一项还没有分就是空的。
+ * 程序加起来的（十分之一分）。有一项还没有分就是空的。
  */
 total: number | null, grade: Grade | null, conclusion: Conclusion | null, 
 /**

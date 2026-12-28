@@ -8,16 +8,19 @@ use ts_rs::TS;
 
 use super::{
     asides::AskAbout,
-    documents::{DocumentAt, Revision},
+    documents::{DocumentAt, Revision, WriteWith},
+    factcheck::{Necessity, SearchPath},
+    layers::LayerOf,
     marks::ModelTier,
-    review::{Reread, ReviewRange, ReviewScope},
+    review::{Reread, ReviewRange, ReviewScope, SchemeIssue, SkillChoice},
     settings::Route,
 };
 use crate::{
     fixed::named,
     ids::{
-        AsideId, AttemptId, BookId, ChapterId, DocumentId, ManuscriptId, PlanId, RoundId, SchemeId,
-        TaskId, VersionId,
+        AsideId, AttemptId, BookId, ChapterId, ComparisonId, ConversationId, DocumentId,
+        ManuscriptId, MaterialId, PlanId, RoundId, SchemeId, SeriesId, SkillDraftId, TaskId,
+        VersionId, WordListId,
     },
     message::DataVersion,
     page::Cursor,
@@ -48,6 +51,30 @@ named! {
         Rewrite,
         /// 提问。
         Ask,
+        /// 文档和稿件核对。
+        Check,
+        /// 联网核查。
+        FactCheck,
+        /// 把外文资料译成中文。
+        Translate,
+        /// 转写、改写技能。
+        DraftSkill,
+        /// 整理字表。
+        ArrangeWords,
+        /// 抽样复核，在开发者模式里开。
+        SampleReview,
+        /// 工作区里的一句。
+        Converse,
+        /// 新旧两种做法对照。
+        Compare,
+        /// 把这一卷并进书系资料。
+        SeriesArchive,
+        /// 和书系里别的卷核对。
+        SeriesCheck,
+        /// 归纳规则建议和习惯。服务自己开的。
+        Learn,
+        /// 后台整理。服务自己开的。
+        Upkeep,
     }
 }
 
@@ -239,6 +266,28 @@ pub struct TaskPreview {
     pub unknown: Vec<SendRecord>,
     /// 审阅才有：更新几章、重读几章、沿用几章。
     pub review: Option<ReviewScope>,
+    /// 要发给模型的是哪几类内容、各多少字。发给谁看 `routes`。算不出来是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sending: Option<Vec<SentContent>>,
+    /// 要联网查的才有：检索词发给谁、要查几条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub search: Option<SearchReach>,
+    /// 审阅方案里有停用的、删了的、换了版本的技能，要编辑先选。没有问题是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scheme_issues: Option<Vec<SchemeIssue>>,
+}
+
+/// 联网查的部分。发出去的只有检索词，没有稿件原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SearchReach {
+    /// 检索词发给哪一家。没有能用的是空的，不能开始。
+    pub to: Option<String>,
+    pub path: Option<SearchPath>,
+    /// 要查几条断言。已经有结论的不算。
+    pub claims: u32,
 }
 
 /// 开始一个任务。
@@ -264,6 +313,15 @@ pub enum TaskRequest {
         /// 空的用这本书现在的默认方案。
         scheme: Option<SchemeId>,
         reread: Reread,
+        /// 随审阅一起联网核查，查到哪一档。不写就是不查。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        necessity: Option<Necessity>,
+        /// 方案里有问题的几项技能，编辑选的办法。没有问题的不用写；有问题又没有写，
+        /// 报 `TASK_REFUSED` 的 `choose_skills`。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<SkillChoice>>")]
+        skills: Vec<SkillChoice>,
     },
     /// 单轮专项：照编辑的一句话把全书（或这几章）查一遍，出专项报告。
     Scan {
@@ -280,6 +338,10 @@ pub enum TaskRequest {
         channel: Channel,
         /// 有什么要求，编辑的原话。
         asked: Option<String>,
+        /// 用哪项技能、哪套评估方案、哪几份资料。不写照平常的来。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<WriteWith>")]
+        with: Option<Box<WriteWith>>,
     },
     /// 改已有的一篇，做完另起一版。
     Revise {
@@ -304,6 +366,56 @@ pub enum TaskRequest {
         about: AskAbout,
         asked: String,
     },
+    /// 把一份文档和稿件核对一遍，结论落在每一条上，不改文档。
+    Check {
+        document: DocumentId,
+        base: DocumentAt,
+        /// 只核这几条。空的是全部。
+        entries: Vec<String>,
+    },
+    /// 联网核查。没有能用的搜索，报 `TASK_REFUSED` 的 `no_search`。
+    FactCheck {
+        necessity: Necessity,
+        /// 只查这几条。空的是够得上这一档的全部。
+        claims: Vec<String>,
+        /// 有结论的也重新查。
+        again: bool,
+    },
+    /// 把一份外文资料译成中文，整份发出去。
+    Translate { of: LayerOf, material: MaterialId },
+    /// 请模型把外来的说明转成技能，或者照编辑的话改草稿。
+    DraftSkill {
+        draft: SkillDraftId,
+        asked: Option<String>,
+    },
+    /// 请模型把不规整的字表整理成一条一条，出的还是草稿。
+    ArrangeWords { list: WordListId },
+    /// 抽样复核，估一估准不准。只在开发者模式里能开。
+    SampleReview {},
+    /// 在工作区说一句。上一句还在做的不收，报 `TALK_REFUSED` 的 `running`。
+    Converse {
+        conversation: ConversationId,
+        said: String,
+        /// 点名用哪一项技能。
+        skill: Option<String>,
+    },
+    /// 用同一段稿、同一个模型，把新旧两种做法各跑一遍。花两份钱。
+    Compare {
+        comparison: ComparisonId,
+        /// 比哪一件事、比哪一个，照 [`Candidate`](super::release::Candidate) 给的。
+        purpose: String,
+        bundle: String,
+        /// 用哪几章来比。
+        chapters: Vec<ChapterId>,
+    },
+    /// 把这一卷并进书系资料。
+    SeriesArchive { series: SeriesId },
+    /// 和书系里别的卷核对。
+    SeriesCheck { series: SeriesId },
+    /// 归纳规则建议和习惯。只由服务自己开，页面来的不收。
+    Learn {},
+    /// 后台整理。只由服务自己开，页面来的不收。
+    Upkeep {},
 }
 
 /// 对一个已经有的任务做点什么。照任务自己的状态判断，不带分区版本：任务在做的时候，那个数一直在变。
@@ -340,6 +452,10 @@ pub enum TaskChange {
     },
     /// 取消。已经交出来的照留，迟到的结果不再收。
     Cancel {},
+    /// 给做着的任务补一句要求。做完的部分不重做。
+    Say {
+        asked: String,
+    },
 }
 
 /// 发送明细，新的在前。没有正文。
@@ -409,6 +525,20 @@ named! {
         Reference,
         /// 编辑这次说的话。
         Request,
+        /// 检索词。
+        Queries,
+        /// 断言和它所在的那一句。
+        Claims,
+        /// 网页上摘下来的。
+        Excerpts,
+        /// 一整份资料、一整张字表。
+        WholeMaterial,
+        /// 外来技能的文字。
+        SkillSource,
+        /// 处置过的短片段和理由。
+        Feedback,
+        /// 工作区里的对话。
+        Conversation,
     }
 }
 

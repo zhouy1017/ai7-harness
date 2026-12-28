@@ -1,11 +1,12 @@
-//! 本书简报、审阅标准和本书规则。都归“规则和本书简报”分区，应答里的版本号也是它的。
+//! 本书简报、审阅标准和三层规则。都归“规则和本书简报”分区，应答里的版本号也是它的。
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::layers::{LayerOf, RuleLayer};
 use crate::{
     fixed::named,
-    ids::{ManuscriptId, RuleId},
+    ids::{ManuscriptId, NormId, RuleId},
     message::DataVersion,
     page::Cursor,
     work::standard::{Brief, ReviewStandard},
@@ -88,7 +89,7 @@ named! {
     }
 }
 
-/// 本书的一条规则。
+/// 一条规则。三层写的都是它。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct BookRule {
@@ -126,6 +127,116 @@ pub struct SaveBookRules {
 #[serde(deny_unknown_fields)]
 pub struct RemoveBookRules {
     pub manuscript: ManuscriptId,
+    pub base: DataVersion,
+    pub rules: Vec<RuleId>,
+}
+
+named! {
+    /// 规则是怎么来的。
+    RuleOrigin {
+        /// 随软件带的。
+        BuiltIn,
+        /// 编辑写的。
+        Editor,
+        /// 编辑接受了一条建议。
+        Learned,
+        /// 从规范文件的条款确认来的。
+        Clause,
+        /// 书系核对的时候提的，编辑接受了。
+        SeriesCheck,
+        /// 旧版带来的。
+        Legacy,
+    }
+}
+
+/// 一层里的规则，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadLayerRules {
+    pub of: LayerOf,
+    /// 只要写着这几个字的。
+    pub search: Option<String>,
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LayerRule {
+    pub rule: BookRule,
+    pub from: RuleOrigin,
+    /// 从哪份规范文件的第几条来的。
+    pub clause: Option<ClauseRef>,
+    /// 改过几次，从 1 起。
+    pub version: u32,
+    pub added_at: i64,
+    pub changed_at: i64,
+    /// 说的是同一件事，被下面一层的哪一条盖住了。只在给了某本书或某个书系时说得出。
+    pub covered_by: Option<CoveredBy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ClauseRef {
+    pub norm: NormId,
+    pub norm_title: String,
+    pub version: u32,
+    /// 条号，照原文。
+    pub number: Option<String>,
+}
+
+/// 被下面一层的一条盖住了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CoveredBy {
+    pub layer: RuleLayer,
+    pub rule: RuleId,
+    pub text: String,
+}
+
+/// 一条规则以前写过什么，新的在前。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRuleVersions {
+    pub of: LayerOf,
+    pub rule: RuleId,
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RuleVersion {
+    pub number: u32,
+    pub rule: BookRule,
+    pub from: RuleOrigin,
+    pub at: i64,
+}
+
+/// 同一层里互相打架的，成对给，一次一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRuleClashes {
+    pub of: LayerOf,
+    pub after: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RuleClash {
+    pub one: BookRule,
+    pub other: BookRule,
+    /// 在哪个词上打架。
+    pub word: String,
+}
+
+/// 在一层里加规则或者改规则：没有见过的号就加上，见过的整条换掉。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLayerRules {
+    pub of: LayerOf,
+    pub base: DataVersion,
+    pub rules: Vec<BookRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveLayerRules {
+    pub of: LayerOf,
     pub base: DataVersion,
     pub rules: Vec<RuleId>,
 }

@@ -6,7 +6,7 @@ use ts_rs::TS;
 use super::tasks::TierRoute;
 use crate::{
     fixed::named,
-    ids::{BookId, ChapterId, SchemeId},
+    ids::{BookId, ChapterId, SchemeId, SeriesId},
     message::DataVersion,
     ops::findings::CoverageState,
     work::standard::{Level, SetBy},
@@ -105,6 +105,7 @@ pub struct Scheme {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct SchemeSkill {
     pub name: String,
     pub version: u32,
@@ -129,4 +130,74 @@ pub enum SchemeChoice {
     },
     /// 本社的。
     House { scheme: SchemeId },
+    /// 一个书系的。`scheme` 空的是取消书系自己选的，跟着本社。
+    Series {
+        series: SeriesId,
+        scheme: Option<SchemeId>,
+    },
+}
+
+/// 新建方案，或者改一套：没有见过的号就加上，见过的另起一版。自带的不能改，要改先另存。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SaveScheme {
+    /// 改之前看到的“设置”分区版本。
+    pub base: DataVersion,
+    pub scheme: SchemeId,
+    pub name: String,
+    pub skills: Vec<SchemeSkill>,
+    /// 空的照设置里的三档。
+    pub routes: Vec<TierRoute>,
+}
+
+/// 删掉自己的一套方案。选了它作默认的书和书系，跟着本社。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveScheme {
+    pub base: DataVersion,
+    pub scheme: SchemeId,
+}
+
+/// 一套方案里的技能，在这本书上还能不能照用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSchemeIssues {
+    pub scheme: SchemeId,
+    pub book: Option<BookId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SchemeIssues {
+    pub issues: Vec<SchemeIssue>,
+}
+
+named! {
+    /// 方案里的一项技能哪里不对。
+    SchemeTrouble {
+        /// 停用了。
+        Disabled,
+        /// 删了。
+        Removed,
+        /// 有新的一版。
+        NewVersion,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SchemeIssue {
+    pub skill: String,
+    /// 方案里写的是第几版。
+    pub version: u32,
+    pub trouble: SchemeTrouble,
+    /// 现在第几版。删了的没有。
+    pub newest: Option<u32>,
+}
+
+/// 方案里有问题的一项技能，这一次怎么办。只管这一次，不改方案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SkillChoice {
+    pub skill: String,
+    /// 用第几版。空的是这一次不用它。
+    pub version: Option<u32>,
 }
