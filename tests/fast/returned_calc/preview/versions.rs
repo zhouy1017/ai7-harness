@@ -1,0 +1,862 @@
+//! 同一份旧结论能留档，仍可能没有足够证据沿用于新稿。
+use super::super::support::*;
+use super::{chapter, preview, with_book};
+use ai7_archive::{Baselines, Chapter, Conclusion, ConclusionKind, Fate, Level, Paragraph};
+use ai7_protocol::{
+    ids::{BookId, ChapterId, ManuscriptId, RoundId, RuleId, VersionId},
+    work::{
+        inputs::{Input, ResultRef, Seen, Weight},
+        keys::{ResultKey, SendKey, Vote},
+        order::{AuthScope, Grant, Span, Spot, Target, WorkKind},
+    },
+};
+use ai7_reading::returned::{Preview, ReviewError, versions::*};
+use ai7_runtime::gate::{Items, Keys, text_digest};
+use ai7_text::{Lexicon, utf16_len};
+
+pub(super) fn grant(book: BookId) -> Grant {
+    Grant {
+        scope: AuthScope([book].into()),
+        epoch: 1,
+        revocation: 0,
+        round: RoundId::random(),
+        version: VersionId::random(),
+    }
+}
+
+// 用已登记的一次审阅做对照。正文和参考性上下文分开记。
+pub(super) fn keys(book: BookId, chapter: ChapterId, para: Paragraph<'_>) -> Keys {
+    let work = WorkKind::BuildArchive;
+    let target = Target::Chapter { chapter };
+    let scope = AuthScope([book].into());
+    let vote = Vote::FIRST;
+    let versions =
+        std::collections::BTreeSet::from([text_digest("skill 1"), text_digest("rules 1")]);
+    let read = vec![
+        Input {
+            read: Seen::Paragraph {
+                paragraph: para.id,
+                digest: text_digest(para.text),
+            },
+            weight: Weight::Decisive,
+        },
+        Input {
+            read: Seen::Rule {
+                rule: RuleId::random(),
+                digest: text_digest("r1"),
+            },
+            weight: Weight::Decisive,
+        },
+        Input {
+            read: Seen::Standard {
+                digest: text_digest("s1"),
+            },
+            weight: Weight::Decisive,
+        },
+        Input {
+            read: Seen::Brief {
+                digest: text_digest("b1"),
+            },
+            weight: Weight::Reference,
+        },
+    ];
+    let from = Spot {
+        paragraph: para.id,
+        offset: 0,
+    };
+    let to = Spot {
+        paragraph: para.id,
+        offset: utf16_len(para.text),
+    };
+    let decisive = vec![
+        text_digest("span"),
+        text_digest("paragraph"),
+        text_digest("purpose"),
+        text_digest("rule"),
+        text_digest("standard"),
+    ];
+    let mut inputs = decisive.clone();
+    inputs.push(text_digest("reference"));
+    Keys {
+        result: ResultKey {
+            scope: scope.clone(),
+            work,
+            target,
+            decisive,
+            versions: versions.clone(),
+            vote,
+        },
+        send: SendKey {
+            scope,
+            work,
+            target,
+            vote,
+            versions,
+            spans: vec![Span { from, to }],
+            inputs,
+            provider: "test".into(),
+            line: "test".into(),
+            model: "test".into(),
+        },
+        purpose: "entry".into(),
+        series: "entry".into(),
+        grounds: "material".into(),
+        items: Items::No,
+        read,
+    }
+}
+
+struct Book<'a> {
+    before: Edition<'a>,
+    after: Edition<'a>,
+    evidence: Keys,
+    conclusion: Conclusion,
+    lexicon: Lexicon,
+    largest: std::collections::BTreeMap<ChapterId, usize>,
+}
+impl Book<'_> {
+    fn product<'a>(&'a self, now: &'a Keys) -> Product<'a> {
+        Product {
+            result: ResultRef::Artifact {
+                artifact: "entry".into(),
+            },
+            digest: text_digest("旧产物"),
+            conclusion: &self.conclusion,
+            previous: Some(Proof {
+                grant: self.before.grant,
+                keys: &self.evidence,
+            }),
+            current: Some(Proof {
+                grant: self.after.grant,
+                keys: now,
+            }),
+        }
+    }
+    fn inputs<'a>(&'a self, products: &'a [Product<'a>]) -> VersionInput<'a> {
+        VersionInput {
+            previous: self.before,
+            current: self.after,
+            baselines: Baselines::all(self.before.chapters),
+            lexicon: &self.lexicon,
+            harmless: &[],
+            largest_returns: &self.largest,
+            facts: (&[], &[]),
+            products,
+        }
+    }
+}
+
+fn edition(change: Option<usize>, test: impl FnOnce(&Preview<'_>, &mut Book<'_>)) {
+    with_ledger(change, |_, _| {}, |p, b| test(p, b));
+}
+fn with_ledger(
+    change: Option<usize>,
+    configure: impl FnOnce(&mut Case, &mut ai7_docx::model::Document),
+    test: impl FnOnce(&mut Preview<'_>, &mut Book<'_>),
+) {
+    let text: Vec<String> = (0..12)
+        .map(|i| {
+            (0..116)
+                .map(|j| char::from_u32(0x4e00 + i * 116 + j).unwrap())
+                .collect()
+        })
+        .collect();
+    let old: Vec<_> = text.iter().map(String::as_str).collect();
+    let mut case = Case::new(&old);
+    case.old_chapters = vec![chapter(1, 0..12)];
+    case.new_chapters = case.old_chapters.clone();
+    let mut new = text.clone();
+    if let Some(i) = change {
+        new[i].replace_range(3..6, "阅");
+    }
+    let mut file = document(&new.iter().map(|s| vec![t(s)]).collect::<Vec<_>>(), vec![]);
+    configure(&mut case, &mut file);
+    let book = BookId::random();
+    let manuscript = ManuscriptId::random();
+    let chapter = ChapterId::random();
+    let old_grant = grant(book);
+    let new_grant = grant(book);
+    with_book(&case, &file, |was, draft| {
+        let mut p = preview(&case, was, draft);
+        let previous = [Chapter {
+            id: chapter,
+            level: 1,
+            paragraphs: was
+                .iter()
+                .map(|o| Paragraph {
+                    id: o.id,
+                    text: o.text,
+                })
+                .collect(),
+        }];
+        let current = [Chapter {
+            id: chapter,
+            level: 1,
+            paragraphs: new
+                .iter()
+                .zip(&case.ids)
+                .map(|(s, &id)| Paragraph { id, text: s })
+                .collect(),
+        }];
+        let before = Edition {
+            book,
+            manuscript,
+            grant: &old_grant,
+            chapters: &previous,
+        };
+        let after = Edition {
+            book,
+            manuscript,
+            grant: &new_grant,
+            chapters: &current,
+        };
+        let evidence = keys(book, chapter, previous[0].paragraphs[5]);
+        let mut conclusion = Conclusion::new(41, ConclusionKind::Finding);
+        conclusion.paragraphs.push(case.ids[5]);
+        let mut b = Book {
+            before,
+            after,
+            evidence,
+            conclusion,
+            lexicon: Lexicon::new(Vec::<String>::new()),
+            largest: Default::default(),
+        };
+        test(&mut p, &mut b);
+    });
+}
+
+#[test]
+fn only_a_complete_comparison_reuses_a_result() {
+    edition(None, |p, b| {
+        let mut now = b.evidence.clone();
+        for failure in 0..12 {
+            now.clone_from(&b.evidence);
+            let mut grant = b.after.grant.clone();
+            match failure {
+                0 | 1 => {}
+                2 => {
+                    now.read.pop();
+                }
+                3 => {
+                    now.read[3].read = Seen::Brief {
+                        digest: text_digest("其他"),
+                    };
+                }
+                4 => {
+                    now.read[2].read = Seen::Standard {
+                        digest: text_digest("另一种标准"),
+                    };
+                }
+                5 => {
+                    now.read[1].read = Seen::Rule {
+                        rule: RuleId::random(),
+                        digest: text_digest("其他规则"),
+                    };
+                }
+                6 => {
+                    now.result.versions.clear();
+                    now.send.versions.clear();
+                }
+                7 => {
+                    now.read.clear();
+                }
+                8 => {
+                    grant.revocation += 1;
+                }
+                9 => {
+                    grant.epoch += 1;
+                }
+                10 => {
+                    now.send.spans[0].to.offset -= 1;
+                }
+                _ => {
+                    now.result.versions.insert(text_digest("新技能"));
+                }
+            }
+            let mut one = b.product(&now);
+            one.current = (failure != 1).then_some(Proof {
+                grant: &grant,
+                keys: &now,
+            });
+            let products = [one];
+            let plan = p.prepare_version(b.inputs(&products)).unwrap();
+            assert_eq!(plan.archive().verdict, ai7_archive::BookVerdict::Keep);
+            assert_eq!(
+                plan.review()[0].status == Status::Reusable,
+                failure == 0,
+                "{failure}"
+            );
+        }
+        let mut lacking = b.evidence.clone();
+        lacking.read.clear();
+        let mut one = b.product(&lacking);
+        one.previous.as_mut().unwrap().keys = &lacking;
+        assert_ne!(
+            p.prepare_version(b.inputs(&[one])).unwrap().review()[0].status,
+            Status::Reusable
+        );
+    });
+}
+
+#[test]
+fn a_minor_change_or_a_changed_neighbour_is_not_proof_of_review() {
+    for at in [4, 5, 6, 10] {
+        edition(Some(at), |p, b| {
+            // 让档案仅依据章节给出“可保留”，仍须逐项核验实际输入与上下文。
+            b.conclusion.paragraphs.clear();
+            b.conclusion.chapters.push(b.before.chapters[0].id);
+            let products = [b.product(&b.evidence)];
+            let plan = p.prepare_version(b.inputs(&products)).unwrap();
+            assert_eq!(plan.archive().chapters[0].level, Level::Minor);
+            assert_eq!(plan.archive().conclusions[0].fate, Fate::Keep);
+            assert_eq!(plan.review()[0].status, Status::Unchecked(Reason::Context));
+            b.conclusion.chapters.clear();
+            b.conclusion
+                .paragraphs
+                .push(b.before.chapters[0].paragraphs[5].id);
+            let products = [b.product(&b.evidence)];
+            assert_eq!(
+                p.prepare_version(b.inputs(&products)).unwrap().review()[0].status
+                    == Status::Reusable,
+                at == 10
+            );
+        });
+    }
+}
+
+#[test]
+fn saving_does_not_select_anything_and_requests_belong_to_the_saved_version() {
+    edition(Some(4), |p, b| {
+        let products = [b.product(&b.evidence)];
+        let prepare = || p.prepare_version(b.inputs(&products)).unwrap();
+        let handoff = prepare();
+        assert_eq!(handoff.source().paragraphs.len(), 12);
+        assert_eq!(handoff.preview().draft_texts().len(), 12);
+        assert_eq!(handoff.products().len(), 1);
+        let receipt = handoff.expected();
+        let mut stale = receipt;
+        stale.snapshot = text_digest("另一份稿");
+        assert!(matches!(
+            prepare().recorded(stale),
+            Err(ReviewError::WrongVersion)
+        ));
+        let mut wrong = receipt;
+        wrong.saved = wrong.previous;
+        assert!(prepare().recorded(wrong).is_err());
+        let saved = handoff.recorded(receipt).unwrap();
+        let chapter = Scope::Chapter(b.after.chapters[0].id);
+        let item = Scope::Result(products[0].result.clone());
+        for bad in [
+            vec![],
+            vec![chapter.clone(), chapter.clone()],
+            vec![Scope::Chapter(ChapterId::random())],
+            vec![Scope::All, item.clone()],
+            vec![chapter.clone(), item.clone()],
+            vec![Scope::Result(ResultRef::Artifact {
+                artifact: "缺失项".into(),
+            })],
+        ] {
+            assert!(matches!(
+                saved.request(receipt, &bad),
+                Err(ReviewError::InvalidScope)
+            ));
+        }
+        assert!(matches!(
+            saved.request(stale, &[Scope::All]),
+            Err(ReviewError::Stale)
+        ));
+        let update = saved.request(receipt, std::slice::from_ref(&item)).unwrap();
+        assert_eq!(update.scopes(), [item]);
+        assert_eq!(update.version(), b.after.grant.version);
+        assert_eq!(
+            saved
+                .request(receipt, std::slice::from_ref(&chapter))
+                .unwrap()
+                .scopes(),
+            [chapter]
+        );
+        assert_ne!(saved.review()[0].status, Status::Reusable);
+        let mut wrong = b.inputs(&products);
+        wrong.current.grant = wrong.previous.grant;
+        assert!(p.prepare_version(wrong).is_err());
+    })
+}
+
+#[test]
+fn missing_or_invalid_upstream_results_are_unchecked_even_as_references() {
+    edition(None, |p, b| {
+        let upstream = b.product(&b.evidence);
+        let mut key = b.evidence.clone();
+        let mut conclusion = b.conclusion.clone();
+        conclusion.key = 42;
+        for cycle in [false, true] {
+            let result = ResultRef::Artifact {
+                artifact: "next".into(),
+            };
+            key.read[3].read = Seen::Result {
+                result: if cycle {
+                    result.clone()
+                } else {
+                    upstream.result.clone()
+                },
+                digest: upstream.digest,
+            };
+            let second = || {
+                let mut row = b.product(&key);
+                row.previous.as_mut().unwrap().keys = &key;
+                row.result = result.clone();
+                row.conclusion = &conclusion;
+                row
+            };
+            let dependent = [second()];
+            assert_eq!(
+                p.prepare_version(b.inputs(&dependent)).unwrap().review()[0].status,
+                Status::Unchecked(Reason::Dependency)
+            );
+            let mut both = [second(), b.product(&b.evidence)];
+            let verdict = p.prepare_version(b.inputs(&both)).unwrap().review()[0].status;
+            assert_eq!(verdict == Status::Reusable, !cycle);
+            both[1].previous = None;
+            assert_eq!(
+                p.prepare_version(b.inputs(&both)).unwrap().review()[0].status,
+                Status::Unchecked(Reason::Dependency)
+            );
+        }
+    })
+}
+
+#[test]
+fn a_previously_absent_word_is_looked_up_in_the_new_book() {
+    edition(Some(10), |p, b| {
+        let mut keys = b.evidence.clone();
+        keys.read[3].read = Seen::NotFound {
+            word: "阅".to_owned(),
+        };
+        let mut row = b.product(&keys);
+        row.previous.as_mut().unwrap().keys = &keys;
+        let products = [row];
+        let plan = p.prepare_version(b.inputs(&products)).unwrap();
+        assert_ne!(plan.review()[0].status, Status::Reusable);
+        assert!(
+            plan.archive().conclusions[0]
+                .reasons
+                .contains(&ai7_archive::Reason::NowFound)
+        );
+    })
+}
+
+#[test]
+fn a_changed_chapter_is_not_reviewed_by_one_unchanged_citation() {
+    edition(Some(10), |p, b| {
+        b.conclusion.kind = ConclusionKind::ChapterEntry;
+        let products = [b.product(&b.evidence)];
+        let plan = p.prepare_version(b.inputs(&products)).unwrap();
+        assert_eq!(plan.archive().conclusions[0].fate, Fate::Keep);
+        assert_eq!(plan.review()[0].status, Status::Unchecked(Reason::Context));
+    })
+}
+
+#[test]
+fn a_saved_word_or_person_digest_cannot_prove_a_new_search() {
+    edition(Some(10), |p, b| {
+        for reference in [
+            Seen::Word {
+                word: "阅".into(),
+                digest: text_digest("词表"),
+            },
+            Seen::Person {
+                name: "阅".into(),
+                digest: text_digest("旧记录"),
+            },
+            Seen::Fact {
+                fact: "1".into(),
+                digest: text_digest("旧事实"),
+            },
+        ] {
+            let mut basis = b.evidence.clone();
+            basis.read[3].read = reference;
+            let mut item = b.product(&basis);
+            item.previous.as_mut().unwrap().keys = &basis;
+            let plan = p
+                .prepare_version(b.inputs(std::slice::from_ref(&item)))
+                .unwrap();
+            assert_ne!(plan.review()[0].status, Status::Reusable);
+        }
+    });
+}
+
+#[test]
+fn use_the_actual_review_baseline_even_when_the_return_is_identical() {
+    edition(None, |p, b| {
+        let mut baseline = b.before.chapters.to_vec();
+        baseline[0].paragraphs[9].text = "更早的一版";
+        let mut key = b.evidence.clone();
+        key.read[3].read = Seen::ChapterList {
+            digest: text_digest("目录"),
+        };
+        let mut item = b.product(&key);
+        item.previous.as_mut().unwrap().keys = &key;
+        let mut input = b.inputs(std::slice::from_ref(&item));
+        input.baselines.updated = &baseline;
+        let plan = p.prepare_version(input).unwrap();
+        assert_ne!(plan.review()[0].status, Status::Reusable);
+    })
+}
+
+#[test]
+fn a_save_belongs_to_one_manuscript_and_the_selected_result_survives_renumbering() {
+    edition(None, |p, b| {
+        let mut wrong = b.inputs(&[]);
+        wrong.current.manuscript = ManuscriptId::random();
+        assert!(matches!(
+            p.prepare_version(wrong),
+            Err(ReviewError::WrongVersion)
+        ));
+        let mut denied = b.after.grant.clone();
+        denied.scope.0.clear();
+        let mut wrong = b.inputs(&[]);
+        wrong.current.grant = &denied;
+        assert!(matches!(
+            p.prepare_version(wrong),
+            Err(ReviewError::WrongVersion)
+        ));
+        let mut chapter = b.after.chapters.to_vec();
+        chapter[0].paragraphs[5].id = ai7_protocol::ids::ParagraphId::random();
+        let mut product = b.product(&b.evidence);
+        product.current = None;
+        let products = [product];
+        let mut input = b.inputs(&products);
+        input.current.chapters = &chapter;
+        let handoff = p.prepare_version(input).unwrap();
+        let receipt = handoff.expected();
+        let saved = handoff.recorded(receipt).unwrap();
+        assert_eq!(saved.review()[0].status, Status::Unchecked(Reason::Missing));
+        let item = Scope::Result(products[0].result.clone());
+        assert!(saved.request(receipt, std::slice::from_ref(&item)).is_ok());
+        assert!(
+            saved
+                .request(receipt, &[Scope::Chapter(chapter[0].id), item])
+                .is_err()
+        );
+    });
+}
+
+#[test]
+fn changing_the_review_basis_invalidates_the_receipt_even_with_the_same_version_numbers() {
+    edition(None, |p, b| {
+        let previous = [b.product(&b.evidence)];
+        let receipt = p.prepare_version(b.inputs(&previous)).unwrap().expected();
+        let mut now = b.evidence.clone();
+        now.read[3].read = Seen::Brief {
+            digest: text_digest("补交的新简报"),
+        };
+        let updated = [b.product(&now)];
+        let plan = p.prepare_version(b.inputs(&updated)).unwrap();
+        assert_ne!(plan.review()[0].status, Status::Reusable);
+        assert!(plan.recorded(receipt).is_err());
+    });
+}
+
+#[test]
+fn a_pending_note_cannot_certify_its_mark_or_an_exemption() {
+    use ai7_reading::returned::{Issue, Place};
+    for changed in [false, true] {
+        let mark = ai7_protocol::ids::MarkId::random();
+        with_ledger(
+            None,
+            |case, file| {
+                let note = comment(1, EDITOR, "请核对日期〔1〕");
+                let quote = span(case.ids[5], &case.old[5], &case.old[5][..9]);
+                let mut row = noted(mark, case.ids[5], &note);
+                row.quote = quote.quote.clone();
+                case.held.push(held(mark, quote));
+                case.ledger.push(row);
+                file.comments.push(if changed {
+                    comment(1, EDITOR, "请核对年代和日期〔1〕")
+                } else {
+                    note
+                });
+            },
+            |p, b| {
+                assert!(matches!(p.report().held[0].place, Place::Kept(_)));
+                assert_eq!(p.questions().len(), usize::from(changed));
+                if changed {
+                    let q = p.questions()[0].clone();
+                    assert_eq!(q.issue(), &Issue::Comment(0));
+                    p.leave_unchecked(&q).unwrap();
+                    assert_eq!(p.unchecked().len(), 1);
+                }
+                for target in [
+                    Target::Mark { mark },
+                    Target::Chapter {
+                        chapter: b.before.chapters[0].id,
+                    },
+                ] {
+                    b.evidence.result.target = target;
+                    b.evidence.send.target = target;
+                    if matches!(target, Target::Chapter { .. }) {
+                        b.evidence.read[3].read = Seen::Exemption {
+                            mark,
+                            digest: text_digest("约定"),
+                        };
+                    }
+                    let products = [b.product(&b.evidence)];
+                    let result = p.prepare_version(b.inputs(&products)).unwrap().review()[0].status;
+                    assert_eq!(result == Status::Reusable, !changed);
+                }
+            },
+        );
+    }
+}
+
+pub(super) fn assert_blocked(p: &Preview<'_>) {
+    edition(None, |_, b| {
+        assert!(matches!(
+            p.prepare_version(b.inputs(&[])),
+            Err(ReviewError::BodyPending)
+        ));
+    });
+}
+
+#[test]
+fn the_actual_review_order_binds_the_standard_and_the_reference_brief() {
+    use super::novels::work_keys;
+    use ai7_protocol::work::{
+        order::Work,
+        standard::{Level as Degree, ReviewStandard, SetBy, Standard},
+    };
+    edition(None, |p, b| {
+        let chapter = b.before.chapters[0].id;
+        let para = b.before.chapters[0].paragraphs[5];
+        let check = |level| Work::CloseCheck {
+            standard: ReviewStandard {
+                book: Standard {
+                    allowed: vec!["保留人物口语".into()],
+                    strict: vec!["核对专名".into()],
+                    level,
+                    set_by: SetBy::Editor,
+                    basis: vec![],
+                },
+                parts: vec![],
+            },
+        };
+        let mut basis = b.evidence.clone();
+        b.evidence = work_keys(b.before.grant, chapter, para, &basis, check(Degree::Light));
+        assert!(
+            b.evidence
+                .read
+                .iter()
+                .any(|r| matches!(r.read, Seen::Standard { .. }))
+        );
+        assert!(
+            b.evidence
+                .read
+                .iter()
+                .any(|r| matches!(r.read, Seen::Request { .. }))
+        );
+        for k in 0..3 {
+            if k == 2 {
+                basis.read[3].read = Seen::Brief {
+                    digest: text_digest("简报已修改"),
+                };
+            }
+            let now = work_keys(
+                b.after.grant,
+                chapter,
+                para,
+                &basis,
+                check(if k == 1 {
+                    Degree::Contemporary
+                } else {
+                    Degree::Light
+                }),
+            );
+            let products = [b.product(&now)];
+            let plan = p.prepare_version(b.inputs(&products)).unwrap();
+            assert_eq!(plan.review()[0].status == Status::Reusable, k == 0);
+        }
+    })
+}
+
+#[test]
+fn body_choice_still_counts_after_relayout_and_invalidates_a_different_save() {
+    use ai7_reading::returned::{Issue, RevisionOrigin};
+    for n in [8, 9, 10] {
+        let mut words = vec!["小船靠岸。".to_owned()];
+        for i in 0..n {
+            words.push(format!("在第{i}个路口转弯时，一位熟识的人迎了上来。"));
+        }
+        let text = words.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut case = Case::new(&text);
+        case.old_chapters = vec![chapter(1, 0..text.len())];
+        case.new_chapters = case.old_chapters.clone();
+        case.ledger.push(suggested(
+            ai7_protocol::ids::MarkId::random(),
+            case.ids[0],
+            text[0],
+            1,
+            "船",
+            "艇",
+        ));
+        let mut content = vec![vec![t("小"), del("匿名", "船"), t("靠岸。")]];
+        let mut notes = vec![];
+        for (i, s) in text.iter().enumerate().skip(1) {
+            let old = comment(i as u32, EDITOR, &format!("请核对顺序〔{i}〕"));
+            case.ledger.push(noted(
+                ai7_protocol::ids::MarkId::random(),
+                case.ids[i],
+                &old,
+            ));
+            content.push(vec![Piece::Start(i - 1), t(s), Piece::End(i - 1)]);
+            notes.push(comment(i as u32, EDITOR, &format!("顺序已核对〔{i}〕")));
+        }
+        let mut file = document(&content, notes);
+        // 批注仍署编辑名，单独这一处修订的作者字段为空。
+        file.revisions[0].author = None;
+        with_book(&case, &file, |old, draft| {
+            let mut receipt = None;
+            let id = BookId::random();
+            let manuscript = ManuscriptId::random();
+            let ch = ChapterId::random();
+            let a = grant(id);
+            let b = grant(id);
+            let largest = Default::default();
+            let previous = [Chapter {
+                id: ch,
+                level: 1,
+                paragraphs: old
+                    .iter()
+                    .map(|o| Paragraph {
+                        id: o.id,
+                        text: o.text,
+                    })
+                    .collect(),
+            }];
+            let lexicon = Lexicon::new(Vec::<String>::new());
+            for origin in [RevisionOrigin::Suggestion, RevisionOrigin::Author] {
+                let mut pending = preview(&case, old, draft);
+                assert_blocked(&pending);
+                let q = pending
+                    .questions()
+                    .iter()
+                    .find(|q| matches!(q.issue(), Issue::Body(_)))
+                    .unwrap()
+                    .clone();
+                let next = pending.decide_body(&[(&q, origin)]).unwrap();
+                let mut p = preview(&case, old, &next);
+                assert_eq!(p.operations(), 1);
+                // 认出只处理一半的编辑修订，不代表作者已经答复了原建议。
+                let half = origin == RevisionOrigin::Suggestion;
+                let left = n + usize::from(half);
+                assert_eq!(
+                    p.questions()
+                        .iter()
+                        .filter(|q| matches!(q.issue(), Issue::Comment(_)))
+                        .count(),
+                    n
+                );
+                assert_eq!(
+                    p.questions()
+                        .iter()
+                        .filter(|q| matches!(
+                            q.issue(),
+                            Issue::Check(ai7_reading::returned::Impact::Response(0))
+                        ))
+                        .count(),
+                    usize::from(half)
+                );
+                assert_eq!(p.questions().len(), left, "{origin:?} {:?}", p.questions());
+                assert_eq!(p.recommend_version(), 1 + left > 10);
+                let texts = next.texts();
+                assert_eq!(
+                    texts[0],
+                    if half {
+                        "小船靠岸。"
+                    } else {
+                        "小靠岸。"
+                    }
+                );
+                let current = [Chapter {
+                    id: ch,
+                    level: 1,
+                    paragraphs: old
+                        .iter()
+                        .zip(&texts)
+                        .map(|(o, &text)| Paragraph { id: o.id, text })
+                        .collect(),
+                }];
+                let versions = || VersionInput {
+                    previous: Edition {
+                        book: id,
+                        manuscript,
+                        grant: &a,
+                        chapters: &previous,
+                    },
+                    current: Edition {
+                        book: id,
+                        manuscript,
+                        grant: &b,
+                        chapters: &current,
+                    },
+                    baselines: Baselines::all(&previous),
+                    lexicon: &lexicon,
+                    harmless: &[],
+                    largest_returns: &largest,
+                    facts: (&[], &[]),
+                    products: &[],
+                };
+                let handoff = p.prepare_version(versions()).unwrap();
+                if let Some(obsolete) = receipt {
+                    assert!(
+                        p.prepare_version(versions())
+                            .unwrap()
+                            .recorded(obsolete)
+                            .is_err()
+                    );
+                }
+                let now = handoff.expected();
+                receipt = Some(now);
+                let saved = handoff.recorded(now).unwrap();
+                assert!(saved.request(now, &[]).is_err());
+                assert_eq!(
+                    saved.request(now, &[Scope::Chapter(ch)]).unwrap().version(),
+                    b.version
+                );
+                assert_eq!(p.questions().len(), left);
+                if half {
+                    use ai7_reading::returned::{Answer, Decision, Impact, ManualAnswer};
+                    let response = p
+                        .questions()
+                        .iter()
+                        .find(|q| matches!(q.issue(), Issue::Check(Impact::Response(0))))
+                        .unwrap()
+                        .clone();
+                    let note = p
+                        .questions()
+                        .iter()
+                        .find(|q| matches!(q.issue(), Issue::Comment(_)))
+                        .unwrap()
+                        .clone();
+                    assert!(p.confirm_response(&note, ManualAnswer::Kept).is_err());
+                    p.confirm_response(&response, ManualAnswer::Kept).unwrap();
+                    assert!(
+                        matches!(p.decisions().last(),Some(Decision::Response{mark,answer:ManualAnswer::Kept}) if Some(*mark)==case.ledger[0].mark)
+                    );
+                    assert_eq!(p.report().responses[0].answer, Answer::Unsure);
+                    assert_eq!(p.questions().len(), n);
+                    assert_eq!(p.operations(), 2);
+                    assert_eq!(p.recommend_version(), 1 + left > 10);
+                    assert!(p.confirm_response(&response, ManualAnswer::Done).is_err());
+                    assert_eq!(p.draft_texts()[0], "小船靠岸。");
+                    assert!(
+                        p.prepare_version(versions())
+                            .unwrap()
+                            .recorded(now)
+                            .is_err()
+                    );
+                }
+                assert_eq!(draft.texts()[0], "小船靠岸。");
+            }
+        });
+    }
+}

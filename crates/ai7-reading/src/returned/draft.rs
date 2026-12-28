@@ -72,6 +72,8 @@ pub struct Draft<'a> {
     /// 只有一对同段起止符。单点和跨段截断的位置不能证明圈定了哪些字。
     pub(super) bounded: Vec<bool>,
     pending_revisions: Vec<usize>,
+    /// 从本次预览中逐条确认的正文取舍，重排后仍随原件保存。
+    pub(super) decisions: Vec<(usize, RevisionOrigin)>,
 }
 
 /// 只有切开文字、换修订号的段才需要副本。新修订号只用于区分采纳范围，署名沿用原件。
@@ -1866,6 +1868,7 @@ impl<'a> Draft<'a> {
             anchors,
             bounded,
             pending_revisions,
+            decisions: Vec::new(),
         }
     }
 
