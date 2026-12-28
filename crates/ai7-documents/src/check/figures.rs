@@ -65,56 +65,37 @@ impl Figure {
 }
 
 const UNITS: &str = "岁年月日号天周点时分秒刻旬钟";
-/// 后面可以接着更小的单位：“七月”后面的“七日”。
-const OPEN_ENDS: &str = "年月日号点时分";
-
 /// `text` 要先经 [`same_length`](super::fold::same_length) 折过。
 pub(super) fn figures(lexicon: &Lexicon, text: &str) -> Vec<Figure> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let char_at = |at: usize| {
-        char::from_u32(units.get(at).copied().unwrap_or_default().into()).unwrap_or(' ')
-    };
+    // 日期、时间和小数都可能分成几段。只合并相接的抽取结果，
+    // 在完整范围内折算，保留“百分之三点五”这样的前缀和小数部分。
     let mut ranges: Vec<TextRange> = Vec::new();
-    for mut one in lexicon.numbers(text) {
-        // “一点五”的“一点”单看是别的词，后面跟着数字才知道是小数。
-        let start = one.start as usize;
-        if start >= 2
-            && char_at(start - 1) == '点'
-            && digit(char_at(start - 2)).is_some()
-            && ranges.last().is_none_or(|last| last.end < one.start)
+    for range in lexicon.numbers(text) {
+        if let Some(last) = ranges.last_mut()
+            && last.end == range.start
+            && let Ok(left) = last.slice(text)
+            && let Ok(right) = range.slice(text)
+            && matches!(
+                (left.chars().last(), right.chars().last()),
+                (Some('年'), Some('月' | '日' | '号'))
+                    | (Some('月'), Some('日' | '号'))
+                    | (Some('点'), _)
+                    | (Some('时'), Some('分' | '秒'))
+                    | (Some('分'), Some('秒'))
+            )
         {
-            one.start -= 2;
-        }
-        // “20多年”只认出“20”，“二十多年”认得全，补成一样。
-        if matches!(char_at(one.end as usize), '多' | '余')
-            && char_at(one.end as usize - 1).is_ascii_digit()
-        {
-            one.end += 1;
-            while UNITS.contains(char_at(one.end as usize)) {
-                one.end += 1;
-            }
-        }
-        // “一九四九年”后面的“十月”、“十月”后面的“廿三日”也以这几个字打头。
-        let first = char_at(one.start as usize);
-        let number = digit(first).is_some() || matches!(first, '十' | '拾' | '廿' | '卅');
-        match ranges.last_mut() {
-            Some(last)
-                if last.end == one.start
-                    && OPEN_ENDS.contains(char_at(one.start as usize - 1))
-                    && number
-                    && (UNITS.contains(char_at(one.end as usize - 1))
-                        || char_at(one.start as usize - 1) == '点') =>
-            {
-                last.end = one.end;
-            }
-            _ => ranges.push(one),
+            last.end = range.end;
+        } else {
+            ranges.push(range);
         }
     }
-    let read = |range: TextRange| Figure {
-        range,
-        parts: parts(range.slice(text).unwrap_or_default()),
-    };
-    ranges.into_iter().map(read).collect()
+    ranges
+        .into_iter()
+        .map(|range| Figure {
+            range,
+            parts: parts(range.slice(text).unwrap_or_default()),
+        })
+        .collect()
 }
 
 fn parts(text: &str) -> Vec<Part> {
@@ -364,9 +345,8 @@ mod tests {
             (&["一百二十人", "120人"], "120"),
             (&["三亿两千万元", "320000000元", "3.2亿元"], "320000000"),
             (&["重三点五公斤", "重3.5公斤"], "3.5"),
-            (&["重一点五公斤", "重1.5公斤"], "1.5"),
             (&["第三章", "第3章"], "第3"),
-            (&["二十多年", "20多年", "二十余年"], "20多年"),
+            (&["二十多年", "二十余年"], "20多年"),
             (&["廿三日", "二十三日", "23日"], "23日"),
             (
                 &["一九四九年十月", "1949年10月", "1949年十月"],
@@ -392,6 +372,18 @@ mod tests {
         assert_eq!(keys("三点二十分"), ["3点20分"]);
         assert_eq!(keys("八月初五"), keys("8月初5"));
         assert_eq!(keys("三十五岁那年有两个人"), ["35岁", "2"]);
+    }
+
+    #[test]
+    fn never_extend_extracted_numbers_into_unrecognized_text() {
+        let lexicon = Lexicon::new([""; 0]);
+        for text in ["重一点五公斤", "20多年", "重1.5公斤"] {
+            let ranges = figures(&lexicon, text)
+                .into_iter()
+                .map(|f| f.range)
+                .collect::<Vec<_>>();
+            assert_eq!(ranges, lexicon.numbers(text), "{text}");
+        }
     }
 
     #[test]

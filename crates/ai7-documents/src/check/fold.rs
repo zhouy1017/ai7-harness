@@ -44,16 +44,7 @@ struct Place {
     end: u32,
     /// 全篇的第几句。没有字的句子不占号，所以相邻的两句号也相邻。
     sentence: usize,
-    /// 全篇的第几个分句。
-    clause: usize,
-    /// 中间没有标点的一截，全篇的第几截。
     run: usize,
-    /// 在第几层括号里。
-    depth: usize,
-    /// 在全篇的第几对书名号里，不在里面的是空。
-    work: Option<usize>,
-    /// 在全篇的第几对引号里，不在里面的是空。
-    quote: Option<usize>,
 }
 
 /// 一篇文字里的字连成一串，标点、空格、零宽字符和装饰符号都不在里面。
@@ -75,43 +66,24 @@ impl Letters {
             places: Vec::new(),
             units: vec![0],
         };
-        let (mut sentence, mut clause, mut run, mut pairs) = (0, 0, 0, 0);
+        let (mut sentence, mut run) = (0, 0);
         for (passage, one) in passages.iter().enumerate() {
             let ends: Vec<u32> = sentences(one.text).iter().map(|cut| cut.end).collect();
             let (mut at, mut number) = (0, 0);
             // 上一个字以后有没有断开过。换一段总是断开的。
-            let (mut new_sentence, mut new_clause, mut new_run) = (true, true, true);
-            let mut depth = 0usize;
-            let (mut work, mut quote) = (None, None);
+            let (mut new_sentence, mut new_run) = (true, true);
             for c in one.text.chars() {
                 let start = at;
                 at += c.len_utf16() as u32;
                 while ends.get(number).is_some_and(|&end| end <= start) {
                     number += 1;
-                    (new_sentence, new_clause) = (true, true);
+                    new_sentence = true;
                 }
                 if !c.is_alphanumeric() {
-                    // “林晚（三十五岁，护士）”是一个分句。
-                    new_clause |= CLAUSE_ENDS.contains(c) && !(depth > 0 && "，,".contains(c));
                     new_run |= CLAUSE_ENDS.contains(c) || SEPARATORS.contains(c);
-                    match c {
-                        '（' | '(' => depth += 1,
-                        '）' | ')' => depth = depth.saturating_sub(1),
-                        '《' | '“' | '「' | '『' => {
-                            pairs += 1;
-                            match c {
-                                '《' => work = Some(pairs),
-                                _ => quote = Some(pairs),
-                            }
-                        }
-                        '》' => work = None,
-                        '”' | '」' | '』' => quote = None,
-                        _ => {}
-                    }
                     continue;
                 }
                 sentence += usize::from(std::mem::take(&mut new_sentence));
-                clause += usize::from(std::mem::take(&mut new_clause));
                 run += usize::from(std::mem::take(&mut new_run));
                 let c = plain(c);
                 found.text.push(c);
@@ -124,77 +96,35 @@ impl Letters {
                     start,
                     end: at,
                     sentence,
-                    clause,
                     run,
-                    depth,
-                    work,
-                    quote,
                 });
             }
         }
         found
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.chars.len()
-    }
-
     pub(super) fn sentence(&self, at: usize) -> usize {
         self.places[at].sentence
-    }
-
-    pub(super) fn clause(&self, at: usize) -> usize {
-        self.places[at].clause
-    }
-
-    /// 在第几层括号里：“林晚（护士）死了”里的“护士”是一层。
-    pub(super) fn depth(&self, at: usize) -> usize {
-        self.places[at].depth
-    }
-
-    /// 在哪一对书名号里：“小说《死于雪夜》”说的是一本书。
-    pub(super) fn work(&self, at: usize) -> Option<usize> {
-        self.places[at].work
-    }
-
-    /// 在哪一对引号里，这对引号从第几个字到第几个字。
-    pub(super) fn quote(&self, at: usize) -> Option<Range<usize>> {
-        self.places[at].quote?;
-        let inside = |place: &&Place| place.quote == self.places[at].quote;
-        let before = self.places[..at].iter().rev().take_while(inside).count();
-        let after = self.places[at..].iter().take_while(inside).count();
-        Some(at - before..at + after)
-    }
-
-    pub(super) fn same_passage(&self, one: usize, other: usize) -> bool {
-        self.places[one].passage == self.places[other].passage
-    }
-
-    /// 这一处所在的分句，第几个字到第几个字。
-    pub(super) fn clause_range(&self, at: usize) -> Range<usize> {
-        let same = |place: &Place| place.clause < self.places[at].clause;
-        let start = self.places.partition_point(same);
-        let end = self
-            .places
-            .partition_point(|place| place.clause <= self.places[at].clause);
-        start..end
-    }
-
-    /// 第几句到第几句，从第几个字到第几个字。
-    pub(super) fn sentences(&self, from: usize, to: usize) -> Range<usize> {
-        let start = self.places.partition_point(|place| place.sentence < from);
-        start..self.places.partition_point(|place| place.sentence <= to)
-    }
-
-    /// 两个字之间有没有标点隔开。
-    pub(super) fn parted(&self, before: usize, after: usize) -> bool {
-        self.places[before].run != self.places[after].run
     }
 
     /// `words` 里的词出现的全部地方，中间隔着标点的不算。外文词落在更长的词里面也不算。
     pub(super) fn find(&self, words: &Lexicon) -> Vec<Range<usize>> {
         let mut hits = self.find_across(words);
-        hits.retain(|hit| !self.parted(hit.start, hit.end - 1) && self.whole_word(hit));
+        hits.retain(|hit| {
+            self.places[hit.start].run == self.places[hit.end - 1].run
+                && self.sentence(hit.start) == self.sentence(hit.end - 1)
+                && self.whole_word(hit)
+        });
+        // 名字套名字（林晚秋、林晚）和结果词相叠（死了、死）只取最长的一个。
+        hits.sort_by_key(|hit| (hit.start, std::cmp::Reverse(hit.end)));
+        let mut end = 0;
+        hits.retain(|hit| {
+            if hit.start < end {
+                return false;
+            }
+            end = hit.end;
+            true
+        });
         hits
     }
 
@@ -205,6 +135,18 @@ impl Letters {
             .into_iter()
             .map(|hit| self.index(hit.start)..self.index(hit.end))
             .collect()
+    }
+
+    /// 单字称呼或单字结果词是否独立成词，按现有分词结果判断。
+    pub(super) fn single_words(&self, lexicon: &Lexicon) -> Vec<bool> {
+        let mut single = vec![false; self.chars.len()];
+        for word in lexicon.words(&self.text) {
+            let start = self.index(word.start);
+            if self.index(word.end) == start + 1 {
+                single[start] = true;
+            }
+        }
+        single
     }
 
     fn index(&self, unit: u32) -> usize {
@@ -222,22 +164,6 @@ impl Letters {
                 && self.places[before].end == self.places[before + 1].start
         };
         !hit.start.checked_sub(1).is_some_and(joined) && !joined(hit.end - 1)
-    }
-
-    /// 按词切开，给出每个字所在的词。词不跨分句。
-    pub(super) fn words(&self, lexicon: &Lexicon) -> Vec<Range<usize>> {
-        let mut found = Vec::with_capacity(self.len());
-        while found.len() < self.len() {
-            let clause = self.clause_range(found.len());
-            let text: String = self.chars[clause.clone()].iter().collect();
-            let mut at = clause.start;
-            for word in lexicon.words(&text) {
-                let size = word.slice(&text).unwrap_or_default().chars().count();
-                found.extend(std::iter::repeat_n(at..at + size, size));
-                at += size;
-            }
-        }
-        found
     }
 
     pub(super) fn slice(&self, range: Range<usize>) -> String {
