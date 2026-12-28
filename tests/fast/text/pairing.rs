@@ -574,6 +574,44 @@ fn very_long_overlapping_copies_are_ambiguous() {
     assert_eq!(show(&pair(&two, &one)), ["unclear 0,1>0"]);
 }
 
+/// 十段并成一段，三种连续八段的配法中，只有中间那种超过逐字比对的精确范围。
+/// 两稿的字不变，只挪动段界，分别核对末段仍待重定位、前八段仍有确定去处。
+#[test]
+fn long_partial_merges_use_the_same_score_as_the_character_diff() {
+    let mut seed = 12_345_u32;
+    let text: Vec<char> = (0..2_600)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from_u32(0x4E00 + (seed >> 16) % 128).unwrap()
+        })
+        .collect();
+    let joined: String = text.iter().collect();
+    let whole = [joined.as_str()];
+    let check = |sizes: [usize; 10], ambiguous: bool| {
+        let mut from = 0;
+        let lines = sizes.map(|n| {
+            let start = from;
+            from += n;
+            text[start..from].iter().collect::<String>()
+        });
+        assert_eq!(from, text.len());
+        let parts = lines.each_ref().map(String::as_str);
+        let merged = pair(&parts, &whole);
+        let split = pair(&whole, &parts);
+        if ambiguous {
+            assert_eq!(show(&merged), ["unclear 0,1,2,3,4,5,6,7,8,9>0"]);
+            assert_eq!(show(&split), ["unclear 0>0,1,2,3,4,5,6,7,8,9"]);
+        } else {
+            assert_eq!(merged.links()[0].kind, LinkKind::Merged);
+            assert_eq!(merged.links()[0].old, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(split.links()[0].kind, LinkKind::Split);
+            assert_eq!(split.links()[0].new, [0, 1, 2, 3, 4, 5, 6, 7]);
+        }
+    };
+    check([440, 760, 50, 50, 50, 50, 50, 60, 590, 500], true);
+    check([440, 900, 25, 25, 25, 25, 25, 45, 590, 500], false);
+}
+
 /// 每段都只差一个数、每段都改过：分不清谁是谁的可以说不清，不能认错，也不能说成删了又新加。
 #[test]
 fn numbered_clauses_finish_without_a_wrong_guess() {

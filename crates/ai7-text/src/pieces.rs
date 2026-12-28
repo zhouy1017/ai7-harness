@@ -8,7 +8,7 @@ use crate::{
     nearby::Common,
     options::Effort,
     quick::QuickMap,
-    tuning::{EXACT_COUNT_WORK, MAX_PIECES, SIMILAR_PERCENT},
+    tuning::{EXACT_COUNT_WORK, EXACT_DIFF_WORK, MAX_PIECES, SIMILAR_PERCENT},
 };
 
 /// 整的一段，对着 `many` 里相连的几段。
@@ -157,7 +157,10 @@ impl<'w, 'n> Whole<'w, 'n> {
     fn fit(&mut self, pieces: Range<usize>, most: usize, effort: &mut Effort) -> Option<usize> {
         let (one, heads) = (self.one.key(), &self.heads);
         let length: usize = pieces.clone().map(|at| self.length(at)).sum();
-        if one.len().saturating_mul(length) <= EXACT_COUNT_WORK {
+        let work = one.len().saturating_mul(length);
+        // 能数准最长公共子序列，不等于逐字比对也一定选中它。只有逐字比对
+        // 保证最优时，才可以拿这个数直接打分，否则会挤掉本来分不清的另一种拆法。
+        if work <= EXACT_DIFF_WORK {
             // 它前面的合起来最多占去这么多，后面的各占去这么多，剩下的都是它的。
             let mut behind = 0;
             let sure = |(place, piece): (usize, usize)| {
@@ -206,7 +209,12 @@ impl<'w, 'n> Whole<'w, 'n> {
             }
         }
         let total = one.len() + length;
-        effort.spend(total * (total - 2 * most) / 2);
+        // 超过逐字精确范围后走有上限的比对。已经逐段数过的，再按整串数一遍计费。
+        if work > EXACT_DIFF_WORK && work <= EXACT_COUNT_WORK {
+            effort.spend(one.len().div_ceil(64) * length);
+        } else {
+            effort.spend(total * (total - 2 * most) / 2);
+        }
         let pieces = &self.many[pieces];
         let joined: Vec<char> = pieces
             .iter()
