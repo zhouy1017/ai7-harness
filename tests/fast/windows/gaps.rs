@@ -813,14 +813,21 @@ fn two_missing_windows_apart_leave_the_one_between_alone() {
         mode: ReadingMode::Full,
         own: Vec::new(),
     };
-    let listed = by_window(&[whole], &long.windows);
-    let missing = [listed[0].clone(), listed[2].clone()];
+    let planned = Work {
+        reading: by_window(&[whole], &long.windows[..3]),
+        ..Work::default()
+    };
+    let done = Work {
+        reading: vec![planned.reading[1].clone()],
+        ..Work::default()
+    };
+    let missing = remaining(&planned, &done, &Work::default()).todo.reading;
     // 第一、三窗各是一处。
     let ends = |one: &Reading| Position {
         end: one.own.last().unwrap().end,
         ..one.own[0]
     };
-    let wanted = [ends(&missing[0]), ends(&missing[1])];
+    let wanted = [ends(&planned.reading[0]), ends(&planned.reading[2])];
     assert!(wanted[0].end < wanted[1].start);
 
     // 续审按清单补、补查按缺口补，发的都正好是这两处：窗口窄的和一窗装得下的一样。
@@ -856,8 +863,13 @@ fn two_gaps_in_one_chapter_add_up() {
     // 缺口倒着给，一样都读到。
     for pair in [[one.clone(), two.clone()], [two, one.clone()]] {
         let both = fill(&long, &pair, None, false);
-        let own = &both.reading[0].own;
-        assert!(own[0].start <= 100 && own.last().unwrap().end >= 600);
+        let wanted = [(100, 200), (500, 600)].map(|(start, end)| Position {
+            paragraph: pid(0),
+            start,
+            end,
+        });
+        assert_eq!(sent(&long, &both.reading), wanted);
+        assert_eq!(both.reading[0].own, wanted);
     }
     // 后一处要整章，整章读。
     let whole = long_read(CoverageState::Unchecked, Vec::new());

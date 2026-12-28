@@ -571,8 +571,8 @@ struct Want {
     update: bool,
     /// 整章读；有了它，别的两样都不用了。
     whole: bool,
-    /// 要读的几处：第几片 -> (起, 止)。
-    parts: BTreeMap<usize, (u32, u32)>,
+    /// 按片号、起点、终点排序，同一片可以有多处缺口。
+    parts: BTreeSet<(usize, u32, u32)>,
 }
 
 /// 这几种状态的通读缺口，说明这一章从前读过。
@@ -710,10 +710,7 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
                         if places && whole {
                             want.whole = true;
                         } else if places {
-                            for (at, start, end) in hit {
-                                let held = want.parts.entry(at).or_insert((start, end));
-                                *held = (held.0.min(start), held.1.max(end));
-                            }
+                            want.parts.extend(hit);
                         }
                     }
                     found = any || there;
@@ -777,13 +774,15 @@ fn gaps(chosen: &[ChapterId], states: &[CoverageState], scope: &Scope<'_>) -> Wo
     work
 }
 
-/// 各片上要读的几处，同一段里首尾相接的并起来。
-fn joined(parts: &BTreeMap<usize, (u32, u32)>, pieces: &Pieces) -> Vec<Position> {
+/// 同一段里只合并重叠或首尾相接的缺口。
+fn joined(parts: &BTreeSet<(usize, u32, u32)>, pieces: &Pieces) -> Vec<Position> {
     let mut out: Vec<Position> = Vec::new();
-    for (&at, &(start, end)) in parts {
+    for &(at, start, end) in parts {
         let paragraph = pieces.paragraphs[pieces.all[at].0].0;
         match out.last_mut() {
-            Some(last) if last.paragraph == paragraph && last.end == start => last.end = end,
+            Some(last) if last.paragraph == paragraph && last.end >= start => {
+                last.end = last.end.max(end);
+            }
             _ if start < end => out.push(Position {
                 paragraph,
                 start,
