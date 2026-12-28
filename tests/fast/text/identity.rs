@@ -873,3 +873,65 @@ fn an_edited_paragraph_inside_a_join_competes_with_an_excerpt() {
         }
     }
 }
+
+/// 相邻改写时，两条精确命中可能全在重抄本里。不能让其中的一条
+/// 替另一条证明原处没有改稿，更不能带走原处的引文。
+#[test]
+fn a_sequence_of_rewrites_keeps_its_own_candidates() {
+    for n in [2, 3, 7, 12, 35] {
+        let original: Vec<String> = (0..n + 2)
+            .map(|i| {
+                (0..42)
+                    .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                    .collect()
+            })
+            .collect();
+        let old: Vec<_> = original.iter().map(String::as_str).collect();
+        let rewritten: Vec<String> = old[1..=n]
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .enumerate()
+                    .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+                    .collect()
+            })
+            .collect();
+        for at in [0, 1, n + 1, n + 2] {
+            let mut new = old.clone();
+            new.splice(1..=n, rewritten.iter().map(String::as_str));
+            new.splice(at..at, old[1..=n].iter().copied());
+            for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+                for i in 1..=n {
+                    let home = if i < at { i } else { i + n };
+                    let copy = at + i - 1;
+                    let l = p
+                        .links()
+                        .iter()
+                        .find(|l| {
+                            if back {
+                                l.new.contains(&i)
+                            } else {
+                                l.old.contains(&i)
+                            }
+                        })
+                        .unwrap();
+                    let (single, both) = if back {
+                        (&l.new, &l.old)
+                    } else {
+                        (&l.old, &l.new)
+                    };
+                    assert!(
+                        l.kind == LinkKind::Unclear
+                            && single == &[i]
+                            && both == &[home.min(copy), home.max(copy)],
+                        "{n} {at} {i} {back} {l:?}"
+                    );
+                    for &k in &l.old {
+                        assert_eq!(p.heir(k), None);
+                        assert_eq!(p.locate(k, TextRange::new(1, 3)).unwrap(), None);
+                    }
+                }
+            }
+        }
+    }
+}
