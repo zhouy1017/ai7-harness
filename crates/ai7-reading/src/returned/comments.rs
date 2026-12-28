@@ -85,6 +85,33 @@ pub(super) fn fates(carry: &Carry<'_>, digest: fn(&str) -> Vec<u8>) -> Vec<Comme
         .iter()
         .map(|sum| by_digest.get(sum.as_slice()).map_or(&[][..], |one| one))
         .collect();
+    let conflicting: Vec<Vec<usize>> = comments
+        .iter()
+        .enumerate()
+        .map(|(at, one)| {
+            let exact = alike[at].iter().any(|&identity| {
+                ledger[identity].rows.iter().any(|row| {
+                    row.comment.as_ref().is_some_and(|sent| {
+                        sent.written.digest == sums[at] && sent.written.same_id(one)
+                    })
+                })
+            });
+            let mut found = Vec::new();
+            if !exact {
+                let keys = [
+                    one.id.parse::<u32>().ok().map(|one| format!("n{one}")),
+                    one.para_id.as_ref().map(|one| format!("p{one}")),
+                    one.durable_id.as_ref().map(|one| format!("d{one}")),
+                ];
+                for key in keys.into_iter().flatten() {
+                    found.extend(by_id.get(&key).into_iter().flatten().copied());
+                }
+                found.sort_unstable();
+                found.dedup();
+            }
+            found
+        })
+        .collect();
 
     let mut own: Vec<Option<(usize, By)>> = vec![None; comments.len()];
     let mut taken = vec![false; ledger.len()];
@@ -118,12 +145,18 @@ pub(super) fn fates(carry: &Carry<'_>, digest: fn(&str) -> Vec<u8>) -> Vec<Comme
         let mut candidates: Vec<Vec<usize>> = vec![Vec::new(); comments.len()];
         let mut claims = vec![0; ledger.len()];
         for comment in (0..comments.len()).filter(|&at| own[at].is_none()) {
-            // 锚在添出来的段里、或者没了锚点的，说不准是哪一处的：按段认时它也占一份。
-            if by == By::Paragraph && anchors[comment].is_none_or(|at| carry.unplaced(at.paragraph))
+            // 串号的原件不能认，但它和丢了锚点的一样，仍要占一份，
+            // 否则拆段后同文的副本可能成了段里唯一的候选。
+            let conflict = !conflicting[comment].is_empty();
+            if by == By::Paragraph
+                && (conflict || anchors[comment].is_none_or(|at| carry.unplaced(at.paragraph)))
             {
                 for &identity in alike[comment] {
                     claims[identity] += 1;
                 }
+                continue;
+            }
+            if conflict {
                 continue;
             }
             for &identity in alike[comment] {
@@ -167,6 +200,15 @@ pub(super) fn fates(carry: &Carry<'_>, digest: fn(&str) -> Vec<u8>) -> Vec<Comme
         fates[comment] = if let Some((identity, by)) = own[comment] {
             let (mark, reply) = ledger[identity].key();
             Some(CommentFate::Own { mark, reply, by })
+        } else if !conflicting[comment].is_empty() {
+            Some(CommentFate::Unsettled {
+                why: Why::TextChanged,
+                candidates: conflicting[comment]
+                    .iter()
+                    .map(|&one| ledger[one].key())
+                    .collect(),
+                at,
+            })
         } else if !alike[comment].is_empty() {
             let why = match alike[comment].iter().all(|&identity| taken[identity]) {
                 true => Why::AlreadyTaken,
@@ -179,30 +221,14 @@ pub(super) fn fates(carry: &Carry<'_>, digest: fn(&str) -> Vec<u8>) -> Vec<Comme
                 at,
             })
         } else {
-            let mut ids = Vec::new();
-            let keys = [
-                one.id.parse::<u32>().ok().map(|one| format!("n{one}")),
-                one.para_id.as_ref().map(|one| format!("p{one}")),
-                one.durable_id.as_ref().map(|one| format!("d{one}")),
-            ];
-            for key in keys.into_iter().flatten() {
-                for &identity in by_id.get(&key).into_iter().flatten() {
-                    if !ids.contains(&identity) {
-                        ids.push(identity);
-                    }
-                }
-            }
             let signed = one
                 .author
                 .as_ref()
                 .is_some_and(|name| carry.draft.signers.contains(name));
             let looks = signed && code(&one.text).is_some_and(|code| codes.contains(code));
-            (!ids.is_empty() || looks).then(|| CommentFate::Unsettled {
-                why: match ids.is_empty() {
-                    true => Why::LooksOurs,
-                    false => Why::TextChanged,
-                },
-                candidates: ids.iter().map(|&one| ledger[one].key()).collect(),
+            looks.then(|| CommentFate::Unsettled {
+                why: Why::LooksOurs,
+                candidates: Vec::new(),
                 at,
             })
         };

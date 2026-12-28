@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use ai7_docx::model::{Comment, Inline};
 use ai7_protocol::ids::MarkId;
-use ai7_reading::returned::{Answer, CommentFate, HeldId, Place, RevisionFate};
+use ai7_reading::returned::{Answer, CommentFate, HeldId, Place, RevisionFate, Why};
 use ai7_text::utf16_len;
 
 use super::support::*;
@@ -108,6 +108,7 @@ fn text_of(bit: &Bit, marks: &[Marked]) -> String {
 struct Tally {
     comments: usize,
     comments_missed: usize,
+    conflicts: usize,
     answers: usize,
     answers_missed: usize,
     /// 只加字的建议另数：没有原字可认，作者在旁边动过手的只能说不准。
@@ -117,7 +118,8 @@ struct Tally {
     held_missed: usize,
     revisions: usize,
     revisions_missed: usize,
-    lost: Vec<u64>,
+    text_errors: Vec<String>,
+    empty_paragraphs: usize,
     wrong: Vec<String>,
 }
 
@@ -372,6 +374,7 @@ fn one_case(seed: u64, tally: &mut Tally) {
     // 批注：换编号、去掉编号、改署名、删掉、复制、作者自己写的。
     let ids = dice.roll(4);
     let mut comments: Vec<Comment> = Vec::new();
+    let mut conflicts = HashSet::new();
     // 返稿第几条批注是哪条标记的；复制出来的另记。
     let mut truth: Vec<Option<(usize, bool)>> = Vec::new();
     for (nth, mark) in marks.iter().enumerate() {
@@ -399,6 +402,9 @@ fn one_case(seed: u64, tally: &mut Tally) {
                 one.id = other.id.clone();
                 one.para_id = other.para_id.clone();
                 one.durable_id = other.durable_id.clone();
+                if other.text != one.text {
+                    conflicts.insert(nth);
+                }
             }
         }
         if dice.chance(10) || renamed {
@@ -471,9 +477,14 @@ fn one_case(seed: u64, tally: &mut Tally) {
         }
     }
 
+    if dice.chance(10) {
+        order.insert(dice.roll(order.len() + 1), Vec::new());
+    }
     // 拼出返稿，顺手记下每条标记的字在新稿哪里。
     let mut pieces: Vec<Vec<Piece>> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
+    let mut laid_number = Vec::new();
+    let mut expected = Vec::new();
     let mut spots: Vec<Vec<(usize, u32)>> = vec![Vec::new(); marks.len()];
     // 带着修订的每一截是哪条标记的，作者自己改的空着；照先后。
     let mut signed: Vec<Option<usize>> = Vec::new();
@@ -532,6 +543,14 @@ fn one_case(seed: u64, tally: &mut Tally) {
             }
             text.push_str(&text_of(bit, &marks));
         }
+        let anchored = mine
+            .iter()
+            .any(|piece| matches!(piece, Piece::Start(_) | Piece::End(_)));
+        laid_number.push((!text.is_empty() || anchored).then_some(expected.len()));
+        tally.empty_paragraphs += usize::from(text.is_empty());
+        if !text.is_empty() || anchored {
+            expected.push(text.clone());
+        }
         pieces.push(mine);
         texts.push(text);
     }
@@ -584,21 +603,14 @@ fn one_case(seed: u64, tally: &mut Tally) {
         revisions[revision].push(*whose);
     }
     let (report, new) = case.run(&file);
-    // 拆出来的一截照删完一个字不剩，排出来就没有这一段，下面按段对不上，这样的不算。
-    if texts.iter().any(String::is_empty) {
-        return;
+    if new != expected {
+        tally
+            .text_errors
+            .push(format!("seed {seed}: 得到 {new:?}，应为 {expected:?}"));
     }
-    // 作者没点头的删除一个字都不能少：该在的字照先后都在新稿里。
-    let joined: String = new.concat();
-    let mut rest = joined.chars();
-    if !texts.concat().chars().all(|one| rest.any(|x| x == one)) {
-        tally.lost.push(seed);
-    }
-    let stray = new != texts;
 
     let wrong = |tally: &mut Tally, what: String| tally.wrong.push(format!("seed {seed}: {what}"));
-    // 一条标记的字在新稿哪几处（抄过整段的不带批注锚点，按整段文字认）。那一处改过以后
-    // 引文还原样在里面的（换上的字包着原文），落在它上面也对。
+    // 逐段核对原件的坐标。改过后引文仍在换上的字里，也要对回那一处。
     let true_place = |mark: usize, at: ai7_reading::returned::At| {
         let one = &marks[mark];
         let written: Vec<u16> = text_of(&Bit::Spot(mark), &marks).encode_utf16().collect();
@@ -608,7 +620,11 @@ fn one_case(seed: u64, tally: &mut Tally) {
             let Some(offset) = at.range.start.checked_sub(start) else {
                 return false;
             };
-            new[at.paragraph] == texts[paragraph]
+            laid_number[paragraph] == Some(at.paragraph)
+                && new
+                    .get(at.paragraph)
+                    .and_then(|text| at.range.slice(text).ok())
+                    == Some(one.quote.as_str())
                 && (offset == 0
                     || within
                         && written
@@ -619,6 +635,19 @@ fn one_case(seed: u64, tally: &mut Tally) {
     let mut claimed = HashSet::new();
     for (nth, fate) in report.comments.iter().enumerate() {
         let source = truth[nth];
+        if conflicts.contains(&nth) {
+            tally.conflicts += 1;
+            if !matches!(
+                fate,
+                CommentFate::Unsettled {
+                    why: Why::TextChanged,
+                    ..
+                }
+            ) {
+                wrong(tally, format!("同号异文的批注 {nth} 报作 {fate:?}"));
+            }
+            continue;
+        }
         if matches!(source, Some((mark, false)) if !removed.contains(&marks[mark].paragraph)) {
             tally.comments += 1;
         }
@@ -743,9 +772,9 @@ fn one_case(seed: u64, tally: &mut Tally) {
         tally.held += usize::from(there);
         match carried.place {
             Place::Kept(at) => {
-                if !there && !holds || !stray && !true_place(nth, at) {
+                if !there && !holds || !true_place(nth, at) {
                     println!(
-                        "CAT place renamed={renamed} stray={stray} {:?} q0={} seed={seed}",
+                        "CAT place renamed={renamed} {:?} q0={} seed={seed}",
                         mark.action,
                         mark.quote.is_empty()
                     );
@@ -808,20 +837,21 @@ fn ten_thousand_returned_manuscripts_are_never_matched_wrongly() {
         rate(tally.added_missed, tally.added),
         tally.added
     );
-    let few: Vec<_> = tally.lost.iter().take(15).collect();
-    assert!(
-        tally.lost.is_empty(),
-        "丢字 {} 份：{few:?}",
-        tally.lost.len()
+    println!(
+        "无锚空段及留锚空段合计 {}，同号异文列待对回 {}",
+        tally.empty_paragraphs, tally.conflicts
     );
+    let few: Vec<_> = tally.text_errors.iter().take(8).collect();
     let shown: Vec<_> = tally.wrong.iter().take(15).collect();
     assert!(
-        tally.wrong.is_empty(),
-        "认错 {}：{shown:#?}",
+        tally.text_errors.is_empty() && tally.wrong.is_empty(),
+        "正文不同 {} 份：{few:#?}\n认错 {}：{shown:#?}",
+        tally.text_errors.len(),
         tally.wrong.len()
     );
     // 样本要够，认得出的也要够多，什么都不认不算过。
     assert!(tally.comments > 10_000 && tally.answers > 5_000);
+    assert!(tally.empty_paragraphs > 0 && tally.conflicts > 0);
     assert!(rate(tally.comments_missed, tally.comments) < 3.0);
     assert!(rate(tally.answers_missed, tally.answers) < 18.0);
     assert!(rate(tally.held_missed, tally.held) < 14.0);

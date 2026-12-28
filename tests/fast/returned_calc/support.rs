@@ -1,5 +1,7 @@
 //! 照着写一份返稿和一本导出账。
 
+use std::collections::HashMap;
+
 use ai7_docx::{
     export::comment_digest,
     import::Exported,
@@ -7,7 +9,8 @@ use ai7_docx::{
 };
 use ai7_protocol::ids::{DecisionId, MarkId, ParagraphId};
 use ai7_reading::returned::{
-    Chapter, Draft, Grade, Held, HeldId, Input, OldParagraph, Report, Row, Sent, Span, reconcile,
+    Chapter, Draft, Grade, Held, HeldId, Input, OldParagraph, Report, RevisionOrigin, Row, Sent,
+    Span, reconcile,
 };
 use ai7_text::{TextRange, pair, utf16_len};
 
@@ -232,6 +235,14 @@ impl Case {
     }
 
     pub fn run(&self, document: &Document) -> (Report, Vec<String>) {
+        self.run_confirmed(document, &HashMap::new())
+    }
+
+    pub fn run_confirmed(
+        &self,
+        document: &Document,
+        confirmed: &HashMap<usize, RevisionOrigin>,
+    ) -> (Report, Vec<String>) {
         let old: Vec<&str> = self.old.iter().map(String::as_str).collect();
         let paragraphs: Vec<OldParagraph<'_>> = self
             .ids
@@ -239,7 +250,17 @@ impl Case {
             .zip(&old)
             .map(|(&id, &text)| OldParagraph { id, text })
             .collect();
-        let draft = Draft::new(document, &paragraphs, &self.ledger, &self.signers);
+        let draft = if confirmed.is_empty() {
+            Draft::new(document, &paragraphs, &self.ledger, &self.signers)
+        } else {
+            Draft::with_confirmed(
+                document,
+                &paragraphs,
+                &self.ledger,
+                &self.signers,
+                confirmed,
+            )
+        };
         let new: Vec<&str> = draft.texts();
         let pairing = pair(&old, &new);
         let grade = self.grade;

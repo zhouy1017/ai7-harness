@@ -11,7 +11,7 @@ use ai7_docx::model::{Anchor, Document, Inline, Laid, Revised, Run, View};
 use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{TextRange, utf16_len};
 
-use super::{At, OldParagraph, Row, comments::code};
+use super::{At, OldParagraph, RevisionOrigin, Row, comments::code};
 
 /// 一个署名在一段里挨着的一处修订：先删后插。我们的署名下，几条建议挨在一起的已经拆开。
 #[derive(Debug)]
@@ -51,6 +51,10 @@ pub(super) struct Hunk {
     pub held_back: bool,
     /// 署名不是我们的，字和位置却是账上的一条建议：换过署名。没有采纳。
     pub renamed: bool,
+    /// 匿名删除还需要编辑确认哪一方做的。
+    unresolved: bool,
+    /// 编辑确认这些删除是我方建议的一半。
+    pub confirmed: bool,
     /// 在新稿里的位置。整段没了的空着。
     pub at: Option<At>,
 }
@@ -64,6 +68,7 @@ pub struct Draft<'a> {
     pub(super) hunks: Vec<Hunk>,
     /// 第几条批注锚在哪里。跨段的取开头那一段。
     pub(super) anchors: Vec<Option<At>>,
+    pending_revisions: Vec<usize>,
 }
 
 fn runs(document: &Document, paragraph: usize) -> impl Iterator<Item = &Run> {
@@ -89,9 +94,8 @@ fn hunks(
     signers: &[String],
     out: &mut Vec<Hunk>,
 ) {
-    let all: Vec<&Run> = runs(document, paragraph).collect();
     let mut names: Vec<Option<&str>> = Vec::new();
-    for run in &all {
+    for run in runs(document, paragraph) {
         for one in [run.revised.deleted, run.revised.inserted]
             .into_iter()
             .flatten()
@@ -101,6 +105,10 @@ fn hunks(
             }
         }
     }
+    if names.is_empty() {
+        return;
+    }
+    let all: Vec<&Run> = runs(document, paragraph).collect();
     let signed = |one: Option<usize>| {
         let name = one.and_then(|one| author(document, one));
         name.is_some_and(|name| signers.iter().any(|x| x == name))
@@ -125,7 +133,11 @@ fn hunks(
                 let typed = run.revised.inserted.is_some() && !signed(run.revised.inserted);
                 match &open {
                     Some(one) if ours && typed && !one.inserted.is_empty() => interrupted = true,
-                    _ => out.extend(open.take()),
+                    _ => {
+                        out.extend(open.take());
+                        // 中间没再接上我们的插字，作者打的字不能算到下一处。
+                        interrupted = false;
+                    }
                 }
                 continue;
             }
@@ -157,6 +169,8 @@ fn hunks(
                 direct: false,
                 held_back: false,
                 renamed: false,
+                unresolved: false,
+                confirmed: false,
                 at: None,
             });
             hunk.typed |= std::mem::take(&mut interrupted);
@@ -331,6 +345,10 @@ impl<'a> Words<'a> {
     /// 切口，删掉的字是不是全盖住了，两边的字是不是全盖住了。
     fn tile(&self, removed: &str, inserted: &str, halved: bool) -> (Vec<usize>, bool, bool) {
         let (middle, length) = (removed.len(), removed.len() + inserted.len());
+        // 已认出原段，段上没有记账的修订，不必逐字找切口。
+        if self.both.is_empty() && self.removed.is_empty() && self.inserted.is_empty() {
+            return (Vec::new(), middle == 0, length == 0);
+        }
         // 从哪里起：(到哪里, 是整行)。
         let mut found: Vec<Vec<(usize, bool)>> = vec![Vec::new(); length];
         let sides = [
@@ -753,9 +771,17 @@ fn local<'a>(
             }
         }
     };
+    // 旧段只用来判断这四个字是否常见，只有带账的段才需要保存段号。
+    #[derive(Default)]
+    struct Hits {
+        last: Option<usize>,
+        count: usize,
+        marked: Vec<usize>,
+    }
     // 每一段两种样子的字：修订全采纳的、全不采纳的。
-    let mut asked: Vec<(usize, Vec<[char; 4]>)> = Vec::new();
-    let mut found: HashMap<[char; 4], Vec<usize>> = HashMap::new();
+    let mut asked = Vec::new();
+    let mut found = HashMap::new();
+    let mut hits = Vec::new();
     for paragraph in 0..document.paragraphs.len() {
         let revised = |run: &Run| run.revised.deleted.is_some() || run.revised.inserted.is_some();
         if rows.is_empty() || !runs(document, paragraph).any(revised) {
@@ -768,35 +794,45 @@ fn local<'a>(
                 false => run.revised.inserted.is_none(),
             });
             let mut text = kept.flat_map(|run| run.text.chars());
-            grams(&mut text, &mut |gram| mine.push(gram));
-        }
-        for &gram in &mine {
-            found.entry(gram).or_default();
+            grams(&mut text, &mut |gram| {
+                let index = found.entry(gram).or_insert_with(|| {
+                    hits.push(Hits::default());
+                    hits.len() - 1
+                });
+                mine.push(*index);
+            });
         }
         asked.push((paragraph, mine));
     }
     if !asked.is_empty() {
         for (at, one) in old.iter().enumerate() {
+            let marked = rows.contains_key(&at);
             grams(&mut one.text.chars(), &mut |gram| {
-                if let Some(all) = found.get_mut(&gram)
-                    && all.len() <= COMMON
-                    && all.last() != Some(&at)
-                {
-                    all.push(at);
+                let Some(&index) = found.get(&gram) else {
+                    return;
+                };
+                let hit = &mut hits[index];
+                if hit.count <= COMMON && hit.last != Some(at) {
+                    hit.last = Some(at);
+                    hit.count += 1;
+                    if marked {
+                        hit.marked.push(at);
+                    }
                 }
             });
         }
     }
     let mut out = HashMap::new();
     for (paragraph, mine) in asked {
-        let all = mine.iter().map(|gram| &found[gram]);
-        let near: BTreeSet<usize> = all
-            .filter(|all| all.len() <= COMMON)
-            .flatten()
-            .copied()
-            .collect();
-        if !near.is_empty() {
-            let mine = near.iter().filter_map(|at| rows.get(at)).flatten();
+        let mut matches = mine
+            .into_iter()
+            .map(|index| &hits[index])
+            .filter(|hit| (1..=COMMON).contains(&hit.count))
+            .peekable();
+        // 能认出原段但没有账，与完全认不出原段要分开。
+        if matches.peek().is_some() {
+            let near: BTreeSet<usize> = matches.flat_map(|hit| &hit.marked).copied().collect();
+            let mine = near.iter().flat_map(|at| &rows[at]);
             out.insert(paragraph, mine.copied().collect());
         }
     }
@@ -888,7 +924,7 @@ fn swallowed(
     let bare = |one: Side| !matches!(one, Side::Live(_));
     if bare(left) && bare(right) {
         let gone = |one: Side| matches!(one, Side::Gone(_));
-        return gone(left) || gone(right) || marked && !hunk.inserted.is_empty();
+        return gone(left) || gone(right) || marked;
     }
     let ends = |text: &str| text.ends_with(['。', '！', '？', '!', '?', '…']);
     match (left, right) {
@@ -1050,6 +1086,18 @@ impl<'a> Draft<'a> {
         ledger: &'a [Row],
         signers: &'a [String],
     ) -> Self {
+        Self::with_confirmed(document, old, ledger, signers, &HashMap::new())
+    }
+
+    /// 重排同一份返稿。确认项的键是本份 `document.revisions` 的下标，即原件的修订。
+    /// 只在发现需要确认的匿名删除时使用确认项。
+    pub fn with_confirmed(
+        document: &'a Document,
+        old: &[OldParagraph<'_>],
+        ledger: &'a [Row],
+        signers: &'a [String],
+        confirmed: &HashMap<usize, RevisionOrigin>,
+    ) -> Self {
         let every: Vec<&Row> = ledger.iter().filter(|row| row.reply.is_none()).collect();
         let words = Words::new(every.iter().copied());
         let signer =
@@ -1180,6 +1228,18 @@ impl<'a> Draft<'a> {
             })
             .collect();
         let shown = proven(&parted, old, &found, &waiting, &asked, &known);
+        let old_texts: HashMap<&str, Option<ParagraphId>> = if known.is_empty() {
+            HashMap::new()
+        } else {
+            let mut texts = HashMap::with_capacity(old.len());
+            for one in old {
+                texts
+                    .entry(one.text)
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(one.id));
+            }
+            texts
+        };
         for (at, hunk) in found.iter_mut().enumerate() {
             if fresh[at].is_empty() || hunk.modified.is_some() {
                 continue;
@@ -1202,15 +1262,42 @@ impl<'a> Draft<'a> {
             let edited = shown.contains(&at)
                 || rows.is_some_and(|all| all.iter().any(|row| near.beside(row)));
             if hunk.ours {
+                let elsewhere = hunk.pending
+                    && fits
+                    && known.is_some_and(|rows| {
+                        let text = |middle: &str| {
+                            let mut all = runs(&parted, hunk.paragraph).enumerate();
+                            let mut out = String::new();
+                            for (nth, run) in &mut all {
+                                if nth == hunk.runs.0 {
+                                    out.push_str(middle);
+                                }
+                                if (nth < hunk.runs.0 || nth > hunk.runs.1) && kept(run, &waiting) {
+                                    out.push_str(&run.text);
+                                }
+                            }
+                            out
+                        };
+                        !old_texts.contains_key(text(&hunk.removed).as_str())
+                            && old_texts
+                                .get(text(&hunk.inserted).as_str())
+                                .is_some_and(|id| {
+                                    id.is_some_and(|id| rows.iter().all(|row| row.paragraph != id))
+                                })
+                    });
                 // 前后文对不上、又查得出是直接改的字，才不是那条建议：查不出的一律算没处理，
                 // 删了没人同意删的字比多留几个字坏得多。
-                if hunk.pending && !fits && edited {
+                if hunk.pending && ((!fits && edited) || elsewhere) {
                     hunk.pending = false;
                     hunk.suggested = false;
                     hunk.stray = true;
                     hunk.direct = true;
                 }
             } else {
+                // 删除旁边紧跟着另打的字，不能把删除单独算成原建议。
+                if hunk.inserted.is_empty() && rewritten(&parted, hunk, here(hunk.paragraph)) {
+                    continue;
+                }
                 // 只加字的一处不采纳就少了字，位置对得上才算。
                 let placed = fits || stripped && !hunk.removed.is_empty();
                 hunk.renamed = !hunk.nested && !edited && placed;
@@ -1279,8 +1366,13 @@ impl<'a> Draft<'a> {
             // 署名全换掉以后，只删原字、只插字的一处也可能是只点了一半。紧挨着还有另一半样子的，
             // 是作者自己的改写。
             let long = |one: &str| one.chars().nth(1).is_some();
-            let lone = unsigned
-                && (hunk.inserted.is_empty() && long(&hunk.removed)
+            let anonymous = unsigned
+                || hunk
+                    .revisions
+                    .iter()
+                    .all(|&revision| document.revisions[revision].author.is_none());
+            let lone = anonymous
+                && (hunk.inserted.is_empty() && !hunk.removed.is_empty()
                     || hunk.removed.is_empty() && long(&hunk.inserted))
                 && !rewritten(&parted, hunk, here(hunk.paragraph));
             if !(hunk.ours || lone)
@@ -1323,8 +1415,21 @@ impl<'a> Draft<'a> {
                     hunk.half.push(mark);
                 }
             }
+            if !hunk.ours && !hunk.half.is_empty() && !hunk.removed.is_empty() {
+                let all_confirmed = |origin| {
+                    hunk.revisions
+                        .iter()
+                        .all(|revision| confirmed.get(revision) == Some(&origin))
+                };
+                if all_confirmed(RevisionOrigin::Author) {
+                    hunk.half.clear();
+                    continue;
+                }
+                hunk.confirmed = all_confirmed(RevisionOrigin::Suggestion);
+                hunk.unresolved = !hunk.confirmed;
+            }
             // 删的那一半不采纳：作者没有说要删。
-            hunk.renamed |= !hunk.ours && !hunk.half.is_empty();
+            hunk.renamed |= !hunk.ours && !hunk.confirmed && !hunk.half.is_empty();
             if !hunk.half.is_empty() && !hunk.removed.is_empty() {
                 // 别人名下的这一处前面没有换过修订号。
                 if fresh[at].is_empty() {
@@ -1410,7 +1515,27 @@ impl<'a> Draft<'a> {
             });
         }
         let pending = waiting;
-        let mut base = parted.clone();
+        let lengths: Vec<u32> = (0..parted.paragraphs.len())
+            .map(|paragraph| {
+                runs(&parted, paragraph)
+                    .filter(|run| kept(run, &pending))
+                    .map(|run| utf16_len(&run.text))
+                    .sum()
+            })
+            .collect();
+        let mut previous = None;
+        let mut at = Vec::new();
+        for hunk in &mut found {
+            if previous != Some(hunk.paragraph) {
+                at = offsets(&parted, hunk.paragraph, &pending);
+                previous = Some(hunk.paragraph);
+            }
+            hunk.at = Some(At {
+                paragraph: hunk.paragraph,
+                range: TextRange::new(at[hunk.runs.0], at[hunk.runs.1 + 1]),
+            });
+        }
+        let mut base = parted;
         for paragraph in &mut base.paragraphs {
             paragraph.content.retain(|one| match one {
                 Inline::Text(run) => !run
@@ -1438,21 +1563,16 @@ impl<'a> Draft<'a> {
             let mut at = 0;
             for &from in &one.from {
                 starts[from] = Some((number, at));
-                at += offsets(&parted, from, &pending)
-                    .last()
-                    .copied()
-                    .unwrap_or(0);
+                at += lengths[from];
             }
         }
         for hunk in &mut found {
-            if let Some((number, base)) = starts[hunk.paragraph] {
-                let at = offsets(&parted, hunk.paragraph, &pending);
-                let range = TextRange::new(base + at[hunk.runs.0], base + at[hunk.runs.1 + 1]);
-                hunk.at = Some(At {
-                    paragraph: number,
-                    range,
+            hunk.at = starts[hunk.paragraph]
+                .zip(hunk.at)
+                .map(|((paragraph, base), at)| At {
+                    paragraph,
+                    range: TextRange::new(base + at.range.start, base + at.range.end),
                 });
-            }
         }
 
         let mut anchors: Vec<Option<At>> = vec![None; document.comments.len()];
@@ -1491,6 +1611,13 @@ impl<'a> Draft<'a> {
             }
         }
 
+        let mut pending_revisions: Vec<usize> = found
+            .iter()
+            .filter(|hunk| hunk.unresolved)
+            .flat_map(|hunk| hunk.revisions.iter().copied())
+            .collect();
+        pending_revisions.sort_unstable();
+        pending_revisions.dedup();
         Self {
             document,
             ledger,
@@ -1498,7 +1625,13 @@ impl<'a> Draft<'a> {
             laid,
             hunks: found,
             anchors,
+            pending_revisions,
         }
+    }
+
+    /// 返稿中需要确认归属的修订下标。非空时正文只供预览。
+    pub fn pending_revisions(&self) -> &[usize] {
+        &self.pending_revisions
     }
 
     /// 新稿次的各段，和导入时一样的排法。

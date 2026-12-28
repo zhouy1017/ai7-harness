@@ -87,6 +87,88 @@ fn comments_are_taken_back_by_id_then_code_and_never_by_id_alone() {
     assert!(matches!(fates(&report)[0], CommentFate::New { .. }));
 }
 
+#[test]
+fn text_copied_into_a_known_comment_id_does_not_claim_another_mark() {
+    let mut case = Case::new(&[HARBOR, BRIDGE]);
+    let marks = [MarkId::random(), MarkId::random()];
+    let first = comment(900, EDITOR, "查时间〔1〕");
+    let second = comment(901, EDITOR, "查出处〔2〕");
+    case.ledger = vec![
+        noted(marks[0], case.ids[0], &first),
+        noted(marks[1], case.ids[1], &second),
+    ];
+    let back = comment(900, EDITOR, &second.text);
+    let pieces = around(&[HARBOR, BRIDGE], &[(0, 0)]);
+    let (report, _) = case.run(&document(&pieces, vec![back]));
+    let CommentFate::Unsettled {
+        why, candidates, ..
+    } = &report.comments[0]
+    else {
+        panic!("{:?}", report.comments);
+    };
+    assert_eq!(*why, Why::TextChanged);
+    assert_eq!(candidates, &[(marks[0], None)]);
+}
+
+#[test]
+fn a_conflicting_original_still_competes_with_its_copy() {
+    let mut case = Case::new(&[HARBOR, BRIDGE]);
+    let first = comment(900, EDITOR, "查时间〔1〕");
+    let second = comment(901, EDITOR, "查出处〔2〕");
+    case.ledger = vec![
+        noted(MarkId::random(), case.ids[0], &first),
+        noted(MarkId::random(), case.ids[1], &second),
+    ];
+    let back = vec![
+        comment(901, EDITOR, &first.text),
+        comment(7, EDITOR, &first.text),
+    ];
+    let pieces = around(&[HARBOR, BRIDGE], &[(1, 0), (0, 1)]);
+    let (report, _) = case.run(&document(&pieces, back));
+    assert_eq!(why(&report.comments[0]), Some(Why::TextChanged));
+    assert_eq!(why(&report.comments[1]), Some(Why::Ambiguous));
+}
+
+#[test]
+fn identical_paragraphs_need_an_independent_anchor_to_keep_a_mark() {
+    let mut case = Case::new(&[HARBOR, HARBOR]);
+    let mark = MarkId::random();
+    let sent = comment(900, EDITOR, "查地点〔1〕");
+    case.ledger = vec![noted(mark, case.ids[0], &sent)];
+    case.held = vec![held(mark, span(case.ids[0], HARBOR, "渡口"))];
+    let pieces = around(&[HARBOR, HARBOR], &[(0, 0)]);
+    let (report, _) = case.run(&document(&pieces, vec![sent.clone()]));
+    assert!(matches!(report.held[0].place, Place::Kept(at) if at.paragraph == 0));
+
+    let pieces = around(&[HARBOR, HARBOR], &[(1, 0)]);
+    let (report, _) = case.run(&document(&pieces, vec![sent]));
+    assert!(matches!(report.held[0].place, Place::Relocate { .. }));
+    let (report, _) = case.run(&plain(&[HARBOR, HARBOR]));
+    assert!(matches!(report.held[0].place, Place::Relocate { .. }));
+}
+
+#[test]
+fn typing_after_a_replacement_does_not_accept_the_next_insertion() {
+    let mut case = Case::new(&[HARBOR]);
+    case.ledger = vec![
+        suggested(MarkId::random(), case.ids[0], HARBOR, 7, "天不亮", "拂晓前"),
+        suggested(MarkId::random(), case.ids[0], HARBOR, 11, "", "赶紧"),
+    ];
+    let pieces = [vec![
+        head(),
+        del(EDITOR, "天不亮"),
+        ins(EDITOR, "拂晓前"),
+        ins("作者", "时"),
+        t("就"),
+        ins(EDITOR, "赶紧"),
+        t("起来修补渔网。"),
+    ]];
+    let (report, new) = case.run(&document(&pieces, Vec::new()));
+    assert_eq!(new, ["渡口的船工每天天不亮时就起来修补渔网。"]);
+    assert_eq!(report.responses[0].answer, Answer::Pending);
+    assert_eq!(report.responses[1].answer, Answer::Pending);
+}
+
 /// 几条一样的分不清就全列，段落说得清的才认，不按先后配。
 #[test]
 fn identical_comments_are_told_apart_only_by_the_paragraph() {

@@ -2,9 +2,12 @@
 
 use ai7_docx::model::{Document, Inline, Revised, Revision, RevisionKind, Run, View};
 use ai7_protocol::ids::MarkId;
-use ai7_reading::returned::{Answer, Report, RevisionFate};
+use ai7_reading::returned::{Answer, Report, RevisionFate, RevisionOrigin};
 
-use super::{regress::round_trip, support::Case};
+use super::{
+    regress::round_trip,
+    support::{Case, EDITOR, del, document, ins, suggested, t},
+};
 use crate::word_export::Book;
 
 const LAMP: &str = "渡口的灯亮了一夜。风从河面上吹过来。船工把缆绳收好，回屋睡下了。";
@@ -182,6 +185,164 @@ impl Word<'_> {
 }
 
 type Change<'a> = (usize, &'a str, &'a str);
+
+#[test]
+fn equal_revision_words_beside_equal_context_keep_the_direct_edit() {
+    let (case, document) = round_trip(
+        &["甲地的旧灯仍亮着。", "乙地的旧灯已经熄了。"],
+        |book| {
+            book.suggest(0, "旧灯", "新灯");
+            book.replace(1, "旧灯", "新灯");
+        },
+    );
+    let (report, text) = case.run(&document);
+    assert_eq!(text, ["甲地的旧灯仍亮着。", "乙地的新灯已经熄了。"]);
+    assert_eq!(answers(&report), [Answer::Pending]);
+
+    let old = ["甲地的旧灯仍亮着。", "乙地的新钟已经停了。"];
+    let mut identical = Case::new(&old);
+    identical.ledger.push(suggested(
+        MarkId::random(),
+        identical.ids[0],
+        old[0],
+        3,
+        "旧灯",
+        "新钟",
+    ));
+    let returned = super::support::document(
+        &[
+            vec![
+                t("甲地的"),
+                del(EDITOR, "旧灯"),
+                ins(EDITOR, "新钟"),
+                t("仍亮着。"),
+            ],
+            vec![
+                t("乙地的"),
+                del(EDITOR, "旧灯"),
+                ins(EDITOR, "新钟"),
+                t("已经停了。"),
+            ],
+        ],
+        Vec::new(),
+    );
+    assert_eq!(identical.run(&returned).1, old);
+}
+
+#[test]
+fn a_single_letter_half_suggestion_survives_anonymous_return() {
+    let (case, exported) = round_trip(&["小船靠岸。"], |book| {
+        book.suggest(0, "船", "艇");
+    });
+    let mut half = exported.clone();
+    half.paragraphs[0]
+        .content
+        .retain(|one| !matches!(one, Inline::Text(run) if run.text == "艇"));
+
+    // Reject both halves, then independently delete the visible original with tracking on.
+    let mut author_deleted = half.clone();
+    for one in &mut author_deleted.paragraphs[0].content {
+        if let Inline::Text(run) = one {
+            run.revised = Revised::default();
+        }
+    }
+    Word(&mut author_deleted).delete(0, "船");
+
+    // Word can rewrite revision numbers. The ledger has no revision number, date, or origin.
+    // Model the parsed result with only the single surviving, anonymized deletion.
+    let anonymous = |mut document: Document| {
+        document.revisions = vec![Revision {
+            ids: vec!["1".into()],
+            kind: RevisionKind::Delete,
+            author: None,
+            at: None,
+        }];
+        let mut content = Vec::new();
+        for one in &document.paragraphs[0].content {
+            if let Inline::Text(run) = one {
+                assert_eq!(run.revised.deleted.is_some(), run.text == "船");
+                content.push(Inline::Text(Run {
+                    text: run.text.clone(),
+                    revised: Revised {
+                        deleted: run.revised.deleted.map(|_| 0),
+                        inserted: None,
+                    },
+                    ..Run::default()
+                }));
+            }
+        }
+        document.paragraphs[0].content = content;
+        document
+    };
+    let half = anonymous(half);
+    let author_deleted = anonymous(author_deleted);
+    assert_eq!(half, author_deleted);
+    let (report, text) = case.run(&half);
+    assert_eq!(text, ["小船靠岸。"]);
+    assert_eq!(report.pending_revisions, [0]);
+    assert_eq!(answers(&report), [Answer::Unsure]);
+    assert!(matches!(
+        report.revisions[0],
+        RevisionFate::Unsettled { .. }
+    ));
+    let (wrong, text) = case.run_confirmed(&half, &[(1, RevisionOrigin::Author)].into());
+    assert_eq!(text, ["小船靠岸。"]);
+    assert_eq!(wrong.pending_revisions, [0]);
+
+    let (suggestion, text) = case.run_confirmed(&half, &[(0, RevisionOrigin::Suggestion)].into());
+    assert_eq!(text, ["小船靠岸。"]);
+    assert!(suggestion.pending_revisions.is_empty());
+    assert_eq!(
+        suggestion.revisions[0],
+        RevisionFate::Own {
+            marks: vec![case.ledger[0].mark.unwrap()],
+        }
+    );
+
+    let (author, text) = case.run_confirmed(&author_deleted, &[(0, RevisionOrigin::Author)].into());
+    assert_eq!(text, ["小靠岸。"]);
+    assert!(author.pending_revisions.is_empty());
+    assert!(matches!(author.revisions[0], RevisionFate::Author { .. }));
+}
+
+#[test]
+fn deleting_a_whole_paragraph_with_a_whole_paragraph_deletion_suggestion() {
+    let (case, mut document) = round_trip(&["旧灯照着渡口。", BRIDGE], |book| {
+        book.suggest(0, "旧灯照着渡口。", "");
+    });
+    assert!(Word(&mut document).visible(0).is_empty());
+    Word(&mut document).delete_paragraph(0);
+    let (_, text) = case.run(&document);
+    assert_eq!(text, [BRIDGE]);
+}
+
+#[test]
+fn a_confirmation_only_applies_to_the_named_returned_revision() {
+    let old = ["小船靠岸。", "小鹿回林。"];
+    let mut case = Case::new(&old);
+    for (at, (from, to)) in [("船", "艇"), ("鹿", "麂")].into_iter().enumerate() {
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[at],
+            old[at],
+            1,
+            from,
+            to,
+        ));
+    }
+    let file = document(
+        &[
+            vec![t("小"), del("匿名", "船"), t("靠岸。")],
+            vec![t("小"), del("匿名", "鹿"), t("回林。")],
+        ],
+        Vec::new(),
+    );
+    assert_eq!(case.run(&file).0.pending_revisions, [0, 1]);
+    let (report, text) = case.run_confirmed(&file, &[(1, RevisionOrigin::Author)].into());
+    assert_eq!(text, ["小船靠岸。", "小回林。"]);
+    assert_eq!(report.pending_revisions, [0]);
+    assert!(matches!(report.revisions[1], RevisionFate::Author { .. }));
+}
 
 fn suggest(book: &mut Book, changes: &[Change], noted: bool) {
     for &(at, words, replacement) in changes {

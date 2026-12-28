@@ -10,7 +10,7 @@ use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{Edit, Link, LinkKind, Pairing, QuoteMatch, TextRange, diff, find_quote, utf16_len};
 
 use super::{
-    Answer, At, By, Carried, CommentFate, Draft, Held, HeldId, Lost, OldParagraph, Place, Response,
+    Answer, At, Carried, CommentFate, Draft, Held, HeldId, Lost, OldParagraph, Place, Response,
     RevisionFate, Row, Span, Why, draft::Hunk,
 };
 
@@ -29,11 +29,15 @@ pub(super) struct Carry<'a> {
     number: HashMap<ParagraphId, usize>,
     /// 旧稿第几段在哪一组配对里。
     link: Vec<usize>,
+    /// 段号按旧稿顺序排列，只收新稿里还有段可对应的。
+    surviving: Vec<usize>,
     /// 新稿第几段在哪一组认得清的配对里。
     from: HashMap<usize, usize>,
     joined: RefCell<HashMap<usize, Rc<Joined>>>,
     /// 配不上任何旧段的新段。
     added: HashSet<usize>,
+    /// 来历不明的新段有哪些原文。
+    unplaced_texts: HashSet<&'a str>,
     /// 有没有说不清来历的新段：添出来的，或者待重定位的。
     strays: bool,
     /// 旧稿第几段像不像某个改过、添出来的新段，算过的记着。
@@ -45,6 +49,8 @@ pub(super) struct Carry<'a> {
     /// 旧稿里几段一字不差、到了新稿不再都原样留在原处的那几段；还有建议改完的样子出现在
     /// 来历不明的新段里的那几段。
     doubled: HashSet<usize>,
+    /// 旧稿同文的段即使都原样配上，互换先后也看不出来。
+    repeated: HashSet<usize>,
     /// 旧稿第几段上有哪几条建议。
     proposed: HashMap<usize, Vec<&'a Row>>,
 }
@@ -72,9 +78,12 @@ enum Spot {
 
 /// 相邻的两个字，不算标点空白。
 fn bigrams(text: &str) -> impl Iterator<Item = (char, char)> {
-    let letters: Vec<char> = text.chars().filter(|one| one.is_alphanumeric()).collect();
-    let pairs: Vec<_> = letters.windows(2).map(|two| (two[0], two[1])).collect();
-    pairs.into_iter()
+    let mut letters = text.chars().filter(|one| one.is_alphanumeric());
+    let mut previous = letters.next();
+    std::iter::from_fn(move || {
+        let next = letters.next()?;
+        Some((previous.replace(next)?, next))
+    })
 }
 
 /// 出现在这么多段里的两个字说明不了是哪一段，不算像。
@@ -341,15 +350,12 @@ fn copied(
     new: &[&str],
     number: &HashMap<ParagraphId, usize>,
     from: &HashMap<usize, usize>,
+    strays: &HashSet<&str>,
 ) -> Vec<usize> {
     let stray = |new: usize| {
         let link = from.get(&new).map(|&at| &pairing.links()[at]);
         link.is_none_or(|link| link.old.is_empty())
     };
-    let strays: HashSet<&str> = (0..new.len())
-        .filter(|&at| stray(at))
-        .map(|at| new[at])
-        .collect();
     if strays.is_empty() {
         return Vec::new();
     }
@@ -430,7 +436,7 @@ impl<'a> Carry<'a> {
         draft: &'a Draft<'a>,
         pairing: &'a Pairing<'a>,
     ) -> Self {
-        let mut number = HashMap::new();
+        let mut number = HashMap::with_capacity(old.len());
         for (at, one) in old.iter().enumerate() {
             number.entry(one.id).or_insert(at);
         }
@@ -442,8 +448,16 @@ impl<'a> Carry<'a> {
                 }
             }
         }
+        let surviving = link
+            .iter()
+            .enumerate()
+            .filter_map(|(old, &at)| {
+                let matched = pairing.links().get(at)?;
+                (!matched.new.is_empty()).then_some(old)
+            })
+            .collect();
         let new = draft.texts();
-        let mut from = HashMap::new();
+        let mut from = HashMap::with_capacity(new.len());
         for (at, one) in pairing.links().iter().enumerate() {
             if one.kind != LinkKind::Unclear {
                 from.extend(one.new.iter().map(|&new| (new, at)));
@@ -452,7 +466,7 @@ impl<'a> Carry<'a> {
         let mut changed: HashMap<(char, char), Vec<usize>> = HashMap::new();
         let mut grown: HashMap<(char, char), u32> = HashMap::new();
         for one in pairing.links() {
-            if one.kind == LinkKind::Same {
+            if one.kind == LinkKind::Same || one.new.is_empty() {
                 continue;
             }
             // 认得清原段的改过的段，原段里本来就有的两个字不说明它像别的哪一段。
@@ -489,22 +503,42 @@ impl<'a> Carry<'a> {
             .filter(|one| one.kind == LinkKind::Added)
             .flat_map(|one| one.new.iter().copied())
             .collect();
+        // 大部分段只出现一次，只给重复段分配列表。
+        let mut first = HashMap::with_capacity(old.len());
         let mut alike: HashMap<&str, Vec<usize>> = HashMap::new();
         for (at, one) in old.iter().enumerate() {
-            alike.entry(one.text).or_default().push(at);
+            if let Some(previous) = first.insert(one.text, at) {
+                alike
+                    .entry(one.text)
+                    .or_insert_with(|| vec![previous])
+                    .push(at);
+            }
         }
         let steady = |at: &usize| {
             let one = link.get(*at).and_then(|&at| pairing.links().get(at));
             one.is_some_and(|one| one.kind == LinkKind::Same && !one.moved)
         };
+        let repeated = alike.values().flatten().copied().collect();
         let mut doubled: HashSet<usize> = alike
             .into_iter()
-            .filter(|(text, all)| {
-                all.len() > 1 && (!all.iter().all(steady) || resembled(&changed, text))
-            })
+            .filter(|(text, all)| !all.iter().all(steady) || resembled(&changed, text))
             .flat_map(|(_, all)| all)
             .collect();
-        doubled.extend(copied(old, draft.ledger, pairing, &new, &number, &from));
+        let unplaced_texts = pairing
+            .links()
+            .iter()
+            .filter(|one| matches!(one.kind, LinkKind::Added | LinkKind::Unclear))
+            .flat_map(|one| one.new.iter().map(|&at| new[at]))
+            .collect();
+        doubled.extend(copied(
+            old,
+            draft.ledger,
+            pairing,
+            &new,
+            &number,
+            &from,
+            &unplaced_texts,
+        ));
         let strays = pairing
             .links()
             .iter()
@@ -525,14 +559,17 @@ impl<'a> Carry<'a> {
             draft,
             new,
             added,
+            unplaced_texts,
             strays,
             echoed: RefCell::default(),
             changed,
             grown,
             doubled,
+            repeated,
             pairing,
             number,
             link,
+            surviving,
             from,
             joined: RefCell::default(),
         }
@@ -556,7 +593,11 @@ impl<'a> Carry<'a> {
 
     /// 配到了这一段，而且旧稿那一段在新稿里没有另一份像它的。
     pub fn follows_surely(&self, old: ParagraphId, new: usize) -> bool {
-        self.follows(old, new) && !self.number.get(&old).is_some_and(|&old| self.twin(old))
+        self.follows(old, new)
+            && !self
+                .number
+                .get(&old)
+                .is_some_and(|&old| self.repeated.contains(&old) || self.twin(old))
     }
 
     /// 旧稿的这一段照建议改完是什么样。重叠的建议取靠后的那一条。
@@ -582,6 +623,9 @@ impl<'a> Carry<'a> {
     /// 配对说这一段没了，原处没有冒出认不出来历的新段，别处也找不到像它的字，才说删了。
     /// 短段改得多的，配对当作删一段、添一段，那是改写，不是删。
     fn deleted(&self, old: usize) -> bool {
+        if self.new.is_empty() {
+            return true;
+        }
         let mut pairs: HashSet<(char, char)> = bigrams(self.old[old].text).collect();
         if pairs.len() < SHORT && self.strays {
             return false;
@@ -593,9 +637,10 @@ impl<'a> Carry<'a> {
             pairs.extend(bigrams(done));
             size = size.min(utf16_len(done).max(2));
         }
-        let paired = |&one: &usize| self.link_of(one).filter(|(_, link)| !link.new.is_empty());
-        let before = (0..old).rev().find_map(|one| paired(&one));
-        let after = (old + 1..self.old.len()).find_map(|one| paired(&one));
+        let split = self.surviving.partition_point(|&one| one < old);
+        let paired = |one: &usize| self.link_of(*one);
+        let before = self.surviving[..split].last().and_then(paired);
+        let after = self.surviving.get(split).and_then(paired);
         // 前邻后面、后邻前面两个空当分开看：邻段换过次序时，它们不是同一处。
         let stray = |new: &usize| {
             let link = self.from.get(new).map(|&at| &self.pairing.links()[at]);
@@ -680,6 +725,13 @@ impl<'a> Carry<'a> {
             return false;
         };
         *self.echoed.borrow_mut().entry(old).or_insert_with(|| {
+            if link
+                .new
+                .iter()
+                .any(|&at| self.unplaced_texts.contains(self.new[at]))
+            {
+                return true;
+            }
             let pairs: HashSet<(char, char)> = bigrams(text).collect();
             if link.kind != LinkKind::Same {
                 // 配到的是改过的一份：别处还有几乎一样的另一份，原段可能是那一个。
@@ -817,12 +869,25 @@ impl<'a> Carry<'a> {
     }
 
     /// 一处旧字带到新稿，连带现在的字。
-    fn place(&self, span: &Span) -> (Place, Option<String>) {
+    fn place(&self, span: &Span, anchor: Option<At>) -> (Place, Option<String>) {
         let lost = (Place::Relocate { near: None }, None);
         let Some(&old) = self.number.get(&span.paragraph) else {
             return lost;
         };
         if span.range.slice(self.old[old].text).ok() != Some(&span.quote) {
+            return lost;
+        }
+        // 段落有多份时，须有独立对回的批注锚点恰好圈住引文，且与段落配对给的位置一致。
+        // 锚点本身不能替代段落配对。
+        if self.repeated.contains(&old) || self.twin(old) {
+            if let Some(at) = anchor
+                && !span.quote.is_empty()
+                && self.pairing.locate(old, span.range).ok().flatten()
+                    == Some((at.paragraph, at.range))
+                && at.range.slice(self.new[at.paragraph]).ok() == Some(&span.quote)
+            {
+                return (Place::Kept(at), Some(span.quote.clone()));
+            }
             return lost;
         }
         if let Some(at) = self.still(old, span.range) {
@@ -1342,15 +1407,13 @@ impl<'a> Carry<'a> {
         })
     }
 
-    /// 我们的批注按编号认出来的标记，锚在哪里。
+    /// 已对回的批注锚在哪里。
     fn anchored(&self, comments: &[CommentFate]) -> HashMap<MarkId, At> {
         let mut out = HashMap::new();
         for (fate, at) in comments.iter().zip(&self.draft.anchors) {
             if let (
                 CommentFate::Own {
-                    mark,
-                    reply: None,
-                    by: By::IdAndText,
+                    mark, reply: None, ..
                 },
                 Some(at),
             ) = (fate, at)
@@ -1470,12 +1533,18 @@ impl<'a> Carry<'a> {
             .collect();
         let mut carried = Vec::new();
         for one in held {
-            let (mut place, _) = self.place(&one.at);
+            let anchor = match one.id {
+                HeldId::Mark(mark) => anchored.get(&mark).copied(),
+                HeldId::Agreement(_) => None,
+            };
+            let (mut place, _) = self.place(&one.at, anchor);
             // 标记自己的修订还挂着、批注认出来了，它们在哪一段，标记就该在哪一段。
             if let HeldId::Mark(mark) = one.id
                 && let Place::Kept(at) = place
                 && let Some(&near) = alive.get(&mark).or_else(|| anchored.get(&mark))
-                && near.paragraph != at.paragraph
+                && (near.paragraph != at.paragraph
+                    || near.range.start != near.range.end
+                        && (at.range.start < near.range.start || at.range.end > near.range.end))
             {
                 place = Place::Relocate { near: Some(near) };
             }
@@ -1500,7 +1569,7 @@ impl<'a> Carry<'a> {
             }
             let mut lost = Vec::new();
             for (basis, span) in one.basis.iter().enumerate() {
-                let (place, now) = self.place(span);
+                let (place, now) = self.place(span, None);
                 if !matches!(place, Place::Kept(_)) {
                     lost.push(Lost { basis, place, now });
                 }
@@ -1587,7 +1656,9 @@ impl<'a> Carry<'a> {
                 return RevisionFate::Unsettled { why, at };
             }
             let name = document.revisions[revision].author.as_ref();
-            if !name.is_some_and(|name| self.draft.signers.contains(name)) {
+            if !name.is_some_and(|name| self.draft.signers.contains(name))
+                && !mine.iter().any(|&at| self.draft.hunks[at].confirmed)
+            {
                 let mut marks = Vec::new();
                 for at in mine.iter().filter_map(|&at| self.draft.hunks[at].at) {
                     for &(place, mark) in marked.get(&at.paragraph).into_iter().flatten() {

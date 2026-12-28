@@ -46,6 +46,10 @@ fn rising(all: &[usize]) -> Vec<bool> {
     kept
 }
 
+fn content<'a, 'b>(all: &'a [&'b str], chapter: &Chapter) -> &'a [&'b str] {
+    all.get(chapter.paragraphs.clone()).unwrap_or_default()
+}
+
 pub(super) fn changes(
     input: &Input<'_>,
     draft: &Draft<'_>,
@@ -55,19 +59,13 @@ pub(super) fn changes(
     let old: Vec<&str> = input.old.iter().map(|one| one.text).collect();
     let in_old = owners(input.old_chapters, old.len());
     let in_new = owners(input.new_chapters, new.len());
-    let slice = |all: &[&str], chapter: &Chapter| -> Vec<String> {
-        let range = chapter.paragraphs.clone();
-        let one = all.get(range).unwrap_or_default();
-        one.iter().map(|one| one.to_string()).collect()
-    };
-
     // 整章一字不差、两边都只有一份的先配，整章重复的段落配对分不清也不要紧。
-    let mut exact: HashMap<Vec<String>, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    let mut exact: HashMap<&[&str], (Vec<usize>, Vec<usize>)> = HashMap::new();
     for (nth, chapter) in input.old_chapters.iter().enumerate() {
-        exact.entry(slice(&old, chapter)).or_default().0.push(nth);
+        exact.entry(content(&old, chapter)).or_default().0.push(nth);
     }
     for (nth, chapter) in input.new_chapters.iter().enumerate() {
-        exact.entry(slice(&new, chapter)).or_default().1.push(nth);
+        exact.entry(content(&new, chapter)).or_default().1.push(nth);
     }
     let mut to = vec![None; input.old_chapters.len()];
     let mut taken = vec![false; input.new_chapters.len()];
@@ -126,7 +124,8 @@ pub(super) fn changes(
             continue;
         };
         let moved = pairs.next().is_some_and(|(_, steady)| !steady);
-        let same = slice(&old, &input.old_chapters[one]) == slice(&new, &input.new_chapters[two]);
+        let same =
+            content(&old, &input.old_chapters[one]) == content(&new, &input.new_chapters[two]);
         let kind = match same {
             true if moved => ChapterKind::Moved,
             true => ChapterKind::Same,

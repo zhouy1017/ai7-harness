@@ -215,6 +215,13 @@ pub enum RevisionFate {
     Unsettled { why: Why, at: Option<At> },
 }
 
+/// 编辑确认一处匿名删除来自哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionOrigin {
+    Suggestion,
+    Author,
+}
+
 /// 作者怎么回应一条修改建议。只说回应，不改编辑的处置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
@@ -278,6 +285,8 @@ pub struct Report {
     pub comments: Vec<CommentFate>,
     /// 第几项是返稿里的第几处修订。
     pub revisions: Vec<RevisionFate>,
+    /// 这些返稿修订的归属未定。当前正文只供预览。
+    pub pending_revisions: Vec<usize>,
     /// 账上每条建议一项，照账的先后。
     pub responses: Vec<Response>,
     /// 照 [`Input::held`] 的先后。
@@ -296,6 +305,7 @@ pub fn reconcile(input: &Input<'_>, draft: &Draft<'_>, pairing: &Pairing<'_>) ->
         numbering,
         comments,
         revisions,
+        pending_revisions: draft.pending_revisions().to_vec(),
         responses,
         held,
     }

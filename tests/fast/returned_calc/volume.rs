@@ -5,7 +5,7 @@ use std::time::Instant;
 use ai7_docx::{export::comment_digest, model::Comment};
 use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_reading::returned::{
-    Answer, Chapter, Draft, Grade, Input, OldParagraph, RevisionFate, Row, reconcile,
+    Answer, Chapter, Draft, Grade, Input, OldParagraph, Place, RevisionFate, Row, reconcile,
 };
 use ai7_text::pair;
 
@@ -124,8 +124,8 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
 
     let began = Instant::now();
     let draft = Draft::new(&document, &paragraphs, &ledger, &signers);
-    let drafted = began.elapsed();
     let new = draft.texts();
+    let drafted = began.elapsed();
     let texts: Vec<&str> = old.iter().map(String::as_str).collect();
     let pairing = pair(&texts, &new);
     let began = Instant::now();
@@ -143,12 +143,7 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
     );
     let took = drafted + began.elapsed();
     println!("除配对以外 {took:?}（其中排新稿 {drafted:?}）");
-    // 卡上说的一秒是打包出来的程序。测试是不优化的编译，慢二十倍上下，这里只拦住成倍变慢的写法。
-    let limit = match cfg!(debug_assertions) {
-        true => 8.0,
-        false => 1.0,
-    };
-    assert!(took.as_secs_f64() < limit, "{took:?}");
+    assert!(took.as_secs_f64() < 1.0, "{took:?}");
 
     assert_eq!(report.responses.len(), MARKS);
     let count = |wanted: fn(&Answer) -> bool| {
@@ -166,4 +161,52 @@ fn a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing() {
     assert!(edited.count() > PARAGRAPHS / 10);
     assert!(new.iter().all(|one| !one.contains("原先")));
     assert_eq!(report.chapters.len(), PARAGRAPHS / 100);
+}
+
+#[test]
+fn a_long_deleted_interval_is_processed_under_the_same_budget() {
+    let old: Vec<_> = (0..PARAGRAPHS).map(sentence).collect();
+    let paragraphs: Vec<_> = old
+        .iter()
+        .map(|text| OldParagraph {
+            id: ParagraphId::random(),
+            text,
+        })
+        .collect();
+    let marks: Vec<_> = (1..PARAGRAPHS - 1)
+        .step_by(PARAGRAPHS / MARKS)
+        .map(|at| {
+            held(
+                MarkId::random(),
+                span(paragraphs[at].id, &old[at], &old[at]),
+            )
+        })
+        .collect();
+    assert_eq!(marks.len(), MARKS);
+    let last = PARAGRAPHS - 1;
+    let document = document(&[vec![t(&old[0])], vec![t(&old[last])]], Vec::new());
+    let texts: Vec<_> = old.iter().map(String::as_str).collect();
+    let began = Instant::now();
+    let draft = Draft::new(&document, &paragraphs, &[], &[]);
+    let new = draft.texts();
+    let drafted = began.elapsed();
+    let pairing = pair(&texts, &new);
+    let began = Instant::now();
+    let report = reconcile(
+        &Input {
+            old: &paragraphs,
+            old_chapters: &[],
+            new_chapters: &[],
+            held: &marks,
+            digest: comment_digest,
+            grade: &|_, _| Grade::Minor,
+        },
+        &draft,
+        &pairing,
+    );
+    let took = drafted + began.elapsed();
+    println!("连续删段除配对以外 {took:?}");
+    assert!(took.as_secs_f64() < 1.0, "{took:?}");
+    assert_eq!(report.held.len(), MARKS);
+    assert!(report.held.iter().all(|one| one.place == Place::Gone));
 }
