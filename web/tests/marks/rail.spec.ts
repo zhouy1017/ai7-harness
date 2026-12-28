@@ -61,6 +61,57 @@ test("只画视野附近的标记，滚过去了再画那里的", async ({ page 
   await expect(line(page, 0).locator("[data-mark]")).toHaveCount(0);
 });
 
+test("全书列表只给视野内的段画底色，编辑、撤销和来回滚动后仍对准原字", async ({
+  page,
+}) => {
+  await open(page, [comment(1), comment(299)]);
+  await press(page, "全书").click();
+  await expect(card(page, "第299条批注")).toBeAttached();
+  const here = line(page, 1).locator("[data-mark]");
+  const far = line(page, 299).locator("[data-mark]");
+  await expect(here).toHaveText("院子");
+  await expect(far).toHaveCount(0);
+  const before = await line(page, 1).innerText();
+  await line(page, 1).click();
+  await page.keyboard.press(LINE_START);
+  await page.keyboard.type("abc");
+  await expect(line(page, 1)).toHaveText("abc" + before);
+  await expect(here).toHaveText("院子");
+  await expect(status(page)).toHaveText("已保存");
+
+  // 假服务只回放这一次撤销，页面走正常的历史查询和重读。
+  await page.evaluate((original) => {
+    const service = window.marksService;
+    const edit = service.calls.find(
+      ({ op }) => op.name === "manuscript.commit_edit",
+    );
+    if (edit?.op.name !== "manuscript.commit_edit")
+      throw new Error("编辑还没有提交");
+    const { intent } = edit.op.params;
+    service.on("manuscript.history", () => ({
+      undo: { intent, kind: "type" as const, at: 1 },
+      redo: null,
+    }));
+    service.on("manuscript.undo", () => {
+      service.paragraphs[1]!.text = original;
+      const at = service.marks[0]!.position;
+      const start = original.indexOf("院子");
+      service.marks[0]!.position = { ...at, start, end: start + 2 };
+      service.change("text", "book", false);
+      service.change("marks", "book");
+    });
+  }, before);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(line(page, 1)).toHaveText(before);
+  await expect(here).toHaveText("院子");
+  await line(page, 299).scrollIntoViewIfNeeded();
+  await expect(far).toHaveText("院子");
+  await expect(here).toHaveCount(0);
+  await line(page, 1).scrollIntoViewIfNeeded();
+  await expect(here).toHaveText("院子");
+  await expect(far).toHaveCount(0);
+});
+
 test("接受一条，稿件换了字，卡片和底色一起没了", async ({ page }) => {
   await open(page, [suggestion(1), comment(2)]);
   const one = card(page, "第1条建议");
@@ -372,6 +423,100 @@ test("滚正文时右栏跟着走；指针在右栏里时不动", async ({ page 
   await toParagraph(160);
   await page.waitForTimeout(400);
   expect(Math.abs((await where()) - before)).toBeLessThan(40);
+});
+
+test.describe("全书列表存盘前", () => {
+  // 同样的字出现在旧位置，单看底色里的字不能发现错位。
+  const prefix = "abcd院子";
+  const offsets = (page: Page, nth: number) =>
+    line(page, nth).evaluate((paragraph) =>
+      Array.from(paragraph.querySelectorAll("[data-mark]"), (mark) => {
+        const range = document.createRange();
+        range.selectNodeContents(paragraph);
+        range.setEndBefore(mark);
+        const start = range.toString().length;
+        return [start, start + mark.textContent!.length];
+      }),
+    );
+
+  test.beforeEach(async ({ page }) => {
+    await open(page, [comment(0), comment(299)]);
+    await press(page, "全书").click();
+    await expect(card(page, "第299条批注")).toBeAttached();
+    await expect.poll(() => offsets(page, 0)).toEqual([[4, 6]]);
+    await page.evaluate(() =>
+      window.marksService.hold("manuscript.commit_edit"),
+    );
+    await line(page, 0).click({ position: { x: 3, y: 12 } });
+    await page.keyboard.press(LINE_START);
+    await page.keyboard.type(prefix);
+    await expect
+      .poll(() =>
+        line(page, 0).evaluate(
+          (p, value) => p.textContent!.startsWith(value),
+          prefix,
+        ),
+      )
+      .toBe(true);
+    await expect.poll(() => names(page)).toContain("manuscript.commit_edit");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
+
+  test("滚到远处再回来，两处底色都在原字上", async ({ page }) => {
+    await line(page, 299).scrollIntoViewIfNeeded();
+    await expect(card(page, "第299条批注")).toBeAttached();
+    await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+    await expect.poll(() => offsets(page, 0)).toEqual([]);
+    await line(page, 0).scrollIntoViewIfNeeded();
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+    await expect.poll(() => offsets(page, 299)).toEqual([]);
+    await page.evaluate(() =>
+      window.marksService.release("manuscript.commit_edit"),
+    );
+    await expect(status(page)).toHaveText("已保存");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
+
+  for (const scope of ["跟着正文", "全书"]) {
+    test(`滚到远处点击${scope}，保存前后往返都对准原字`, async ({ page }) => {
+      const far = async () => {
+        await line(page, 299).scrollIntoViewIfNeeded();
+        await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+        await expect.poll(() => offsets(page, 0)).toEqual([]);
+      };
+      const first = async () => {
+        await line(page, 0).scrollIntoViewIfNeeded();
+        await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+        await expect.poll(() => offsets(page, 299)).toEqual([]);
+      };
+      await far();
+      await press(page, scope).click();
+      await expect(press(page, scope)).toHaveAttribute("aria-pressed", "true");
+      await expect(line(page, 299)).toBeInViewport();
+      await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+      await first();
+      await far();
+      await page.evaluate(() =>
+        window.marksService.release("manuscript.commit_edit"),
+      );
+      await expect(status(page)).toHaveText("已保存");
+      await expect(card(page, "第299条批注")).toBeAttached();
+      await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+      await first();
+      await far();
+    });
+  }
+
+  test("切回跟着正文，不跳到新加的同名词上", async ({ page }) => {
+    await press(page, "跟着正文").click();
+    await expect(card(page, "第299条批注")).toHaveCount(0);
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+    await page.evaluate(() =>
+      window.marksService.release("manuscript.commit_edit"),
+    );
+    await expect(status(page)).toHaveText("已保存");
+    await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+  });
 });
 
 test("打字和回车时，底色跟着原来的字走", async ({ page }) => {
