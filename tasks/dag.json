@@ -2106,9 +2106,9 @@
         "docs/0.9/research/08-agent-planning-and-prompts.md#§打转和重复的判定",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime::",
+      "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime:: && cargo test --locked -p ai7-tests --test fast gate::",
       "card_path": "tasks/cards/T-401.md",
-      "status": "done"
+      "status": "in_progress"
     },
     {
       "id": "T-402",
@@ -2436,9 +2436,9 @@
         "docs/0.9/research/05-orchestration-and-incremental.md#§依赖失效传播",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive::",
+      "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast store::bypass::",
       "card_path": "tasks/cards/T-412.md",
-      "status": "done"
+      "status": "in_progress"
     },
     {
       "id": "T-413",
