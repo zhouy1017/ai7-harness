@@ -310,7 +310,7 @@ impl Package {
         let list = || -> rusqlite::Result<Vec<(String, String, String)>> {
             package::read_only(&dir.library())?
                 .prepare(
-                    "SELECT id, title, state FROM books WHERE state <> 'preparing'
+                    "SELECT id, title, state FROM books WHERE state NOT IN ('preparing', 'house')
                      ORDER BY title_key, id",
                 )?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?

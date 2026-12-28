@@ -428,16 +428,17 @@ fn size(path: &Path) -> u64 {
         .sum()
 }
 
-/// 包里没有只留本机的设置和服务运行记录，从现在的库抄过去。现在的库坏了，读得出几行抄几行，
-/// 不能为了它们恢复不成。
+/// 包里没有只留本机的设置、服务运行记录和官方客户端的登录，从现在的库抄过去。现在的库坏了，读得出几行抄几行，
+/// 不能为了它们恢复不成。没有坏、只是这会儿读不了的要报错：少抄几行，这台上的设置就悄悄没了。
 fn carry_local(library: &Path, here: &Path) -> Result<(), ServiceError> {
     let connection = open(library).map_err(sql)?;
     for (table, key, which) in [
         ("settings", "id", "local = 1"),
         ("service_runs", "epoch", "1"),
+        ("login_slots", "id", "1"),
     ] {
         let select = format!("SELECT * FROM {table} WHERE {which}");
-        let (Rows { columns, rows }, _) = read_rows(here, &select);
+        let (Rows { columns, rows }, _) = salvage(here, &select)?;
         if rows.is_empty() {
             continue;
         }
@@ -695,11 +696,12 @@ impl Package {
         let strays = !super::unlisted_books(shelf).is_ok_and(|strays| strays.is_empty());
         let mut staging = Staging::begin(shelf, self, Scope::Library, true, on)?;
         let dir = shelf.dir();
-        let total = 1 + self.manifest.books.len() as u32;
+        let packed = self.books();
+        let total = 1 + packed.len() as u32;
         let step = Step::Preparing { done: 0, total };
         report(on, step)?;
         copy_database(&self.library(), &staging.library(), on, step)?;
-        for (done, book) in (1..).zip(&self.manifest.books) {
+        for (done, book) in (1..).zip(&packed) {
             staging.take_book(self, book.id, on, Step::Preparing { done, total })?;
         }
         let mut books = self.manifest.books.len() as u32;
@@ -730,8 +732,23 @@ impl Package {
                 };
                 keep_entry(&staging.library(), entries.as_deref(), book.id)?;
                 copy_database(&current, &staging.book(book.id), on, step)?;
-                books += 1;
+                books += u32::from(book.id != BookId::HOUSE);
             }
+        }
+        // 本社那一本包里缺了、这边也没有好的：登记一起去掉，下次用到时重新建，不留一本打不开的。
+        if self.missing_books().any(|book| book.id == BookId::HOUSE)
+            && !staging.book(BookId::HOUSE).exists()
+        {
+            let forget = || -> rusqlite::Result<()> {
+                let library = open(&staging.library())?;
+                library.pragma_update(None, "foreign_keys", true)?;
+                library.execute(
+                    "DELETE FROM books WHERE id = ?1",
+                    [BookId::HOUSE.to_string()],
+                )?;
+                Ok(())
+            };
+            forget().map_err(sql)?;
         }
         keep_originals(shelf, self)?;
         keep_legacy(shelf, self)?;
@@ -913,9 +930,10 @@ impl Package {
         let dir = shelf.dir();
         let library =
             view(dir.library(), self, None).map_err(|error| or_in_use(&dir.library(), error))?;
-        let total = self.manifest.books.len() as u32;
+        let packed = self.books();
+        let total = packed.len() as u32;
         let mut views = BTreeMap::new();
-        for (done, book) in (0..).zip(&self.manifest.books) {
+        for (done, book) in (0..).zip(&packed) {
             report(on, Step::Preparing { done, total })?;
             let here = dir.book(book.id);
             let found = view(here.clone(), self, Some(book.id))
@@ -961,8 +979,7 @@ impl Package {
         let broken = staging.copy_current(on)?;
         let library = staging.library();
         let paths: BTreeMap<BookId, PathBuf> = self
-            .manifest
-            .books
+            .books()
             .iter()
             .map(|book| (book.id, staging.book(book.id)))
             .filter(|(id, path)| !broken.contains(id) && readable(path))
@@ -1082,11 +1099,20 @@ impl Package {
     }
 }
 
-/// 任务页上这本书的那几行，换成 `tasks`。
+/// 任务页上这本书的那几行，换成 `tasks`。书退回去了，并进书系的那一份说的是退回以前的，要重新并。
 fn relist(shelf: &Shelf, book: BookId, tasks: Rows) -> Result<(), ServiceError> {
-    shelf
-        .library()
-        .run(move |write| replace_tasks(write, &book.to_string(), &tasks).map_err(not_written))
+    shelf.library().run(move |write| {
+        let book = book.to_string();
+        replace_tasks(write, &book, &tasks)
+            .and_then(|()| {
+                write.execute(
+                    "UPDATE series_volumes SET stale = 1 WHERE book = ?1",
+                    [&book],
+                )
+            })
+            .map(drop)
+            .map_err(not_written)
+    })
 }
 
 fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, ServiceError> {
@@ -1273,4 +1299,51 @@ fn replace_tasks(library: &Connection, book: &str, tasks: &Rows) -> rusqlite::Re
         insert.execute(params_from_iter(row))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migrate::Target;
+
+    fn library(dir: &Path, name: &str, sql: &str) -> PathBuf {
+        let path = dir.join(name);
+        let target = Target {
+            path: &path,
+            copies: dir,
+            low_water: 0,
+        };
+        let connection = migrate::open(&target, &LIBRARY, Some("号"), &mut |_| {}).unwrap();
+        connection.execute_batch(sql).unwrap();
+        connection.close().unwrap();
+        path
+    }
+
+    /// 只留本机的设置：读得全的抄过去；坏了的不拦着恢复；没有坏、这会儿打不开的要报错，不能当成一条也没有。
+    #[test]
+    fn local_settings_are_carried_or_the_restore_stops() {
+        let dir = ai7_tests::new_data_dir();
+        let mine = "INSERT INTO settings (id, value, local) VALUES ('窗口', '自拟', 1);
+             INSERT INTO login_slots (id, client, own, name) VALUES ('本机', 'claude', 1, '自拟')";
+        let here = library(&dir, "here.sqlite", mine);
+        let incoming = library(&dir, "incoming.sqlite", "");
+        let carried = || -> i64 {
+            let connection = open(&incoming).unwrap();
+            let count = "SELECT (SELECT count(*) FROM settings WHERE local = 1)
+                 + (SELECT count(*) FROM login_slots)";
+            connection.query_row(count, [], |row| row.get(0)).unwrap()
+        };
+        // 一个文件夹：打不开，可是说不上内容坏了。
+        let error = carry_local(&incoming, &dir).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::StorageFailed(StorageFailed::Unreadable)
+        );
+        let broken = dir.join("broken.sqlite");
+        fs::write(&broken, [7; 4096]).unwrap();
+        carry_local(&incoming, &broken).unwrap();
+        assert_eq!(carried(), 0);
+        carry_local(&incoming, &here).unwrap();
+        assert_eq!(carried(), 2);
+    }
 }

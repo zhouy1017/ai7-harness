@@ -92,6 +92,20 @@ fn state_of(page: &str) -> &'static str {
     }
 }
 
+fn revealed_of(verdict: &str) -> &'static str {
+    match verdict {
+        "same_from" => "revealed = '{}'",
+        _ => "revealed = NULL",
+    }
+}
+
+fn series_of(layer: &str) -> &'static str {
+    match layer {
+        "series" => "series = '书系'",
+        _ => "series = NULL",
+    }
+}
+
 /// 协议的每一样固定取值。算得出来的不存。
 const FROM_PROTOCOL: &[(&str, Lands)] = &[
     ("Operator", In(&[at("run_steps", "op", Name)])),
@@ -100,7 +114,10 @@ const FROM_PROTOCOL: &[(&str, Lands)] = &[
     ("Tag", In(&[at("artifacts", "tags", Inside("$[0]"))])),
     ("Channel", In(&[at("documents", "channel", Name)])),
     ("Seal", In(&[at("checks", "seal", Name)])),
-    ("DocumentKind", In(&[at("documents", "kind", Name)])),
+    (
+        "DocumentKind",
+        In(&[at("documents", "kind", Name), at("exemplars", "kind", Name)]),
+    ),
     ("Select", Nowhere("在工单全文里：work_orders.body")),
     ("SampleBy", Nowhere("在工单全文里：work_orders.body")),
     ("When", Nowhere("在工单全文里：work_orders.body")),
@@ -236,22 +253,29 @@ const FROM_PROTOCOL: &[(&str, Lands)] = &[
         ]),
     ),
     ("Weight", In(&[at("result_inputs", "weight", Name)])),
-    ("Attribute", In(&[at("facts", "attribute", Name)])),
+    (
+        "Attribute",
+        In(&[
+            at("facts", "attribute", Name),
+            at("series_facts", "attribute", Name),
+        ]),
+    ),
     ("Layer", In(&[at("facts", "layer", Name)])),
     ("AgeBasis", In(&[at("facts", "age_basis", Name)])),
     (
         "Verdict",
-        In(&[along(
-            "person_links",
-            "verdict",
-            Name,
-            |verdict| match verdict {
-                "same_from" => "revealed = '{}'",
-                _ => "revealed = NULL",
-            },
-        )]),
+        In(&[
+            along("person_links", "verdict", Name, revealed_of),
+            along("series_links", "verdict", Name, revealed_of),
+        ]),
     ),
-    ("DecidedBy", In(&[at("person_links", "decided_by", Name)])),
+    (
+        "DecidedBy",
+        In(&[
+            at("person_links", "decided_by", Name),
+            at("series_links", "decided_by", Name),
+        ]),
+    ),
     (
         "ModelTier",
         In(&[at("tasks", "routes", Inside("$[0].tier"))]),
@@ -277,7 +301,13 @@ const FROM_PROTOCOL: &[(&str, Lands)] = &[
         "FindingView",
         Nowhere("照 findings 的 mechanical、loose、chapter、fate 现算"),
     ),
-    ("FindingCategory", In(&[at("findings", "category", Name)])),
+    (
+        "FindingCategory",
+        In(&[
+            at("findings", "category", Name),
+            at("habits", "category", Name),
+        ]),
+    ),
     ("Sureness", In(&[at("findings", "sureness", Name)])),
     (
         "FindingFate",
@@ -359,9 +389,252 @@ const FROM_PROTOCOL: &[(&str, Lands)] = &[
             at("task_list", "why", Json),
         ]),
     ),
+    ("ClientName", In(&[at("login_slots", "client", Name)])),
+    (
+        "LoginSlot",
+        Nowhere("login_slots.own 为 1 是自己的登录，0 是专用登录"),
+    ),
+    ("InstalledBy", Nowhere("安装来源在本机检查时识别")),
+    (
+        "ClientStep",
+        In(&[at("login_slots", "checks", Inside("$[0].step"))]),
+    ),
+    (
+        "ClientStepState",
+        In(&[at("login_slots", "checks", Inside("$[0].state"))]),
+    ),
+    ("PlanAction", Nowhere("安装或升级是当次操作")),
+    ("DeliveryPart", In(&[at("delivery_items", "kind", Name)])),
+    (
+        "LeftOutReason",
+        In(&[along("delivery_items", "reason", Name, |_| "included = 0")]),
+    ),
+    (
+        "RecheckItem",
+        In(&[at("delivery_items", "checks", Inside("$[0].item"))]),
+    ),
+    (
+        "RecheckState",
+        In(&[at("delivery_items", "checks", Inside("$[0].state"))]),
+    ),
+    ("Reviewed", In(&[at("delivery_packages", "reviewed", Name)])),
+    ("PackageFormat", Nowhere("导出时选，交付包内容不变")),
+    (
+        "MaintenanceKind",
+        In(&[at("maintenance_records", "kind", Name)]),
+    ),
+    (
+        "RecordState",
+        In(&[at("maintenance_records", "state", Name)]),
+    ),
+    (
+        "DocumentShelf",
+        In(&[at("document_shelves", "shelf", Name)]),
+    ),
+    ("KindMissing", Nowhere("由档案、书系和发现现算")),
+    ("EntryStanding", Nowhere("按版本和引用现算")),
+    (
+        "CheckVerdict",
+        In(&[at("document_checks", "verdict", Name)]),
+    ),
+    ("OutcomeKind", In(&[at("outcomes", "kind", Name)])),
+    (
+        "Necessity",
+        In(&[at("tasks", "frozen", Inside("$.request.necessity"))]),
+    ),
+    (
+        "ClaimVerdict",
+        In(&[along(
+            "claim_verdicts",
+            "verdict",
+            Name,
+            |verdict| match verdict {
+                "undecided" => "why = '\"weak\"'",
+                _ => "why = NULL",
+            },
+        )]),
+    ),
+    (
+        "UndecidedWhy",
+        In(&[along(
+            "claim_verdicts",
+            "why",
+            Json,
+            |_| "verdict = 'undecided'",
+        )]),
+    ),
+    ("ClaimStanding", Nowhere("按核查日期、来源和当前稿件现算")),
+    ("SourceTier", In(&[at("claim_evidence", "tier", Name)])),
+    (
+        "EvidenceStance",
+        In(&[at("claim_evidence", "stance", Name)]),
+    ),
+    (
+        "ClaimDecision",
+        In(&[at("claim_decisions", "decision", Name)]),
+    ),
+    (
+        "QueryBlocked",
+        In(&[along(
+            "search_tries",
+            "blocked",
+            Name,
+            |_| "service = NULL, attempt = NULL, found = NULL",
+        )]),
+    ),
+    ("SearchPath", Nowhere("从资料、服务编号和外发记录判定")),
+    ("ArchivePart", Nowhere("查看档案时选的部分")),
+    ("DiagnosticPart", Nowhere("查看诊断时选的部分")),
+    (
+        "RuleLayer",
+        In(&[
+            along("standards", "layer", Name, series_of),
+            along("materials", "layer", Name, series_of),
+            along("rule_suggestions", "layer", Name, series_of),
+            along("skill_uses", "layer", Name, |layer| match layer {
+                "house" => "series = NULL, id = 'house//' || skill",
+                "series" => "series = '书系', id = 'series/书系/' || skill",
+                _ => "series = NULL, id = 'book//' || skill",
+            }),
+        ]),
+    ),
+    (
+        "SuggestionState",
+        In(&[along(
+            "rule_suggestions",
+            "state",
+            Name,
+            |state| match state {
+                "waiting" => "decided_at = NULL",
+                "accepted" => "decided_at = 1, rule = '规则'",
+                _ => "decided_at = 1",
+            },
+        )]),
+    ),
+    (
+        "SuggestionOffer",
+        In(&[at("rule_suggestions", "offer", Name)]),
+    ),
+    (
+        "SuggestionFrom",
+        In(&[at("rule_suggestions", "origin", Name)]),
+    ),
+    ("FeedbackKind", Nowhere("由经验事件和处置记录归纳")),
+    (
+        "HabitState",
+        In(&[along("habits", "state", Name, |state| match state {
+            "stopped" => "retired = '为什么'",
+            _ => "",
+        })]),
+    ),
+    ("MaterialKind", In(&[at("materials", "kind", Name)])),
+    ("MaterialUse", In(&[at("materials", "use_state", Name)])),
+    (
+        "TranslationDoubt",
+        In(&[at("material_translations", "doubts", Inside("$[0]"))]),
+    ),
+    (
+        "FileLoss",
+        In(&[
+            at("standard_versions", "missed", Inside("$[0].why")),
+            at("materials", "missed", Inside("$[0].why")),
+        ]),
+    ),
+    ("ClauseDoubt", In(&[at("standard_clauses", "doubt", Name)])),
+    (
+        "Compared",
+        In(&[at("comparisons", "body", Inside("$.overall"))]),
+    ),
+    (
+        "ExtraGrant",
+        In(&[at("release_cards", "body", Inside("$.grants[0]"))]),
+    ),
+    ("CardState", Nowhere("按有效期、指针和决定现算")),
+    (
+        "CardDecision",
+        In(&[along(
+            "release_decisions",
+            "decision",
+            Name,
+            |decision| match decision {
+                "approved" => "event = '切换'",
+                _ => "event = NULL",
+            },
+        )]),
+    ),
+    (
+        "RollBackTo",
+        Nowhere("回退选择，实际切换记在 switch_events"),
+    ),
+    ("ChapterGrade", In(&[at("round_changes", "grade", Name)])),
+    (
+        "ReturnedNoteKind",
+        In(&[at("returned_notes", "kind", Name)]),
+    ),
+    (
+        "MatchedBy",
+        In(&[along("returned_notes", "how", Name, |_| "mark = '标'")]),
+    ),
+    ("AuthorSaid", In(&[at("returned_notes", "hint", Name)])),
+    (
+        "NoteFate",
+        In(&[along(
+            "returned_note_fates",
+            "fate",
+            Name,
+            |fate| match fate {
+                "assigned" => "mark = '标'",
+                _ => "mark = NULL",
+            },
+        )]),
+    ),
+    ("AgreementState", In(&[at("agreements", "state", Name)])),
+    ("SchemeTrouble", Nowhere("与现用方案对比得出")),
+    ("RuleOrigin", Nowhere("按规则来历判定")),
+    ("VolumeStanding", Nowhere("由卷的状态、排除和入档记录得出")),
+    ("HandDown", Nowhere("移出书系时的选择")),
+    (
+        "SeriesVerdict",
+        In(&[at("series_verdicts", "verdict", Name)]),
+    ),
+    (
+        "SeriesSettled",
+        In(&[at("series_verdicts", "settled", Name)]),
+    ),
+    ("Reusable", In(&[at("reuse_grants", "what", Name)])),
+    ("QuotaState", Nowhere("向服务商查额度时的结果")),
+    (
+        "SkillOrigin",
+        In(&[at("skill_drafts", "origin", Inside("$.kind"))]),
+    ),
+    ("SkillUseMode", In(&[at("skill_uses", "mode", Name)])),
+    ("Conversion", In(&[at("skill_drafts", "result", Name)])),
+    (
+        "SkillFlag",
+        In(&[at("skill_drafts", "checks", Inside("$[0].flag"))]),
+    ),
+    (
+        "LeftOutFile",
+        In(&[at("skill_drafts", "missing", Inside("$[0].why"))]),
+    ),
+    ("SkillLikeness", Nowhere("比较技能时现算")),
+    ("UpkeepKind", Nowhere("整理任务的请求参数")),
+    ("ConnectorKind", Nowhere("设置页区分模型和搜索服务")),
+    ("ListColumn", Nowhere("导入时确认列的意思")),
+    ("RowTrouble", Nowhere("导入预览时检查")),
+    ("Speaker", In(&[at("messages", "role", Name)])),
+    ("StepTool", In(&[at("conversation_steps", "tool", Name)])),
+    ("WorkFolder", Nowhere("列工作区时选的目录")),
+    (
+        "ProposalFate",
+        In(&[along("proposal_fates", "fate", Name, |fate| match fate {
+            "agreed" => "mark = '标'",
+            _ => "mark = NULL",
+        })]),
+    ),
 ];
 
-/// 协议没有定、只有服务自己看的几种。
+/// 只有服务自己看的几种。
 const OUR_OWN: &[(Column, &[&str])] = &[
     // 状态变了、编辑提的要求、换过线路、同意重发、重排过计划、提醒过停滞。
     (
@@ -406,6 +679,21 @@ const OUR_OWN: &[(Column, &[&str])] = &[
         ],
     ),
 ];
+
+#[test]
+fn volatility_uses_the_factcheck_names() {
+    use ai7_factcheck::calc::Volatility;
+    let [(book, _), _] = filled();
+    let column = at("claim_verdicts", "volatility", Name);
+    for value in [Volatility::Stable, Volatility::Slow, Volatility::Fast] {
+        let name = json!(value);
+        let back = write(&book, &column, name.as_str().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Volatility>(json!(back)).unwrap(),
+            value
+        );
+    }
+}
 
 /// 装了每张表几行的两种库。触发器拿掉：这里只看列收不收，改不改得动在 `tables.rs`。
 fn filled() -> [(Connection, &'static Format); 2] {
@@ -574,7 +862,7 @@ fn every_value_in_the_protocol_goes_in_and_comes_back() {
     assert!(left.is_empty(), "协议里已经没有了：{left:?}");
 }
 
-/// 协议没有定的几种，也一种一种写进去读回来。
+/// 协议里还没有的几种，也一种一种写进去读回来。
 #[test]
 fn our_own_values_go_in_and_come_back() {
     let databases = filled();
@@ -584,9 +872,10 @@ fn our_own_values_go_in_and_come_back() {
             .filter(|(connection, _)| has_table(connection, one.table));
         let (connection, _) = found.next().unwrap();
         for value in *all {
-            let back = write(connection, one, value)
+            let value = written(one, "", value);
+            let back = write(connection, one, &value)
                 .unwrap_or_else(|error| panic!("{}.{} {value}：{error}", one.table, one.name));
-            assert_eq!(back, *value, "{}.{}", one.table, one.name);
+            assert_eq!(back, value, "{}.{}", one.table, one.name);
         }
     }
 }
@@ -635,7 +924,7 @@ fn the_tables_take_exactly_these_values() {
             }
         }
     }
-    for (one, all) in OUR_OWN {
+    for (one, all) in OUR_OWN.iter().filter(|(one, _)| one.form == Name) {
         let all = all.iter().map(|&value| value.to_owned()).collect();
         known.insert((one.table, one.name), (one, all));
     }
@@ -686,6 +975,9 @@ fn every_why_is_stored_the_way_the_protocol_writes_it() {
             }
         }
     }
+    for (one, _) in OUR_OWN.iter().filter(|(one, _)| one.form == Json) {
+        assert!(whys.insert(one.table, ("还没有", one)).is_none());
+    }
     for (connection, format) in filled() {
         let old: BTreeSet<String> = named_why(&open(&before_stage_three(format)));
         for table in named_why(&connection).difference(&old) {
@@ -713,6 +1005,14 @@ fn every_why_is_stored_the_way_the_protocol_writes_it() {
                         json!(serde_json::from_str::<UnknownWhy>(text).unwrap())
                     });
                     r#"{"kind":"no_ending"}"#
+                }
+                "UndecidedWhy" => {
+                    use ai7_protocol::ops::factcheck::UndecidedWhy;
+                    let all = UndecidedWhy::ALL.map(|one| json!(one)).into();
+                    whole(&connection, one, all, |text| {
+                        json!(serde_json::from_str::<UndecidedWhy>(text).unwrap())
+                    });
+                    r#"{"kind":"weak"}"#
                 }
                 name => panic!("{table}.why：还没有试 {name}"),
             };

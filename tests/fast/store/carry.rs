@@ -315,19 +315,37 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     let there = here.copy();
     here.edit(0, &rows::book(8, "这边的字"));
     there.edit(0, &rows::book(9, "那边的字"));
+    let mine = |rows: Vec<(String, String)>| -> Vec<_> {
+        let mine = rows.into_iter().filter(|row| row.1.contains("这边的字"));
+        mine.collect()
+    };
+    let before = mine(contents(&mut here, &book_file()));
     // 从头恢复一遍，在做的先停稳，好逐行比。
     let mut there = there.copy();
     let package = there.backup(Scope::Library);
 
     let seen = here.preview(&package);
     assert_eq!(seen.preview.conflicts, 0);
-    let records = seen.preview.lines.iter();
-    let records = records.clone().find(|line| line.what == MergeWhat::Records);
-    let added = records.unwrap().added;
-    assert_eq!(
-        added, 5,
-        "预览里数三个任务、一份文档草稿和一份改稿，不数每一条事实"
-    );
+    // 逐类核对，不把每一条事实算成一份档案。
+    for (what, added) in [
+        (MergeWhat::Records, 4),
+        (MergeWhat::Documents, 6),
+        (MergeWhat::Findings, 10),
+        (MergeWhat::Archive, 5),
+        (MergeWhat::Materials, 3), // 规范、规范版本、资料。资料下的块和译文不单数。
+        (MergeWhat::Skills, 1),
+        (MergeWhat::Learning, 1),
+        (MergeWhat::Delivery, 2),
+        (MergeWhat::Talks, 8),
+    ] {
+        let line = seen
+            .preview
+            .lines
+            .iter()
+            .find(|line| line.what == what)
+            .unwrap();
+        assert_eq!(line.added, added, "{what:?}");
+    }
     here.merge(&package, None);
     let (ours, theirs) = (
         contents(&mut here, &book_file()),
@@ -343,9 +361,7 @@ fn what_both_machines_did_is_kept_and_merging_twice_changes_nothing() {
     for row in &theirs {
         assert!(ours.contains(row), "没有并过来：{row:?}");
     }
-    let mine =
-        |rows: &[(String, String)]| rows.iter().filter(|row| row.1.contains("这边的字")).count();
-    assert_eq!(mine(&ours), 25, "这边自己的一处不少");
+    assert_eq!(mine(ours), before, "这边自己的一处不少");
 
     assert!(!here.preview(&package).changes);
     let back = here.backup(Scope::Library);
@@ -869,6 +885,56 @@ fn a_rewrite_freed_by_undoing_its_adoption_stays_free() {
     here.restore(&whole, BackupScope::Library).unwrap();
     assert_eq!(here.in_book(0, DRAFTS), free);
     assert!(try_edit(&here, "UPDATE asides SET adopted = '标0-2'"));
+}
+
+/// 两台都采用过同一份改稿，一台后来撤销了：合过去，那台的草稿也能再用。撤销了又采用、撤销了丢弃的，
+/// 也照走得更远的那一台。反过来拿没有撤销的来合，不会又变回采用了的。
+#[test]
+fn an_adoption_undone_on_one_machine_is_undone_on_the_other() {
+    let adopted = "UPDATE asides SET adopted = '标0-1' WHERE id = '改写0'";
+    let undo = "UPDATE asides SET adopted = NULL WHERE id = '改写0'";
+    for (then, left) in [
+        ("", "adopted IS NULL AND discarded_at IS NULL"),
+        (
+            "UPDATE asides SET edited = '又改过', edits = edits + 1;
+             UPDATE asides SET adopted = '标0-2'",
+            "adopted = '标0-2' AND edited = '又改过'",
+        ),
+        ("UPDATE asides SET discarded_at = 7", "discarded_at = 7"),
+    ] {
+        let mut here = at_work();
+        here.edit(0, adopted);
+        let there = here.copy();
+        there.edit(0, undo);
+        there.edit(0, then);
+        // 没有撤销的来合，撤销了的不动。
+        assert!(!there.preview(&here.backup(Scope::Library)).changes);
+        let package = there.backup(Scope::Library);
+        assert!(here.preview(&package).changes, "{then}");
+        here.merge(&package, None);
+        let now = format!("SELECT id FROM asides WHERE {left}");
+        assert_eq!(here.in_book(0, &now).len(), 1, "{then}");
+        assert_eq!(here.in_book(0, "SELECT id FROM asides").len(), 1);
+        assert!(!here.preview(&package).changes);
+        assert!(!there.preview(&here.backup(Scope::Library)).changes);
+    }
+}
+
+/// 各自采用以后又合过，两台仍各照各的：来历里见过那边那一版，不等于这边这一版是从它来的。
+/// 其中一台再撤销，撤的是它自己的那一次，另一台的不动。
+#[test]
+fn undoing_one_adoption_leaves_a_different_one_alone() {
+    let first = at_work();
+    let mut here = first.copy();
+    let mut there = first.copy();
+    here.edit(0, "UPDATE asides SET adopted = '标0-1'");
+    there.edit(0, "UPDATE asides SET discarded_at = 7");
+    here.merge(&there.backup(Scope::Library), None);
+    there.merge(&here.backup(Scope::Library), None);
+    here.edit(0, "UPDATE asides SET adopted = NULL");
+    there.merge(&here.backup(Scope::Library), None);
+    let now = "SELECT coalesce(adopted, '') || coalesce(discarded_at, '') FROM asides";
+    assert_eq!(there.in_book(0, now), ["7"]);
 }
 
 /// 改稿在两台电脑上各走各的：了结了的算了结，手改过的字一处不丢，两边都改过的两份都留。

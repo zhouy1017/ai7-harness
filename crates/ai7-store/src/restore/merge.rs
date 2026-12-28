@@ -157,13 +157,25 @@ impl Among<'_> {
             Self::Without(_) => match table {
                 "books" => "t.id NOT IN (SELECT id FROM temp.chosen)",
                 "book_people" | "book_credits" | "series_changes" | "original_uses"
-                | "task_list" => "t.book NOT IN (SELECT id FROM temp.chosen)",
+                | "task_list" | "outcomes" | "series_volumes" | "series_facts"
+                | "series_corrections" | "series_exclusions" => {
+                    "t.book NOT IN (SELECT id FROM temp.chosen)"
+                }
+                // 没有写书的是总开关。
+                "learning_switches" => {
+                    "(t.book IS NULL OR t.book NOT IN (SELECT id FROM temp.chosen))"
+                }
+                "reuse_grants" => {
+                    "t.from_book NOT IN (SELECT id FROM temp.chosen)
+                         AND t.to_book NOT IN (SELECT id FROM temp.chosen)"
+                }
                 "legacy_objects" => "t.record NOT IN (SELECT id FROM temp.chosen)",
                 _ => "1",
             },
             Self::Only(_) => match table {
                 "books" => "t.id IN (SELECT id FROM temp.chosen)",
-                "book_people" | "book_credits" | "original_uses" | "task_list" => {
+                "book_people" | "book_credits" | "original_uses" | "task_list" | "outcomes"
+                | "learning_switches" | "series_volumes" | "series_facts" => {
                     "t.book IN (SELECT id FROM temp.chosen)"
                 }
                 "revocations" => {
@@ -234,6 +246,10 @@ pub(super) fn not_content(table: &str, column: &str) -> bool {
             "rules" | "marks" => column == "created_at",
             "document_drafts" => matches!(column, "at" | "edits"),
             "asides" => column == "edits",
+            "standards" | "materials" | "exemplars" | "skill_uses" | "rule_suggestions"
+            | "habits" | "skill_drafts" | "agreements" | "conversations" | "work_files" => {
+                column == "at"
+            }
             _ => false,
         }
 }
@@ -316,6 +332,26 @@ pub(super) fn known(
             "SELECT 1 FROM theirs.record_history WHERE record = ?1 AND rev = ?2"
         })?
         .exists(params![record, rev])
+}
+
+/// 包里的 `now` 这一版，沿着来历一版一版往前，追不追得到这边的 `then`。
+///
+/// 来历里有 `then` 还不够：合并时没有选上的那一边，来历也抄过来，见 [`known`]。
+fn went_on(
+    connection: &Connection,
+    record: &str,
+    now: &[u8],
+    then: &[u8],
+) -> rusqlite::Result<bool> {
+    connection
+        .prepare_cached(
+            "WITH RECURSIVE back (rev) AS (
+                 SELECT ?2 UNION
+                 SELECT h.prev FROM back JOIN theirs.record_history AS h
+                     ON h.record = ?1 AND h.rev = back.rev WHERE h.prev IS NOT NULL)
+             SELECT 1 FROM back WHERE rev = ?3",
+        )?
+        .exists(params![record, now, then])
 }
 
 /// 一本书一边删掉了，另一边在那以后改过稿子。改了没有只有书库知道，由看过书库的告诉这里。
@@ -445,12 +481,18 @@ fn compare(
                     (Some(Action::Updated), Some(UPDATED))
                 };
             }
-            // 改稿也不问：哪一边采用或丢弃了，就算了结；两边都了结了、都没了结，用这边的。
-            // 没用上的那一边如果手改过，它的字另存一份。
+            // 改稿也不问。那边是从这边这一版接着走的（采用以后又撤销），照那边的。不然哪一边采用或丢弃了，
+            // 就算了结；两边都了结了、都没了结，用这边的。没用上的那一边如果手改过，它的字另存一份。
             if table.name == "asides" && matches!(action, Some(Action::Updated | Action::Conflict))
             {
-                (action, column) = if settled(connection, "main", id)?
-                    || (action == Some(Action::Conflict) && !settled(connection, "theirs", id)?)
+                let went_on = match ours.get(id) {
+                    Some(ours) => went_on(connection, id, &theirs.rev, &ours.rev)?,
+                    None => false,
+                };
+                (action, column) = if !went_on
+                    && (settled(connection, "main", id)?
+                        || (action == Some(Action::Conflict)
+                            && !settled(connection, "theirs", id)?))
                 {
                     (Some(Action::Beside), Some(KEPT))
                 } else {
@@ -571,6 +613,11 @@ pub(super) fn copy_appends(
                 ("attempts", "number") => numbered("attempts", "send_key", "id"),
                 ("skill_versions", "number") => numbered("skill_versions", "skill", "version"),
                 ("recipe_versions", "number") => numbered("recipe_versions", "recipe", "version"),
+                ("evaluation_versions", "number") => {
+                    numbered("evaluation_versions", "scheme", "version")
+                }
+                // 那边看到的是那边的指针，和这边的第几代撞上了也不算看过。没有第 0 代。
+                ("release_cards", "seen_epoch") => "0".to_owned(),
                 // 那边处理完了，说的是那边的书；这边的还没有查过。
                 ("revocations", "step") => "'close_gate'".to_owned(),
                 ("revocations", "finished_at") => "NULL".to_owned(),
@@ -787,12 +834,8 @@ pub(super) fn plan(
     let mut books = Vec::new();
     let mut contested = HashMap::new();
     let mut further = Vec::new();
-    for one in &package.manifest.books {
-        let book = BackupBook {
-            id: one.id,
-            title: one.title.clone(),
-        };
-        let id = one.id.to_string();
+    for book in package.books() {
+        let id = book.id.to_string();
         let state_there: String = catalog
             .query_row(
                 "SELECT state FROM theirs.books WHERE id = ?1",
@@ -801,11 +844,11 @@ pub(super) fn plan(
             )
             .map_err(unreadable)?;
         let Some((_, _, state)) = here.iter().find(|(here, ..)| *here == id) else {
-            let twin = here
-                .iter()
-                .find(|(_, title, state)| state == "ready" && title.trim() == one.title.trim());
+            let twin = here.iter().find(|(_, title, state)| {
+                book.id != BookId::HOUSE && state == "ready" && title.trim() == book.title.trim()
+            });
             let plan = match twin {
-                _ if placed(one.id) => BookPlan::Broken,
+                _ if placed(book.id) => BookPlan::Broken,
                 Some((other, ..)) => BookPlan::SameTitle(crate::parse(other)?),
                 None => BookPlan::Added {
                     removed: state_there == "removed",
@@ -815,8 +858,8 @@ pub(super) fn plan(
             continue;
         };
         let mut diff = || -> rusqlite::Result<(BookDiff, Option<Contest>)> {
-            let path = ours(one.id).ok_or(rusqlite::Error::InvalidQuery)?;
-            let connection = joined(&path, &package.book(one.id), false)
+            let path = ours(book.id).ok_or(rusqlite::Error::InvalidQuery)?;
+            let connection = joined(&path, &package.book(book.id), false)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
             let records = compare(
                 &connection,
@@ -1040,6 +1083,8 @@ pub(super) fn describe(
         }
     }
     for (book, plan) in &plan.books {
+        // 本社那一本不算一本书，不列也不数。只有带不过来的时候才说。
+        let house = book.id == BookId::HOUSE;
         let key = book.id.to_string();
         let mut here = of_book.remove(&key).unwrap_or_default();
         let (column, result) = match plan {
@@ -1097,17 +1142,19 @@ pub(super) fn describe(
                 }
             }
         };
-        if let Some(column) = column {
+        if let Some(column) = column.filter(|_| !house) {
             lines.count(MergeWhat::Books, column, 1);
         }
         for one in &mut here {
-            one.book = Some(book.clone());
+            one.book = (!house).then(|| book.clone());
         }
         conflicts.append(&mut here);
-        books.push(MergeBook {
-            book: book.clone(),
-            result,
-        });
+        if !house || column.is_none() {
+            books.push(MergeBook {
+                book: book.clone(),
+                result,
+            });
+        }
     }
     // 包里只有书目、没有书库的书的冲突。
     conflicts.extend(of_book.into_values().flatten());
@@ -1262,8 +1309,10 @@ pub(super) fn restore_entry(
                 [&id],
             )?;
         }
-        // 这本书的任务照包里的列。
-        connection.execute("DELETE FROM main.task_list WHERE book = ?1", [&id])?;
+        // 这本书的任务、并进书系的那一份，照包里的列。
+        for table in ["task_list", "series_facts", "series_volumes"] {
+            connection.execute(&format!("DELETE FROM main.{table} WHERE book = ?1"), [&id])?;
+        }
         connection.execute_batch("COMMIT")
     };
     extra().map_err(not_written)?;
@@ -1320,6 +1369,13 @@ fn apply(
                 }
                 if table.name == "asides" {
                     keep_aside(&connection, "main", "theirs", &item.id)?;
+                    // 表上只许先撤销采用，再改别的：那边撤销以后又走了几步的，这边也先撤这一步。
+                    connection
+                        .prepare_cached(
+                            "UPDATE main.asides SET adopted = NULL
+                             WHERE id = ?1 AND adopted IS NOT NULL",
+                        )?
+                        .execute([&item.id])?;
                 }
                 connection
                     .prepare_cached("INSERT INTO temp.taking VALUES (?1)")?
@@ -1340,11 +1396,27 @@ fn apply(
                 _ => &[],
             };
             take_rows(&connection, table.name, not_copied(table.name), parked)?;
+            if table.name == "materials" {
+                connection.execute_batch(OTHER_CUTS)?;
+            }
         }
         let condition = |append: &Append| {
             let among = among.map_or("1", |among| among.condition(append.name));
             among.to_owned()
         };
+        if let Some(among) = among {
+            // 本社那一本没有版次，上面不比它。这边还没有的先登记，它的任务才有地方挂。
+            connection.execute(
+                &format!(
+                    "INSERT INTO main.books (id, manuscript, title, state, touched_at, created_at)
+                     SELECT t.id, t.manuscript, t.title, t.state, t.touched_at, t.created_at
+                     FROM theirs.books AS t WHERE t.state = 'house' AND {}
+                         AND t.id NOT IN (SELECT id FROM main.books)",
+                    among.condition("books")
+                ),
+                [],
+            )?;
+        }
         for appends in appends {
             copy_appends(&connection, appends, &condition)?;
         }
@@ -1377,6 +1449,10 @@ fn apply(
                 }
             }
         }
+        // 换了切法的，原来那几块的译文没有地方挂了。
+        connection.execute_batch(
+            "DELETE FROM material_translations WHERE chunk NOT IN (SELECT id FROM material_chunks)",
+        )?;
         if book.is_some() {
             renumber(&connection, &rounds)?;
             // 在另一台做完了的，这边不再到点自己继续。
@@ -1401,7 +1477,14 @@ fn apply(
                      FROM theirs.series WHERE id IN (SELECT series FROM main.books)
                      AND id NOT IN (SELECT id FROM main.series);
                  UPDATE books SET series = NULL WHERE series IS NOT NULL
-                     AND series NOT IN (SELECT id FROM series)",
+                     AND series NOT IN (SELECT id FROM series);
+                 DELETE FROM series_facts WHERE NOT EXISTS (SELECT 1 FROM books
+                     WHERE books.id = series_facts.book AND books.series = series_facts.series);
+                 DELETE FROM series_volumes WHERE NOT EXISTS (SELECT 1 FROM books
+                     WHERE books.id = series_volumes.book AND books.series = series_volumes.series);
+                 UPDATE series_volumes SET stale = 1 WHERE EXISTS (SELECT 1 FROM theirs.series_volumes AS t
+                     WHERE t.series = series_volumes.series AND t.book = series_volumes.book
+                         AND t.entries <> series_volumes.entries)",
             )?;
         }
         connection.execute_batch("COMMIT")
@@ -1409,6 +1492,16 @@ fn apply(
     body().map_err(not_written)?;
     connection.close().map_err(|(_, error)| not_written(error))
 }
+
+/// 照那边的改的资料，那边切成的几块和这边的不一样，就整个用那边的：这边的先清掉，后面跟着抄过来。
+const OTHER_CUTS: &str = "
+DELETE FROM main.material_chunks WHERE material IN (
+    SELECT id FROM temp.taking AS taking WHERE EXISTS (
+        SELECT 1 FROM theirs.material_chunks AS t WHERE t.material = taking.id
+            AND t.id NOT IN (SELECT id FROM main.material_chunks))
+    OR EXISTS (
+        SELECT 1 FROM main.material_chunks AS m WHERE m.material = taking.id
+            AND m.id NOT IN (SELECT id FROM theirs.material_chunks)))";
 
 /// 另存的那一份的号，由 `t` 的版次算出：同一份再并一次，在哪台电脑上并，都是这个号。
 macro_rules! kept_id {
@@ -1550,7 +1643,23 @@ pub(super) const BORROW: &str = "INSERT INTO main.record_history
 fn delete_row(connection: &Connection, table: &str, id: &str) -> rusqlite::Result<()> {
     let children: &[&str] = match table {
         "versions" => &["DELETE FROM main.version_chapters WHERE version = ?1"],
-        "rounds" => &["DELETE FROM main.round_paragraphs WHERE round = ?1"],
+        "rounds" => &[
+            "DELETE FROM main.round_paragraphs WHERE round = ?1",
+            "DELETE FROM main.round_changes WHERE round = ?1",
+            "DELETE FROM main.returned_note_fates WHERE note IN
+                 (SELECT id FROM main.returned_notes WHERE round = ?1)",
+            "DELETE FROM main.returned_notes WHERE round = ?1",
+        ],
+        "standards" => &[
+            "DELETE FROM main.standard_clauses WHERE version IN
+                 (SELECT id FROM main.standard_versions WHERE standard = ?1)",
+            "DELETE FROM main.standard_versions WHERE standard = ?1",
+        ],
+        "materials" => &[
+            "DELETE FROM main.material_translations WHERE chunk IN
+                 (SELECT id FROM main.material_chunks WHERE material = ?1)",
+            "DELETE FROM main.material_chunks WHERE material = ?1",
+        ],
         "word_lists" => &[
             "DELETE FROM main.word_list_entries WHERE version IN
                  (SELECT id FROM main.word_list_versions WHERE list = ?1)",

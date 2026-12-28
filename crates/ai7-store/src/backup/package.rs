@@ -8,7 +8,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ai7_protocol::error::{ErrorKind, ServiceError, StorageFailed};
+use ai7_protocol::{
+    error::{ErrorKind, ServiceError, StorageFailed},
+    ids::BookId,
+};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
@@ -204,17 +207,21 @@ fn open(package: &Path) -> Result<(Manifest, ZipArchive<File>), ServiceError> {
 fn check_names(manifest: &Manifest) -> Result<(), ServiceError> {
     // 有的系统上大小写不同也是同一个文件。
     let mut seen = BTreeSet::new();
-    let books: BTreeSet<String> = manifest
-        .books
-        .iter()
-        .map(|book| format!("books/{}.sqlite", book.id))
-        .collect();
+    let file = |book: BookId| format!("books/{book}.sqlite");
+    let books: BTreeSet<String> = manifest.books.iter().map(|book| file(book.id)).collect();
+    // 本社那一本不列在 `books` 里，只有整库包可以带。
+    let house = file(BookId::HOUSE);
+    if books.contains(&house) {
+        return Err(damaged("the house book is listed"));
+    }
     let mut found = 0;
     for entry in &manifest.entries {
         let path = entry.path.as_str();
         let allowed = match path.split_once('/') {
             None => path == "library.sqlite",
-            Some(("books", _)) => books.contains(path),
+            Some(("books", _)) => {
+                books.contains(path) || (path == house && manifest.scope == Scope::Library)
+            }
             Some(("originals", name)) => {
                 name.len() == 64
                     && name
@@ -235,7 +242,9 @@ fn check_names(manifest: &Manifest) -> Result<(), ServiceError> {
     // 写明缺了的就真的不在包里。
     let absent = manifest.missing.iter().all(|damage| match damage {
         Damage::Book { book, .. } => {
-            manifest.scope == Scope::Library && !manifest.books.iter().any(|one| one.id == book.id)
+            manifest.scope == Scope::Library
+                && !books.contains(&file(book.id))
+                && !seen.contains(&file(book.id))
         }
         Damage::Original { sha256, .. } => !seen.contains(&format!("originals/{sha256}")),
     });

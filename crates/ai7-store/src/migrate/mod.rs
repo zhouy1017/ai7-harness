@@ -46,6 +46,8 @@ pub const LIBRARY: Format = Format {
         "0001_common" "0002_library" "0003_rules" "0004_legacy" "0005_runs"
         "0011_titles_and_names" "0016_history_cleanup" "0018_library_filters"
         "0019_book_rounds" "0021_failure_counts" "0028_releases" "0029_accounts" "0030_task_list"
+        "0031_materials" "0032_exemplars_and_evaluation" "0034_skill_uses_and_suggestions"
+        "0035_learning" "0036_series" "0041_connections"
     },
 };
 
@@ -60,6 +62,9 @@ pub const BOOK: Format = Format {
         "0016_history_cleanup" "0017_conflicts_and_shifts" "0020_version_marks"
         "0021_failure_counts" "0022_tasks" "0023_sends" "0024_results" "0025_findings"
         "0026_archive" "0027_documents"
+        "0031_materials" "0033_document_shelves" "0034_skill_uses_and_suggestions"
+        "0037_factcheck" "0038_returned" "0039_delivery" "0040_talks"
+        "0042_archive_corrections"
     },
 };
 

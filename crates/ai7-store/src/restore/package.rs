@@ -9,13 +9,14 @@ use std::{
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
     ids::{BookId, PackageId},
+    ops::backup::BackupBook,
 };
 use rusqlite::{Connection, OpenFlags};
 
 use super::{On, Step, data_folder, report};
 use crate::{
     backup::{self, Manifest, Scope},
-    digest, files,
+    digest, files, house,
     migrate::{self, BOOK, Format, LIBRARY, Stage, Target},
     shelf::Shelf,
     title,
@@ -91,17 +92,50 @@ impl Package {
         self.files().join("books").join(format!("{book}.sqlite"))
     }
 
+    /// 带着书库的每一本，连同清单的 `books` 里不列的本社那一本。
+    pub(super) fn books(&self) -> Vec<BackupBook> {
+        let listed = self.manifest.books.iter().map(|book| BackupBook {
+            id: book.id,
+            title: book.title.clone(),
+        });
+        let file = format!("books/{}.sqlite", BookId::HOUSE);
+        let mut entries = self.manifest.entries.iter();
+        let house = entries.any(|entry| entry.path == file).then(|| BackupBook {
+            id: BookId::HOUSE,
+            title: house::TITLE.into(),
+        });
+        listed.chain(house).collect()
+    }
+
     fn check_databases(&self, on: &mut On<'_>) -> Result<(), ServiceError> {
         check_database(&self.library(), &LIBRARY, None).map_err(bad_package)?;
         upgrade(&self.library(), &LIBRARY, &self.folder, on)?;
-        let listed = || -> rusqlite::Result<Vec<String>> {
+        let house = BookId::HOUSE.to_string();
+        let listed = || -> rusqlite::Result<(Vec<String>, bool, bool)> {
             let library = read_only(&self.library())?;
-            library
+            let listed = library
                 .prepare("SELECT id FROM books WHERE state IN ('ready', 'removed')")?
                 .query_map([], |row| row.get(0))?
-                .collect()
+                .collect::<rusqlite::Result<_>>()?;
+            let (kept, misplaced) = library.query_row(
+                "SELECT count(*) FILTER (WHERE id = ?1) > 0,
+                     count(*) FILTER (WHERE (id = ?1) <> (state = 'house')) > 0 FROM books",
+                [&house],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok((listed, kept, misplaced))
         };
-        let listed = listed().map_err(|_| damaged("cannot list books"))?;
+        let (listed, kept, misplaced) = listed().map_err(|_| damaged("cannot list books"))?;
+        let books = self.books();
+        // 本社那一本：登记着就要带着文件，或者写明缺了；没有登记的，也不能多出一个文件。冒充它的、
+        // 把它当成普通的书列出来的都不收。
+        let mut told = books
+            .iter()
+            .map(|book| book.id)
+            .chain(self.missing_books().map(|book| book.id));
+        if misplaced || kept != told.any(|book| book == BookId::HOUSE) {
+            return Err(damaged("the house book is not what the catalog says"));
+        }
         // 书目多列了书、清单又没说它缺：换上去以后，书库里会有一本打不开的书。
         let explained = |id: &String| {
             let packed = self.manifest.books.iter().map(|book| book.id);
@@ -113,11 +147,11 @@ impl Package {
                 "the catalog lists a book the package does not have",
             ));
         }
-        let total = self.manifest.books.len() as u32;
-        for (done, book) in (0..).zip(&self.manifest.books) {
+        let total = books.len() as u32;
+        for (done, book) in (0..).zip(&books) {
             report(on, Step::Checking { done, total })?;
             // 书库有、书目里没有的书，换上去以后谁也看不见它。
-            if !listed.contains(&book.id.to_string()) {
+            if book.id != BookId::HOUSE && !listed.contains(&book.id.to_string()) {
                 return Err(damaged("a book is not in the catalog"));
             }
             let path = self.book(book.id);
