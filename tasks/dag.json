@@ -2913,7 +2913,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-agent planner:: && cargo test --locked -p ai7-tests --test fast planner::",
       "card_path": "tasks/cards/T-432.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-433",
