@@ -89,16 +89,17 @@ pub(super) async fn ask(
     question: Question,
     around: &Surroundings,
 ) -> Result<Said, NoAnswer> {
+    if !super::is_program_of(client, program) {
+        return Err(NoAnswer::NotStarted);
+    }
+    let environment = environment::for_client(client, program, &around.environment)
+        .ok_or(NoAnswer::NotStarted)?;
     let directory = EmptyDirectory::create(&around.work_root).map_err(|_| NoAnswer::NotStarted)?;
     let mut command = Command::new(program);
     command
         .args(question.arguments(client))
         .env_clear()
-        .envs(environment::for_client(
-            client,
-            program,
-            &around.environment,
-        ))
+        .envs(environment)
         .current_dir(&directory.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -159,6 +159,7 @@ pub struct Request {
 pub enum NotRunnable {
     /// 不是完整路径、文件不在，或者名字不是这家的。
     WrongProgram,
+    ConflictingEnvironment,
     /// 模型名里有不该有的字符。
     BadModelName,
     /// 内容超过客户端肯收的大小。
@@ -172,6 +173,9 @@ impl NotRunnable {
         let name = client.for_editor();
         match self {
             Self::WrongProgram => format!("{name}不在原来的地方了。请重新检查一遍。"),
+            Self::ConflictingEnvironment => {
+                format!("{name}的启动设置有冲突。请清理重复的环境变量后再试。")
+            }
             Self::BadModelName => "这个模型的名字不对。请在设置里重新选一个。".into(),
             Self::TooLong => format!("内容太长，{name}收不下。请分成几段。"),
             Self::NoWorkDirectory => "建不了临时文件夹。看看磁盘是不是满了，再试一次。".into(),
@@ -191,8 +195,8 @@ pub struct Prepared {
     timeouts: Timeouts,
     /// 占着的登录槽，跑完才让。
     turn: Option<login::Turn>,
-    /// 带着书稿。它开头说还有工具开着，就马上停。
-    has_manuscript: bool,
+    /// 只有带稿请求保存证明对应的安装记录，启动前再核对。
+    verified: Option<Installed>,
 }
 
 impl fmt::Debug for Prepared {
@@ -221,7 +225,8 @@ pub fn prepare(request: Request) -> Result<Prepared, NotRunnable> {
     }
     let directory =
         EmptyDirectory::create(&request.work_root).map_err(|_| NotRunnable::NoWorkDirectory)?;
-    let environment = environment::for_client(client, &request.program, &request.environment);
+    let environment = environment::for_client(client, &request.program, &request.environment)
+        .ok_or(NotRunnable::ConflictingEnvironment)?;
     let mut timeouts = request.timeouts;
     if !client.keeps_talking() {
         timeouts.silence = timeouts.total;
@@ -236,7 +241,7 @@ pub fn prepare(request: Request) -> Result<Prepared, NotRunnable> {
         environment,
         timeouts,
         turn: None,
-        has_manuscript: false,
+        verified: None,
     })
 }
 
@@ -244,12 +249,14 @@ fn is_program_of(client: OfficialClient, program: &Path) -> bool {
     let name = program.file_name().and_then(|name| name.to_str());
     let expected = client.program_name();
     let named = name.is_some_and(|name| {
+        if !cfg!(windows) {
+            return name == expected;
+        }
         let name = name.to_ascii_lowercase();
         name == expected
-            || cfg!(windows)
-                && [".exe", ".cmd"]
-                    .iter()
-                    .any(|end| name.strip_suffix(end) == Some(expected))
+            || [".exe", ".cmd"]
+                .iter()
+                .any(|end| name.strip_suffix(end) == Some(expected))
     });
     named && program.is_absolute() && program.is_file()
 }
@@ -286,7 +293,18 @@ impl Prepared {
         let _turn = self.turn;
         let directory = self.directory;
         let mut reader = self.client.reader(self.model.clone());
-        if self.has_manuscript {
+        if let Some(verified) = self.verified {
+            let around = Surroundings {
+                work_root: directory.0.clone(),
+                environment: self.environment.clone(),
+            };
+            if verified.recheck(&around).await.is_err() {
+                return (
+                    Outcome::unknown(UnknownReason::ClientNotStarted),
+                    Tokens::default(),
+                    reader.behaviour(),
+                );
+            }
             reader = Box::new(NoToolsLeftOn(reader));
         }
         let mut command = Command::new(self.program);

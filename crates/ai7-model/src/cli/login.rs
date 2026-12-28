@@ -18,7 +18,7 @@ use super::{
     DoesNotFit, Installed, NoAnswer, NotProven, NotRunnable, OfficialClient, Prepared, Request,
     Room, Surroundings,
     ask::{Question, Said, ask},
-    check, check_room, environment, find, prepare, proven,
+    check, check_room, environment, prepare, proven,
 };
 use crate::send::{Timeouts, chars};
 
@@ -47,6 +47,7 @@ pub enum NoSeat {
     OnlyExisting,
     /// 登录目录不是完整路径，或者不在。
     NoDirectory,
+    ConflictingEnvironment,
 }
 
 impl NoSeat {
@@ -57,6 +58,9 @@ impl NoSeat {
                 format!("{name}不能另外再登录一个账号，只能用这台电脑上已经登录的那个。")
             }
             Self::NoDirectory => format!("{name}的这个登录找不到了。请重新登录。"),
+            Self::ConflictingEnvironment => {
+                format!("{name}的启动设置有冲突。请清理重复的环境变量后再试。")
+            }
         }
     }
 }
@@ -249,6 +253,8 @@ impl Seat {
         login: &Login,
         mut around: Surroundings,
     ) -> Result<Self, NoSeat> {
+        around.environment =
+            environment::normalize(&around.environment).ok_or(NoSeat::ConflictingEnvironment)?;
         if let Login::Private(directory) = login {
             let (variable, _) = installed.client.login_directory();
             let variable = variable.ok_or(NoSeat::OnlyExisting)?;
@@ -312,6 +318,9 @@ fn read_account(client: OfficialClient, said: &Said) -> Result<Account, LoginPro
             if said.code == Some(1) || line["loggedIn"] == false {
                 return Err(LoginProblem::SignedOut);
             }
+            if line["loggedIn"].as_bool() != Some(true) {
+                return Err(unreadable);
+            }
             // 这两个字段官方页面没写。没有就当作没说是谁。
             let organization = line["orgId"].as_str().unwrap_or_default();
             let identity = line["email"]
@@ -359,8 +368,21 @@ fn read_account(client: OfficialClient, said: &Said) -> Result<Account, LoginPro
 
 impl Identity {
     fn new(client: OfficialClient, email: &str, organization: &str) -> Option<Self> {
-        let email = email.trim();
-        let (name, domain) = email.rsplit_once('@')?;
+        let (name, domain) = email.split_once('@')?;
+        if name.chars().any(|c| c.is_control() || c.is_whitespace())
+            || domain.len() > 253
+            || !domain.contains('.')
+            || domain.split('.').any(|label| {
+                !(1..=63).contains(&label.len())
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+        {
+            return None;
+        }
         let first = name.chars().next()?;
         // 同一个邮箱在两个单位里，是两份额度。
         let hash = Digest::default()
@@ -446,15 +468,15 @@ impl SignedIn {
         check_room(client, chars(&manuscript.text), manuscript.room)
             .map_err(NotGiven::DoesNotFit)?;
         // 它会自己在后台升级。现在要启动的还是不是验过的那一个，当场再算一遍。
-        let now = Installed {
-            fingerprint: find::fingerprint(client, &self.seat.installed.program).await,
-            ..self.seat.installed.clone()
-        };
-        proven::judge(register, &now).map_err(NotGiven::NotProven)?;
+        let verified = self.seat.installed.clone();
+        verified
+            .recheck(&self.seat.around)
+            .await
+            .map_err(NotGiven::NotProven)?;
         let mut prepared = self
             .prepare(manuscript.model, manuscript.text, manuscript.timeouts)
             .map_err(NotGiven::NotRunnable)?;
-        prepared.has_manuscript = true;
+        prepared.verified = Some(verified);
         Ok(prepared)
     }
 

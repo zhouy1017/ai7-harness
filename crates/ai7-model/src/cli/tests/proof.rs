@@ -220,3 +220,53 @@ fn room_counts_the_reserved_output_and_the_compaction_line() {
         assert!(fits(client, 1, 1_000_000, u64::MAX).is_err());
     }
 }
+
+#[tokio::test]
+async fn version_is_checked_before_preparing_and_sending() {
+    let fake = Fake::new(OfficialClient::Codex, "", 0)
+        .versioned("9.0.0")
+        .signed_in();
+    let installed = fake.found().await;
+    let register = register_of(&installed);
+    let prepared = signed_in(&fake, &installed)
+        .await
+        .prepare_manuscript_by(&register, manuscript())
+        .await
+        .unwrap();
+    let fake = fake.versioned("9.0.1");
+    let (settled, _) = depart(prepared).await;
+    assert_eq!(why(&settled.outcome), UnknownReason::ClientNotStarted);
+    assert!(!fake.home.join("seen/stdin").exists());
+    let refused = signed_in(&fake, &installed)
+        .await
+        .prepare_manuscript_by(&register, manuscript())
+        .await
+        .unwrap_err();
+    assert_eq!(refused, NotGiven::NotProven(Why::OtherVersion));
+}
+
+#[tokio::test]
+async fn replacing_a_prepared_client_blocks_delivery() {
+    use std::io::Write;
+    let fake = Fake::new(OfficialClient::Codex, "", 0)
+        .versioned("9.0.0")
+        .signed_in();
+    let installed = fake.found().await;
+    let prepared = signed_in(&fake, &installed)
+        .await
+        .prepare_manuscript_by(&register_of(&installed), manuscript())
+        .await
+        .unwrap();
+    let old = fake.home.join("old");
+    fs::rename(&fake.program, &old).unwrap();
+    fs::copy(old, &fake.program).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&fake.program)
+        .unwrap()
+        .write_all(b"changed")
+        .unwrap();
+    let (settled, _) = depart(prepared).await;
+    assert!(!fake.home.join("seen/stdin").exists());
+    assert_eq!(why(&settled.outcome), UnknownReason::ClientNotStarted);
+}

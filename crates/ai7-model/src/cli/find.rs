@@ -148,7 +148,10 @@ pub(super) async fn find_with(
     shared: &[PathBuf],
 ) -> Vec<Installed> {
     let mut found = Vec::new();
-    for program in look(client, &around.environment, shared) {
+    let Some(environment) = environment::normalize(&around.environment) else {
+        return found;
+    };
+    for program in look(client, &environment, shared) {
         found.push(inspect(client, program, around).await);
     }
     found
@@ -220,12 +223,46 @@ fn usual_places(client: OfficialClient, environment: &[(OsString, OsString)]) ->
     places
 }
 
-async fn inspect(client: OfficialClient, program: PathBuf, around: &Surroundings) -> Installed {
-    let version = match ask(client, &program, Question::Version, around).await {
+async fn read_version(
+    client: OfficialClient,
+    program: &Path,
+    around: &Surroundings,
+) -> Result<Version, NoAnswer> {
+    match ask(client, program, Question::Version, around).await {
         Ok(said) if said.code == Some(0) => Version::read(&said.output).ok_or(NoAnswer::Unreadable),
         Ok(_) => Err(NoAnswer::Unreadable),
         Err(why) => Err(why),
-    };
+    }
+}
+
+impl Installed {
+    /// 只接受原来证明过的那一份。先挡住替换，再防止问版本期间程序自行升级。
+    pub(super) async fn recheck(&self, around: &Surroundings) -> Result<(), super::NotProven> {
+        use super::NotProven;
+        let expected = self.version.as_ref().map_err(|_| NotProven::CannotTell)?;
+        let print = self.fingerprint.as_ref().ok_or(NotProven::CannotTell)?;
+        let unchanged = async || {
+            let current = fingerprint(self.client, &self.program)
+                .await
+                .ok_or(NotProven::CannotTell)?;
+            if &current != print {
+                return Err(NotProven::OtherProgram);
+            }
+            Ok(())
+        };
+        unchanged().await?;
+        let version = read_version(self.client, &self.program, around)
+            .await
+            .map_err(|_| NotProven::CannotTell)?;
+        if &version != expected {
+            return Err(NotProven::OtherVersion);
+        }
+        unchanged().await
+    }
+}
+
+async fn inspect(client: OfficialClient, program: PathBuf, around: &Surroundings) -> Installed {
+    let version = read_version(client, &program, around).await;
     let fingerprint = fingerprint(client, &program).await;
     Installed {
         client,

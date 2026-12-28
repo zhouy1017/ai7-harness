@@ -502,3 +502,104 @@ fn files_under(directory: &Path) -> Vec<PathBuf> {
     }
     files
 }
+
+#[tokio::test]
+async fn questions_reject_unlisted_or_mismatched_programs() {
+    let fake = Fake::new(OfficialClient::Claude, "", 0).signed_in();
+    let other = fake
+        .home
+        .join(format!("other{}", std::env::consts::EXE_SUFFIX));
+    fake::put(&other);
+    for program in [&other, &fake.program] {
+        for question in [
+            ask::Question::Version,
+            ask::Question::Help,
+            ask::Question::Login,
+        ] {
+            let answer = ask::ask(OfficialClient::Codex, program, question, &fake.around()).await;
+            assert!(matches!(answer, Err(NoAnswer::NotStarted)));
+        }
+    }
+    assert!(!fake.started());
+}
+
+#[tokio::test]
+async fn conflicting_slot_variables_are_rejected() {
+    let fake = Fake::new(OfficialClient::Codex, "", 0).versioned("9.0.0");
+    let installed = fake.found().await;
+    let mut around = fake.around();
+    around.environment.extend([
+        ("codex_home".into(), private(&fake, "a").into()),
+        ("CODEX_HOME".into(), private(&fake, "b").into()),
+    ]);
+    assert!(
+        Seat::take(installed, &Login::Existing, around.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        prepare(Request {
+            environment: around.environment,
+            ..fake.request()
+        })
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slot_variable_is_canonical_and_unique() {
+    let fake = Fake::new(OfficialClient::Codex, "", 0)
+        .versioned("9.0.0")
+        .signed_in();
+    let installed = fake.found().await;
+    let slot = private(&fake, "slot");
+    let mut around = fake.around();
+    for key in ["codex_home", "Codex_Home"] {
+        around.environment.push((key.into(), slot.clone().into()));
+    }
+    let seat = Seat::take(installed, &Login::Existing, around)
+        .await
+        .unwrap();
+    let signed = seat.check_login(None).await.unwrap();
+    let prepared = signed
+        .prepare_self_test(MODEL.into(), Timeouts::default())
+        .unwrap();
+    let vars: Vec<_> = prepared
+        .environment
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("CODEX_HOME"))
+        .collect();
+    assert_eq!(vars, [&(OsString::from("CODEX_HOME"), slot.into())]);
+}
+
+#[tokio::test]
+async fn claude_must_confirm_login() {
+    let fake = Fake::new(OfficialClient::Claude, "", 0);
+    for status in [
+        json!({}),
+        json!({"loggedIn":"false"}),
+        json!({"loggedIn":1}),
+        json!({"loggedIn":null}),
+    ] {
+        fake.answers("auth status", &status.to_string(), "", 0);
+        assert!(check(&fake, None).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn malformed_email_is_never_shown() {
+    let fake = Fake::new(OfficialClient::Claude, "", 0);
+    for separator in ["\n", " ", "/", "@", ":", ".."] {
+        let email = format!("{EMAIL}{separator}{SECRET}");
+        fake.answers(
+            "auth status",
+            &claude_login(&email, "o", "claude.ai").to_string(),
+            "",
+            0,
+        );
+        let account = check(&fake, None).await.unwrap();
+        let report = check_signed_in(fake.client, Ok(&account), None);
+        assert!(!format!("{report:?}").contains(SECRET));
+        assert!(account.identity.is_none());
+    }
+}

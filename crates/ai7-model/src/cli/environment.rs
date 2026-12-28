@@ -54,12 +54,12 @@ pub(super) fn for_client(
     client: OfficialClient,
     program: &Path,
     all: &[(OsString, OsString)],
-) -> Vec<(OsString, OsString)> {
-    let mut kept = keep_allowed(all);
+) -> Option<Vec<(OsString, OsString)>> {
+    let mut kept = normalize(all)?;
     also_look_beside(program, &mut kept);
     let fixed = client.extra_environment().iter();
     kept.extend(fixed.map(|(name, value)| (name.into(), value.into())));
-    kept
+    Some(kept)
 }
 
 /// 把程序自己的目录加在 `PATH` 末尾。npm 装的那种要用旁边的 `node`，
@@ -94,17 +94,22 @@ fn is(name: &OsStr, wanted: &str) -> bool {
     name.eq_ignore_ascii_case(wanted)
 }
 
-fn keep_allowed(all: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
-    all.iter()
-        .filter(|(name, _)| {
-            name.to_str().is_some_and(|name| {
-                let name = name.to_ascii_uppercase();
-                // 白名单以后不管怎么加，这两类都不放行。
-                !name.ends_with("_API_KEY")
-                    && !name.ends_with("_BASE_URL")
-                    && ALLOWED.contains(&name.as_str())
-            })
-        })
-        .cloned()
-        .collect()
+/// 锁和进程只用同一份大写键。不同系统对同名变量的取舍不同，值冲突时不猜。
+pub(super) fn normalize(all: &[(OsString, OsString)]) -> Option<Vec<(OsString, OsString)>> {
+    let mut kept = Vec::new();
+    for &name in ALLOWED {
+        if name.ends_with("_API_KEY") || name.ends_with("_BASE_URL") {
+            continue;
+        }
+        let mut values = all.iter().filter(|(key, _)| is(key, name)).map(|(_, v)| v);
+        if let Some(first) = values.next() {
+            if values.any(|other| other != first) {
+                return None;
+            }
+            if !first.is_empty() {
+                kept.push((name.into(), first.clone()));
+            }
+        }
+    }
+    Some(kept)
 }

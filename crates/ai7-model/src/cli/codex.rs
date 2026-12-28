@@ -123,9 +123,8 @@ impl Reader {
         };
         let count = rest.split('/').next().and_then(|count| count.parse().ok());
         // 没带数的，是网络不通在等。
-        self.retries = count.map_or(self.retries.saturating_add(1), |count: u32| {
-            count.max(self.retries)
-        });
+        // 序号可能重新从一开始。每条都算一次，跳号时补上没报的次数。
+        self.retries = self.retries.saturating_add(1).max(count.unwrap_or(0));
         if self.retries > MOST_RETRIES {
             return Err(UnknownReason::ClientRetried);
         }

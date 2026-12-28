@@ -108,7 +108,7 @@ pub async fn check_installed(
 ) -> Report {
     let name = client.for_editor();
     let mut report = Report(Vec::new());
-    let Some(installed) = installed else {
+    let Some(installed) = installed.filter(|one| one.client == client) else {
         let why = format!("这台电脑上没有找到{name}。先安装，再回来检查。");
         report.add(What::Installed, Answer::Failed, why);
         report.not_done(&[What::Version, What::Arguments], "还没有装，先不查。");

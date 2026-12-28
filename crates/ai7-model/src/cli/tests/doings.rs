@@ -247,7 +247,11 @@ fn retries_inside_the_client_are_counted_and_limited() {
     let (outcome, tokens, _) = codex(&["不相干的警告"]);
     assert_eq!((outcome, tokens.internal_requests), (done, None));
     // 比它自己说好的还多，不再等。
-    for endless in [vec!["Reconnecting... 6/100"], vec!["Reconnecting... "; 6]] {
+    for endless in [
+        vec!["Reconnecting... 6/100"],
+        vec!["Reconnecting... "; 6],
+        vec!["Reconnecting... 1/5"; 6],
+    ] {
         let (outcome, tokens, _) = codex(&endless);
         assert_eq!(why(&outcome), UnknownReason::ClientRetried);
         assert_eq!(tokens.internal_requests, Some(7));
