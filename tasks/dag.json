@@ -3542,7 +3542,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-library extract:: && cargo test --locked -p ai7-tests --test fast extract::",
       "card_path": "tasks/cards/T-526.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-527",
