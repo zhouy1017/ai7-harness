@@ -224,6 +224,54 @@ fn the_same_words_beside_them_are_the_authors() {
     }
 }
 
+/// 双机种子 829：作者删了靠近段尾的逗号，接受建议又在段首加了一个。合并清空操作日志以后，返回时
+/// 仍要把段首改成后来接受的字，不能拿整段逗号的个数判断。中间作者的逗号一直留着。
+#[test]
+fn a_comma_removed_elsewhere_does_not_cancel_the_insertion() {
+    let (book, ids) = book(&["风停了，天亮了，雨也停了。", "门开了。"]);
+    let mark = book.mark_at(at(ids[0], 0, 0), Some("，".into()));
+    let start = book.save("尚未接受");
+    let other = book.copy();
+    other.retype(ids[1], "门开了", "门关了");
+    book.retype(ids[0], "，雨", "雨");
+    book.decide(mark, State::Accepted, None).unwrap();
+    let book = book.merged(&other, MergeSide::Ours);
+    let restore = book.restore(start);
+    assert_eq!(state(&book, mark), State::Open);
+    book.decide(mark, State::Accepted, Some("春a，")).unwrap();
+    book.go_back(restore);
+    assert_eq!(texts(&book)[0], "春a，风停了，天亮了雨也停了。");
+    assert_eq!(state(&book, mark), State::Accepted);
+    let written: String = book
+        .fixture
+        .book
+        .read()
+        .unwrap()
+        .query_row(
+            "SELECT source ->> '$.words' FROM marks WHERE id = ?1",
+            [mark.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(written, "春a，");
+    let saved = book.save("返回以后");
+    let marks = book.records(saved);
+    let one = marks
+        .iter()
+        .flatten()
+        .flatten()
+        .find(|one| one["mark"] == mark.to_string())
+        .unwrap();
+    assert_eq!(one["applied"], "春a，");
+    assert_eq!(one["wrote"]["at"]["start"], 0);
+
+    let restore = book.restore(start);
+    reject(&book, &[mark]);
+    book.go_back(restore);
+    assert_eq!(texts(&book)[0], "风停了，天亮了雨也停了。");
+    assert_eq!(state(&book, mark), State::Rejected);
+}
+
 /// 挨着的两条建议，改上去的字一样，只拒绝后一条。
 #[test]
 fn the_same_words_beside_them_may_be_another_suggestions() {

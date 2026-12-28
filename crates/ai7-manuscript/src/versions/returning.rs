@@ -791,6 +791,12 @@ fn guessed(places: &Places<'_>, [before, after]: [&Look<'_>; 2], words: &str) ->
     let (last, there) = (before.spot().ok()?, after.spot().ok()?);
     let turned = places.around(there.paragraph);
     let turned = turned.filter(|_| after.placed());
+    // 合并清空了日志，标记仍记得加字前后的位置。段尾删了同样的字，段首也能认准，不能只数整段。
+    if before.placed()
+        && let Some(spot) = turned.and_then(|one| one.inserted(there, last, words))
+    {
+        return Some(Where::on(spot));
+    }
     let (found, sure) = turned.map_or_else(Default::default, |one| one.turned(there, words));
     match found[..] {
         [] => {}

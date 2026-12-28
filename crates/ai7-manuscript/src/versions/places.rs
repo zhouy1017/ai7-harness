@@ -657,6 +657,22 @@ impl Stretch {
         hull(self.edits().iter().map(|edit| (edit.new, edit.old)), range)
     }
 
+    /// 只加字的建议，改动正好从待处置的空位置开始，停在接受后的标记处。
+    /// 旁边有重复字、挪一挪也说得通的，不能认准。
+    pub(super) fn inserted(&self, open: Spot, accepted: Spot, words: &str) -> Option<Spot> {
+        let here = self.now.whole(open)?;
+        if !here.is_empty() || words.is_empty() || accepted.start != accepted.end {
+            return None;
+        }
+        let change = self.region(here)?;
+        if !change.left.is_empty() || !change.right.is_empty() || change.there != words {
+            return None;
+        }
+        let range = TextRange::new(change.start, change.start + utf16_len(words));
+        let spot = self.then.spot(range, accepted.paragraph)?;
+        (spot.paragraph == accepted.paragraph && spot.end == accepted.start).then_some(spot)
+    }
+
     /// 现在的这一处，换过以后换成了 `text`：可能是哪几处，是不是认准了。换的正好是它，或者两边挨着的字都没有变的，
     /// 只有一处才算认准。
     pub(super) fn turned(&self, last: Spot, text: &str) -> (Vec<Spot>, bool) {

@@ -716,3 +716,9 @@ fn marks_come_back_as_they_were_after_two_machines_merge() {
         "没有走到要查的地方：{restored} {compared} {turned}"
     );
 }
+
+/// 两次合并后从恢复返回。段首加的“，”改判为“春a，”，下一次恢复前留的版也要记对。
+#[test]
+fn merge_829() {
+    Round::new(829).walk_apart();
+}
