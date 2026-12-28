@@ -469,29 +469,39 @@ impl<'a> Carry<'a> {
                 (!matched.new.is_empty()).then_some(old)
             })
             .collect();
-        let mut changed: HashMap<(char, char), Vec<usize>> = HashMap::new();
+        let added: HashSet<usize> = pairing
+            .links()
+            .iter()
+            .filter(|one| one.kind == LinkKind::Added)
+            .flat_map(|one| one.new.iter().copied())
+            .collect();
+        let added_chars = added
+            .iter()
+            .map(|&at| new[at].chars().count())
+            .sum::<usize>();
+        let mut changed: HashMap<(char, char), Vec<usize>> =
+            HashMap::with_capacity(added_chars.min(new.len()));
+        let mut origin = Vec::new();
         let mut grown: HashMap<(char, char), u32> = HashMap::new();
         for one in pairing.links() {
             if one.kind == LinkKind::Same || one.new.is_empty() {
                 continue;
             }
             // 认得清原段的改过的段，原段里本来就有的两个字不说明它像别的哪一段。
-            let origin: HashSet<(char, char)> = match one.kind {
-                LinkKind::Unclear => HashSet::new(),
-                _ => one
-                    .old
-                    .iter()
-                    .flat_map(|&at| bigrams(old[at].text))
-                    .collect(),
-            };
-            let was: u32 = one.old.iter().map(|&at| utf16_len(old[at].text)).sum();
-            let now: u32 = one.new.iter().map(|&at| utf16_len(new[at])).sum();
-            let growth = match one.old.is_empty() {
-                true => 0,
-                false => now.saturating_sub(was),
+            origin.clear();
+            if one.kind != LinkKind::Unclear {
+                origin.extend(one.old.iter().flat_map(|&at| bigrams(old[at].text)));
+                origin.sort_unstable();
+            }
+            let growth = if one.old.is_empty() {
+                0
+            } else {
+                let was: u32 = one.old.iter().map(|&at| utf16_len(old[at].text)).sum();
+                let now: u32 = one.new.iter().map(|&at| utf16_len(new[at])).sum();
+                now.saturating_sub(was)
             };
             for &at in &one.new {
-                for pair in bigrams(new[at]).filter(|pair| !origin.contains(pair)) {
+                for pair in bigrams(new[at]).filter(|pair| origin.binary_search(pair).is_err()) {
                     let list = changed.entry(pair).or_default();
                     if list.last() != Some(&at) {
                         list.push(at);
@@ -503,12 +513,6 @@ impl<'a> Carry<'a> {
                 }
             }
         }
-        let added = pairing
-            .links()
-            .iter()
-            .filter(|one| one.kind == LinkKind::Added)
-            .flat_map(|one| one.new.iter().copied())
-            .collect();
         // 大部分段只出现一次，只给重复段分配列表。
         let mut first = HashMap::with_capacity(old.len());
         let mut alike: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -798,7 +802,11 @@ impl<'a> Carry<'a> {
         let found = kept.entry(at).or_insert_with(|| {
             let old: String = link.old.iter().map(|&one| self.old[one].text).collect();
             let new: String = link.new.iter().map(|&one| self.new[one]).collect();
-            let edits = diff(&old, &new);
+            let edits = if old == new {
+                Vec::new()
+            } else {
+                diff(&old, &new)
+            };
             Rc::new(Joined { old, new, edits })
         });
         found.clone()
@@ -1536,7 +1544,7 @@ impl<'a> Carry<'a> {
             .enumerate()
             .map(|(at, one)| (one.0, at))
             .collect();
-        let mut carried = Vec::new();
+        let mut carried = Vec::with_capacity(held.len());
         for one in held {
             let anchor = match one.id {
                 HeldId::Mark(mark) => anchored.get(&mark).copied(),
