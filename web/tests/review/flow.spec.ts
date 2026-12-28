@@ -1,6 +1,6 @@
 // 看着的时候变了、按钮各到哪里去：任务往下走、标准改了、开始被拒绝、换了任务。
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { BriefNow } from "../../src/generated/BriefNow";
 import { FAILURES } from "../../src/generated/replies";
 import type { ServiceError } from "../../src/generated/ServiceError";
@@ -641,6 +641,167 @@ test("框里每换一样，要做多少就照换过的重算；开始时交的�
   expect({ manuscript, request }).toEqual(seen);
 });
 
+/** 从一处缺口点开的框：只补第二章里还没查的。 */
+const openOneGap = async (page: Page) => {
+  await button(page, "覆盖与缺口").click();
+  await page
+    .getByRole("region", { name: "还有缺口的地方" })
+    .getByRole("button", { name: "补查这一部分" })
+    .click();
+};
+const openWhole = (page: Page) => button(page, "开始审阅").click();
+const range = (name: RegExp) => (box: Locator) =>
+  box.getByRole("radio", { name }).check();
+const tick = (name: string | RegExp) => (box: Locator) =>
+  box.getByRole("checkbox", { name }).check();
+const untick = (name: string | RegExp) => (box: Locator) =>
+  box.getByRole("checkbox", { name }).uncheck();
+const wholeBook = { kind: "book" };
+
+/**
+ * 换过来又换回去：前面选过、现在不摆着的，一样也不带。`shows` 是走完以后框里勾着的，一样不多；
+ * `of` 和 `reread` 是照它该交的范围，和旧结果怎么办。
+ */
+for (const [name, open, steps, shows, of, reread] of [
+  [
+    "勾过一章，换回全书",
+    openWhole,
+    [range(/所选章/), tick("三　信"), range(/全书/)],
+    [/^全书/],
+    wholeBook,
+    "reuse",
+  ],
+  [
+    "勾过一章，换成只审改动",
+    openWhole,
+    [range(/所选章/), tick("三　信"), range(/只审改动/)],
+    [/^只审改动/],
+    { kind: "changes" },
+    "reuse",
+  ],
+  [
+    "勾过一章，换成补查缺口",
+    openWhole,
+    [range(/所选章/), tick("三　信"), range(/补查缺口/)],
+    [/^补查缺口/],
+    { kind: "gaps", chapters: [], states: [] },
+    "reuse",
+  ],
+  [
+    "勾了三章，去掉一章",
+    openWhole,
+    [
+      range(/所选章/),
+      tick("一　桂花"),
+      tick("二　渡口"),
+      tick("三　信"),
+      untick("二　渡口"),
+    ],
+    [/^所选章/, /^一\s桂花/, /^三\s信/],
+    { kind: "chapters", chapters: ["c1", "c3"] },
+    "reuse",
+  ],
+  [
+    "从一处缺口点开，换成全书",
+    openOneGap,
+    [range(/全书/)],
+    [/^全书/],
+    wholeBook,
+    "reuse",
+  ],
+  [
+    "从一处缺口点开，勾了别的章又换回补查",
+    openOneGap,
+    [range(/所选章/), tick("三　信"), range(/补查缺口/)],
+    [/^补查缺口/],
+    { kind: "gaps", chapters: ["c2"], states: ["unchecked"] },
+    "reuse",
+  ],
+  [
+    "看过续审，换回全书",
+    openWhole,
+    [range(/续审/), range(/全书/)],
+    [/^全书/],
+    wholeBook,
+    "reuse",
+  ],
+  [
+    "勾了全部重读又去掉",
+    openWhole,
+    [tick(/全部重读/), untick(/全部重读/)],
+    [/^全书/],
+    wholeBook,
+    "reuse",
+  ],
+  [
+    "大改时选了沿用，又勾全部重读",
+    openWhole,
+    [range(/标明没有复核/), tick(/全部重读/)],
+    [/^全书/, /^全部重读/],
+    wholeBook,
+    "everything",
+  ],
+  [
+    "大改时选了沿用，勾了全部重读又去掉",
+    openWhole,
+    [range(/标明没有复核/), tick(/全部重读/), untick(/全部重读/)],
+    [/^全书/, /^沿用以前的/],
+    wholeBook,
+    "reuse_unchecked",
+  ],
+  [
+    "大改时选了重新通读，又改选沿用",
+    openWhole,
+    [range(/重新通读全书/), range(/标明没有复核/)],
+    [/^全书/, /^沿用以前的/],
+    wholeBook,
+    "reuse_unchecked",
+  ],
+  [
+    "大改时选了沿用，换成用不着选的所选章",
+    openWhole,
+    [range(/标明没有复核/), range(/所选章/), tick("三　信")],
+    [/^所选章/, /^三\s信/],
+    { kind: "chapters", chapters: ["c3"] },
+    "reuse",
+  ],
+] as const) {
+  test(`框里${name}：算的、交的都是现在勾着的`, async ({ page }) => {
+    const big = name.startsWith("大改");
+    await mount(page);
+    // 大改的时候，只有全书要选怎么办，所选章不要。
+    await page.evaluate((big) => {
+      const { preview } = window.served;
+      const scope = preview.review!;
+      window.fake.on("tasks.preview", ({ request }) => {
+        const whole =
+          request.kind === "review" && request.range.kind === "book";
+        return { ...preview, review: { ...scope, major: big && whole } };
+      });
+    }, big);
+    await open(page);
+    const box = dialog(page);
+    for (const step of steps) await step(box);
+    await expect(box.locator("label:has(input:checked)")).toHaveText([
+      ...shows,
+    ]);
+    const asked = async () =>
+      (await sent(page, "tasks.preview")).at(-1)!.params.request;
+    // 大改怎么办是看了要做多少才选的，算的时候还没有它。
+    await expect.poll(asked).toMatchObject({
+      range: of,
+      reread: reread === "reuse_unchecked" ? "reuse" : reread,
+    });
+    const seen = await asked();
+    await box.getByRole("button", { name: /^开始(审阅|补查)$/ }).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    expect((await sent(page, "tasks.start"))[0]!.params.request).toEqual({
+      ...seen,
+      reread,
+    });
+  });
+}
+
 test("确认框开着“全书”，再点一处缺口的补查：换成只补那一处，不接着开全书", async ({
   page,
 }) => {
@@ -700,11 +861,13 @@ test("批注、缺口和条数都是要全部，一样也不筛：少读了页�
   expect(await asked("findings.page")).toEqual([
     { ...everything, after: null },
     { ...everything, after: "2" },
+    { ...everything, after: "3" },
   ]);
   const gaps = { manuscript: MANUSCRIPT, task: null, states: [] };
   expect(await asked("coverage.gaps")).toEqual([
     { ...gaps, after: null },
     { ...gaps, after: "2" },
+    { ...gaps, after: "3" },
   ]);
   for (const params of await asked("findings.counts")) {
     expect(params).toEqual({ manuscript: MANUSCRIPT, task: null });
@@ -800,7 +963,7 @@ test("选过的章、选过的方案后来没有了：不交看不见的", async
   });
 });
 
-/** 停下的换成了另一个任务，它停在第三章；工单分两页给。 */
+/** 停下的换成了另一个任务，它停在第三章。 */
 const switchTask = (page: Page) =>
   page.evaluate(
     ({ next, orders }) => {
@@ -847,6 +1010,60 @@ test("正问着要不要取消，换成了另一个任务：不接着问", async
   await expect(headTitle(page)).toHaveText("已审 1 / 3 章 · 停在《三　信》");
   await expect(button(page, "确定取消任务")).toHaveCount(0);
 });
+
+test("读到第三页才断：前两页照摆，再试一次从断的那一页接着读", async ({
+  page,
+}) => {
+  await mount(page, {
+    trouble: { paged: ["findings.page"], broken: ["findings.page++"] },
+  });
+  await button(page, "逐章要改的2").click();
+  const both = page.getByRole("button", { name: /这一句 2 条/ });
+  await expect(both).toBeVisible();
+  await expect(page.getByText("批注没有读全")).toBeVisible();
+  await expect(page.getByText("理由f3")).toHaveCount(0);
+  await trouble(page, { broken: [] });
+  await button(page, "再试一次").click();
+  await expect(page.getByText("理由f3")).toBeVisible();
+  await expect(both).toBeVisible();
+  await expect(page.getByText("批注没有读全")).toHaveCount(0);
+  expect(
+    (await sent(page, "findings.page")).map(({ params }) => params.after),
+  ).toEqual([null, "2", "3", "3"]);
+});
+
+for (const [name, stuck, says] of [
+  ["头一页", "findings.page", "正在读批注…"],
+  ["第二页", "findings.page+", "批注还在往下读…"],
+] as const) {
+  test(`${name}还没回来就去了稿件，人不在的时候才回来：再回来接着读完，一条不丢`, async ({
+    page,
+  }) => {
+    await mount(page, {
+      trouble: { paged: ["findings.page"], stuck: [stuck] },
+    });
+    await button(page, "逐章要改的2").click();
+    await expect(page.getByText(says)).toBeVisible();
+    await page.evaluate(() =>
+      window.app.go({ page: "manuscript", book: "first" as never }),
+    );
+    await expect(page.locator(".ai7-editor:visible")).toBeVisible();
+    const asked = async () => (await sent(page, "findings.page")).length;
+    const before = await asked();
+    await unstick(page);
+    await settle(page);
+    // 扣着的那一次这时才到服务手里。收起来的页不接着问下一页。
+    expect(await asked()).toBe(before + 1);
+    await visitReview(page);
+    await page.getByRole("button", { name: /这一句 2 条/ }).click();
+    await expect(page.locator(".ai7-finding")).toHaveText([
+      /理由f1/,
+      /理由f2/,
+      /理由f3/,
+    ]);
+    await expect(page.getByText(says)).toHaveCount(0);
+  });
+}
 
 test("往下读的途中变了：不把两份拼在一起", async ({ page }) => {
   await mount(page, {

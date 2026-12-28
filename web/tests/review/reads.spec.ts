@@ -67,7 +67,7 @@ const RUNNING: TaskSummary = {
   actions: ["cancel"],
   now: { work: "close_check", chapter: "c2" as never, number: 2 },
 };
-/** 同一组里排在前面的、不是审阅的那一个。分成两页时，头一页只有它。 */
+/** 同一组里排在前面的、不是审阅的那一个。分了页的，头一页只有它。 */
 const report = (group: TaskSummary["group"]): TaskSummary => ({
   ...task,
   task: `report-${group}` as never,

@@ -222,7 +222,7 @@ export const preview = (which: string) =>
 
 /**
  * 哪几份读取出毛病。名字是操作名，任务三组后面带组名，如 `tasks.page/running`；
- * 后面几页再加 `+`，如 `coverage.gaps+`。
+ * 第二页再加 `+`，第三页加 `++`，如 `coverage.gaps+`。
  */
 export interface Trouble {
   /** 扣着不答，直到 `unstick`。假服务的 `hold` 按操作名扣，分不出是哪一组、哪一页。 */
@@ -231,7 +231,7 @@ export interface Trouble {
   broken: string[];
   /** 中间那一条读不出来。 */
   lost: string[];
-  /** 分成两页给。 */
+  /** 分成三页给。只分两页的话，接着往下读时把中间哪一页丢了看不出来。 */
   paged: string[];
 }
 
@@ -316,7 +316,8 @@ export async function mount(
             after?: string | null;
           };
           const which = op.name === "tasks.page" ? `/${group}` : "";
-          return op.name + which + (after ? "+" : "");
+          const page = after === "3" ? "++" : after ? "+" : "";
+          return op.name + which + page;
         };
 
         const kept: Uint8Array[] = [];
@@ -363,13 +364,17 @@ export async function mount(
               items = items.filter((_, nth) => nth !== at);
               unreadable.push("x");
             }
-            const half = Math.ceil(items.length / 2);
-            if (params.after) {
-              return { items: items.slice(half), unreadable: [], next: null };
+            // 光标就是第几页。头一页是照分页给的，后面几页接着照分页给。
+            if (!params.after && !window.trouble.paged.includes(first)) {
+              return { items, unreadable, next: null };
             }
-            return window.trouble.paged.includes(first)
-              ? { items: items.slice(0, half), unreadable, next: "2" }
-              : { items, unreadable, next: null };
+            const nth = Number(params.after ?? 1);
+            const size = Math.ceil(items.length / 3);
+            return {
+              items: items.slice((nth - 1) * size, nth * size),
+              unreadable: nth === 1 ? unreadable : [],
+              next: nth < 3 ? String(nth + 1) : null,
+            };
           };
 
         const { served } = window;
