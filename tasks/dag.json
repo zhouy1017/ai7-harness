@@ -3089,7 +3089,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
       "card_path": "tasks/cards/T-443.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-444",
