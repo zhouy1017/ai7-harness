@@ -4,14 +4,15 @@
 
 ## 从哪里读起
 
-- 有任务号：只读本文件、`tasks/cards/<任务号>.md` 和卡里列的 `read_only_refs`。`python scripts/show_refs.py <任务号>` 直接打印引用到的条目。不通读仓库，不通读整份设计文档。
-- 主指挥：另读 `tasks/dag.json`、`governance/assumptions.md`、`docs/0.9/plan.md`。
+- 所有角色先读本文件和[共享交接](governance/MEMORY.md)，核对当前暂停点和实际授权。主指挥在交接、换轮或授权变化时同步更新。角色指引和旧会话不能自行开工。
+- 有任务号再读 `tasks/cards/<任务号>.md` 和卡里列的 `read_only_refs`。`python scripts/show_refs.py <任务号>` 直接打印引用条目。按职责查看白名单内的现有代码、直接使用的公开接口和指定验收证据，不通读仓库或整份设计文档。
+- 主指挥另读 `tasks/dag.json`、`governance/assumptions.md`、`docs/0.9/plan.md`。派工按[执行指引](governance/prompts/worker-dispatch.md)，合入前另做[独立复核](governance/prompts/readonly-review.md)。
 - 设计以 `docs/0.9/` 为准，`docs/specs/` 是它的索引。`docs/` 下其余内容和根目录的旧文档属于 0.8.2，不作依据。
 - 档位按本项目的新定义：`T1_FLAGSHIP` 最强，`T3_FAST` 最快，`T0_SCRIPT` 不用模型。旧文件 `docs/agents/orca-dispatch.md` 的档位方向相反，不要套用。
 
 ## 设计对齐监督员
 
-Owner 2026-12-28 决定，从下一轮开发起执行。本轮只收束和集成已在途的任务，不增派开发任务，不提前启用监督员。
+自 T-446 起，每轮按 Owner 批准的范围执行。主指挥按[监督指引](governance/prompts/design-alignment.md)交接。另设的[清理代理](governance/prompts/workspace-care.md)只处理授权范围内的闲置工作区。
 
 - 每轮开工前，主指挥指定一名独立、专职的监督代理，持续跟到本轮集成结束。监督员不兼任实现者，只读核对，不改代码、任务卡或设计，不自行派工、合入或推送。
 - 派工前，主指挥交给监督员本轮任务清单和基线。监督员按任务卡及其引用逐项核对设计目标、非目标、用户能看到的结果和验收方法。发现任务卡漏掉设计要求或与已定裁决矛盾，当场报主指挥。
@@ -42,7 +43,8 @@ Owner 2026-12-28 决定，从下一轮开发起执行。本轮只收束和集成
 
 ## 书稿、密钥和授权
 
-- 书稿及其衍生内容不得进仓库、工作区、托管检查、日志、产物、夹具或安装包。例外只有 `SampleBooks/` 里已准入的公开样书和自拟的合成内容。开发测试只传这些内容。
+- 私人书稿及其衍生内容不得进仓库、工作区、托管检查、日志、产物、夹具或安装包。只用自拟合成内容和 [ADR 0023](docs/0.9/adr/0023-protected-material-licensed-manuscripts-and-secrets.md) 准入的公开样书及指定派生物。优先用真实公开材料验证，合成用例补边界。
+- 原五本的授权范围不变。新增的 `SampleBooks/novels/` 十本公版小说与 `tests/fixtures09/novels/` 二十份改稿及答案仅作离线测试，不进入真实调用、录制、应用或发布包。按清单核对来源和摘要，日志不落正文。非植入发现待判，不能直接算误报。留出材料用过后不得据此调参再报首次盲验。
 - 测试不得扫描旧版书库的默认位置，那里可能有真书稿。只认显式传入的夹具路径。
 - 不读、不打印、不复制、不提交任何密钥值。主检出根目录的 `*.key.txt` 只由登记工具读取。
 - 任务里不调用真实模型或搜索服务，测试用回放和假客户端。卡上写明“真实调用”的，由主指挥确认授权后串行执行。
@@ -91,9 +93,9 @@ T1 用 `governance/prompts/escalate-t1.md` 接手，设 `AI7_TIER=T1_FLAGSHIP` �
 - `verify_task.sh` 会设好 `AI7_TASK_ID`、`AI7_DATA_DIR`、临时目录和编译线程数。手动跑测试时先设 `AI7_TASK_ID`；没设时测试会拒绝启动。
 - 数据库、日志、临时文件都放在 `.runtime/<任务号>/`。每个工作区用自己的 `target/`。
 - 测试目录用 `ai7_tests::new_data_dir()` 建，通过了自己删；几条测试共用的包在 `shared_data` 里。自己写脚本反复跑的，数据用完就删，不留在盘上。
-- 每次合入以后主指挥跑 `python scripts/clean_runtime.py go`：任务已合入、或者一天没动过的测试数据（`.runtime/<任务号>/data`）和编译缓存（`target/`）直接删（Owner 2026-12-27 定）。别的东西不在此列。
+- 每次合入后主指挥跑 `python scripts/clean_runtime.py go`，可用 `list` 预览。只清已合入或满 24 小时未动的测试数据（`.runtime/<任务号>/data`）和编译缓存（`target/`）。正在做的任务、在用工作区、T-304、T-305 受保护。这条授权不包含工作区、对话、证据或分支。
 - 端口一律由系统分配，不写死。凭据测试用内存假实现。
-- 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。
+- 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。真实 Word 按[第 135 条](governance/assumptions.md)单独处理，仅主指挥可按授权在开发机验。WPS 未验证。
 - 本机的 `claude`、`codex`、`agy` 登录状态正在被开发代理使用，测试不得读取或改动。
 
 ## 写法

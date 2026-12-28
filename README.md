@@ -6,7 +6,7 @@ AI7 是给出版编辑用的本地桌面软件：审稿、写审稿报告和配�
 
 - 做到哪里了：[PROGRESS.md](PROGRESS.md)
 - 设计：[docs/0.9/](docs/0.9/README.md)
-- 参与开发先读：[AGENTS.md](AGENTS.md)
+- 参与开发先读[开发规则](AGENTS.md)和[共享交接](governance/MEMORY.md)
 
 ## 怎么跑起来
 
@@ -34,7 +34,7 @@ cargo build --locked -p ai7-desktop --bins --examples      # 桌面壳
 | `tools/` | 夹具准入、依赖清单、桌面驱动、性能测量，和几个单独的脚本 |
 | `docs/0.9/`、`docs/specs/` | 0.9 的设计和它的索引；`docs/` 下其余内容属于 0.8.2 |
 | `tasks/`、`governance/`、`scripts/` | 任务图、任务卡、规则和检查脚本 |
-| `SampleBooks/` | 五本准入的公开样书，开发和测试只用它们和自拟内容 |
+| `SampleBooks/` | 原五本公开样书，另有十本[仅供离线测试的公版小说](tools/novels/README.md)。对应的二十份带答案改稿在 `tests/fixtures09/novels/` |
 
 根目录的 `package.json` 有两个用处：Corepack 从仓库根目录运行 pnpm 时按它的 `packageManager` 选版本，所以要和 `web/package.json` 写同一个；`tools/` 里两个 Node 脚本的依赖也从这里装。
 

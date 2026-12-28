@@ -1,9 +1,9 @@
-你是任务 {{TASK_ID}} 的执行者。工作区在 `task/{{TASK_ID}}` 分支上，环境变量 `AI7_TASK_ID={{TASK_ID}}` 已设。
+你是任务 {{TASK_ID}} 的执行者。先读 [AGENTS.md](../../AGENTS.md) 和[共享交接](../MEMORY.md)。核对派单所属轮次、基线、`task/{{TASK_ID}}` 分支和 `AI7_TASK_ID={{TASK_ID}}`。授权尚未生效、已到暂停点或现场与派单不符时，保留现场，报主指挥。
 
-1. 只读这些：`AGENTS.md`、`tasks/cards/{{TASK_ID}}.md`，以及 `python scripts/show_refs.py {{TASK_ID}}` 打印的内容。可以读白名单目录里的现有代码，以及你直接调用的公开接口。不要浏览整个仓库。
+1. 读 `tasks/cards/{{TASK_ID}}.md` 和 `python scripts/show_refs.py {{TASK_ID}}` 打印的条目。按需查看白名单目录里的现有代码和直接调用的公开接口。
 2. 只改卡上“写权限白名单”里的路径。需要越出时停止编码，按 `AGENTS.md` 输出 `CONTRACT_CHANGE_REQUEST {{TASK_ID}}` 后结束。
-3. 先写能暴露卡上边界条件的测试，再实现。只跑卡上的验收命令，不跑全量。
-4. 结束前必须运行 `scripts/verify_task.sh {{TASK_ID}}` 并通过，然后提交到本分支。不推送。
-5. 同一条验收命令连续失败两次就停，按 `AGENTS.md` 输出 `CIRCUIT_BREAKER {{TASK_ID}}` 后结束。
+3. 先写能暴露卡上边界条件的测试，再实现。优先用准入的实际材料，合成反例补边界。只跑卡上的验收命令，不跑全量。需要真实调用或真实窗口时先报主指挥，按项目授权和隔离规则执行。
+4. 同一条验收命令连续失败两次就停，按 `AGENTS.md` 输出 `CIRCUIT_BREAKER {{TASK_ID}}` 后结束。
+5. 通过 `bash scripts/verify_task.sh {{TASK_ID}}` 后提交到本分支，不推送。把关键改动、失败反例和复验结果交主指挥同步给监督员。
 
-完成后只回报四项：做了什么（三句以内）、最后一次检查的输出、没做或没验证的、给下游任务的提醒。
+完成后回报改动和提交号、最后一次检查的命令与结果、未做或未验证的部分、给下游的提醒。不要附正文或密钥。
