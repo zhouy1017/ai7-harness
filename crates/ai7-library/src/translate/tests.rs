@@ -359,3 +359,55 @@ fn names_are_found_where_words_are_not_spaced() {
     let lines = said(&job, &[("1", "年轻时的山田太浪爱读加夫加。")]);
     assert_eq!(lines[0].doubts, [Doubt::Name]);
 }
+
+#[test]
+fn a_percentage_must_keep_its_sign() {
+    assert!(!all_kept("-5%", "增长5%"));
+    assert!(!all_kept("+5%", "−5%"));
+    assert!(all_kept("－5%", "负百分之五"));
+    assert!(all_kept("-5%", "百分之负五"));
+    assert!(all_kept("1980-1985", "1980至1985年"));
+}
+
+#[test]
+fn source_units_are_part_of_the_number() {
+    assert!(!all_kept("3万人", "3人"));
+    assert!(all_kept("3万人", "30000人"));
+    assert!(all_kept("0.5億円", "5000万元"));
+}
+
+#[test]
+fn a_fraction_of_a_unit_stays_a_fraction() {
+    assert!(!all_kept("10000", "0.5万"));
+    assert!(all_kept("5000", "0.5万"));
+    assert!(all_kept("50 million", "0.5亿"));
+}
+
+#[test]
+fn a_link_does_not_turn_japanese_prose_into_a_reference() {
+    let source = "詳細についてはこちらをご覧ください。 https://example.org";
+    assert!(!alone(source, source).complete());
+    assert!(alone(source, "详情请见 https://example.org").complete());
+}
+
+#[test]
+fn different_short_sentences_with_identical_translations_are_flagged() {
+    let job = Job::new(&["He left.", "She stayed."], vec![]);
+    let lines = said(&job, &[("1", "他走了。"), ("2", "他走了。")]);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.complete() && line.doubts == [Doubt::Repeated])
+    );
+}
+
+#[test]
+fn repeated_marked_titles_are_candidates_unless_known() {
+    let texts = ["『雪国』を読んだ。", "また『雪国』と『山道』を読む。"];
+    assert_eq!(name_candidates(&texts, &[]), ["雪国"]);
+    let known = Name {
+        source: "雪国".into(),
+        target: "雪国".into(),
+    };
+    assert!(name_candidates(&texts, &[known]).is_empty());
+}

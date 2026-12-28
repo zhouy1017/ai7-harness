@@ -33,6 +33,9 @@ fn plain(text: &str) -> String {
             '０'..='９' => char::from(b'0' + (u32::from(one) - u32::from('０')) as u8),
             '％' => '%',
             '．' => '.',
+            '−' | '－' => '-',
+            '億' => '亿',
+            '萬' => '万',
             _ => one,
         })
         .collect()
@@ -76,16 +79,34 @@ fn arabic(text: &str) -> Option<(usize, i128)> {
     Some((at, value))
 }
 
+/// 两个数字之间的连字符（1980-1985）不当负号。
+fn signed(before: &str, value: i128) -> i128 {
+    let before = before.trim_end();
+    let negative = before.ends_with('负')
+        || before.strip_suffix('-').is_some_and(|left| {
+            !left
+                .trim_end()
+                .ends_with(|one: char| one.is_ascii_digit() || one == '%')
+        });
+    if negative { -value } else { value }
+}
+
 /// 原文里的数，连同是不是“某某年代”的写法。
 fn in_source(text: &str) -> Vec<(Number, bool)> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
-        let Some((length, mut value)) = arabic(rest) else {
+        let Some((length, value)) = arabic(rest) else {
             at += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         };
+        let (length, value) = if rest[length..].trim_start().starts_with(['万', '亿']) {
+            spoken(rest).unwrap_or((length, value))
+        } else {
+            (length, value)
+        };
+        let mut value = signed(&text[..at], value);
         at += length;
         let after = text[at..].trim_start_matches([' ', '-', '\u{a0}']);
         let word: String = after
@@ -158,15 +179,16 @@ fn spoken(text: &str) -> Option<(usize, i128)> {
             let section = small.saturating_add(held.take().unwrap_or(0));
             small = 0;
             if one == '万' {
-                wan = wan.saturating_add(section.max(SCALE).saturating_mul(10_000));
+                wan = wan.saturating_add(section.saturating_mul(10_000));
             } else {
                 let below = yi.saturating_add(wan).saturating_add(section);
-                yi = below.max(SCALE).saturating_mul(100_000_000);
+                yi = below.saturating_mul(100_000_000);
                 wan = 0;
             }
             at += one.len_utf8();
-        } else if seen && one == ' ' && text[at + 1..].starts_with(['万', '亿']) {
-            at += 1;
+        } else if seen && one.is_whitespace() && text[at..].trim_start().starts_with(['万', '亿'])
+        {
+            at += one.len_utf8();
         } else {
             break;
         }
@@ -183,19 +205,24 @@ fn in_translation(text: &str) -> BTreeSet<Number> {
     let mut found = BTreeSet::new();
     let mut at = 0;
     while at < text.len() {
+        let mut before = &text[..at];
         let rest = &text[at..];
-        let (rest, said_percent) = match rest.strip_prefix("百分之") {
-            Some(after) => (after, true),
-            None => (rest, false),
-        };
-        if said_percent {
-            at += "百分之".len();
+        let said_percent = rest.starts_with("百分之");
+        let mut digits = rest;
+        if let Some(after) = rest.strip_prefix("百分之") {
+            // “负百分之五”和“百分之负五”。
+            digits = after;
+            if let Some(unsigned) = after.strip_prefix(['负', '-']) {
+                before = &after[..after.len() - unsigned.len()];
+                digits = unsigned;
+            }
         }
-        let Some((length, value)) = spoken(rest) else {
+        let Some((length, value)) = spoken(digits) else {
             at += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         };
-        at += length;
+        let value = signed(before, value);
+        at += rest.len() - digits.len() + length;
         let percent = said_percent || text[at..].trim_start().starts_with('%');
         found.insert(Number { value, percent });
     }

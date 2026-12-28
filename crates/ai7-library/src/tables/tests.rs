@@ -85,3 +85,57 @@ fn the_row_trouble_names_match() {
         r#"["no_right","no_wrong","unused","unsure"]"#
     );
 }
+
+#[test]
+fn quantities_are_not_list_markers() {
+    let table = rows(&["2 月→二月", "3 日→三日"]);
+    let mut progress = Progress::default();
+    let proposals = [(1, "月", "二月"), (2, "日", "三日")].map(|(row, wrong, right)| Proposal {
+        row,
+        wrong: wrong.into(),
+        right: right.into(),
+        evidence: "→".into(),
+    });
+    let reply = Reply {
+        end: End::Done,
+        proposals: proposals.into(),
+    };
+    let round = receive(&table, &mut progress, 1, &reply).unwrap();
+    assert!(round.accepted.is_empty());
+    assert_eq!(round.pending.len(), 2);
+}
+
+#[test]
+fn alternatives_are_not_a_single_form() {
+    assert!(!is_regular(&rows(&["grey→gray or grey"])));
+    assert!(!regular::usable("grey", "gray OR grey"));
+    assert!(regular::usable("Oregon", "Portland OR"));
+}
+
+#[test]
+fn the_number_column_cannot_hide_a_condition() {
+    assert!(!is_regular(&rows(&[
+        "序号\t错误\t正确",
+        "1（人名除外）\t按装\t安装"
+    ])));
+}
+
+#[test]
+fn gaps_can_exceed_the_number_of_rows() {
+    for table in [
+        rows(&["1. 按装→安装", "10. 帐户→账户"]),
+        rows(&["序号\t错误\t正确", "1\t按装\t安装", "10\t帐户\t账户"]),
+        rows(&["错误\t正确\t序号", "按装\t安装\t1", "帐户\t账户\t10"]),
+    ] {
+        assert_eq!(
+            arrange(&table, &Progress::default()).missing_numbers,
+            Some(8)
+        );
+    }
+}
+
+#[test]
+fn years_in_the_wrong_column_are_not_numbering() {
+    let table = rows(&["错误\t正确", "1980\t1981", "1990\t1991"]);
+    assert_eq!(arrange(&table, &Progress::default()).missing_numbers, None);
+}

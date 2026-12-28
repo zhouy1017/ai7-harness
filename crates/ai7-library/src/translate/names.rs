@@ -37,7 +37,29 @@ pub fn name_candidates(paragraphs: &[&str], known: &[Name]) -> Vec<String> {
         .collect()
 }
 
-fn phrases(text: &str) -> Vec<String> {
+// 只取成对书名号里的文字。书名内部的大写词不再重复计数。
+fn phrases(mut text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    while let Some(at) = text.find(['『', '《']) {
+        let close = if text[at..].starts_with('『') {
+            '』'
+        } else {
+            '》'
+        };
+        let Some((title, rest)) = text[at + close.len_utf8()..].split_once(close) else {
+            break;
+        };
+        found.extend(capitals(&text[..at]));
+        if !title.trim().is_empty() {
+            found.push(title.trim().to_owned());
+        }
+        text = rest;
+    }
+    found.extend(capitals(text));
+    found
+}
+
+fn capitals(text: &str) -> Vec<String> {
     fn close(words: &mut Vec<&str>, found: &mut Vec<String>) {
         while words
             .last()

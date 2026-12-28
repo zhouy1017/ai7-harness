@@ -27,8 +27,6 @@ pub(super) const BIBLIOGRAPHY_LOWERCASE_PERCENT: usize = 30;
 pub(super) const FOREIGN_RUN_CHARS: usize = 60;
 /// 原文有这么多个字母、译文一个汉字也没有，算没翻。
 pub(super) const UNTRANSLATED_LETTERS: usize = 20;
-/// 两段译文相同，译文至少这么长才算（“注释”之类的小标题本来就会重）。
-pub(super) const REPEAT_CHARS: usize = 8;
 /// 出现几次的大写词组列给模型拟译名。
 pub(super) const NAME_TIMES: usize = 2;
 /// 书目一条不会太长；比这长的正文里提到网址、出版社，照样查。

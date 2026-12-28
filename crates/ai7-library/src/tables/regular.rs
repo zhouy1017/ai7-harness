@@ -58,6 +58,14 @@ pub(super) fn bare(form: &str) -> &str {
 
 /// 一格里只有一个干净的写法：字母、数字、汉字和少数记号，没有括号、并列、标点和凭据词。
 fn clean(form: &str) -> bool {
+    // 只认两种写法之间独立的 or，不拆单词里的字母。
+    if form
+        .as_bytes()
+        .windows(4)
+        .any(|word| word.eq_ignore_ascii_case(b" or "))
+    {
+        return false;
+    }
     let around = |at: usize, one: char| {
         (
             form[..at].chars().next_back(),
@@ -138,6 +146,9 @@ fn by_header(rows: &[Vec<String>]) -> Option<Regular> {
         return None;
     }
     let numbering = only(Column::Unused);
+    if numbering.is_none() && found.contains(&Column::Unused) {
+        return None;
+    }
     let mut entries = Vec::new();
     for (row, cells) in (1u32..).zip(rows).skip(at + 1) {
         if blank(cells) {
@@ -165,7 +176,10 @@ fn by_header(rows: &[Vec<String>]) -> Option<Regular> {
         };
         // 中途又来一行表头，多半是接了另一张表，列的左右可能换了。
         if titled(&entry.wrong) && titled(&entry.right)
-            || numbering.is_some_and(|at| NUMBER_HEADS.contains(&cell(at).as_str()))
+            || numbering.is_some_and(|at| {
+                let value = cell(at);
+                !value.is_empty() && !value.bytes().all(|one| one.is_ascii_digit())
+            })
         {
             return None;
         }

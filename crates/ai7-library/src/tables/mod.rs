@@ -506,7 +506,7 @@ pub fn arrange(rows: &[Vec<String>], progress: &Progress) -> Arranged {
         .collect();
     Arranged {
         header,
-        missing_numbers: missing_numbers(rows, &used),
+        missing_numbers: missing_numbers(rows, header, &used),
         used: used.len(),
         entries,
         pending,
@@ -516,14 +516,23 @@ pub fn arrange(rows: &[Vec<String>], progress: &Progress) -> Arranged {
 }
 
 /// 序号重新从头起的算另一段，每段该有到它末号那么多条。
-fn missing_numbers(rows: &[Vec<String>], used: &BTreeSet<u32>) -> Option<u32> {
+fn missing_numbers(rows: &[Vec<String>], header: Option<u32>, used: &BTreeSet<u32>) -> Option<u32> {
+    // 列表头已指定错、对两列时，只从明确的序号列取数，避免把年份当序号。
+    let headings = header.map(|row| columns(&rows[row as usize - 1]));
+    let column = match headings {
+        Some(kinds) if kinds.contains(&Column::Wrong) => {
+            Some(kinds.iter().position(|&kind| kind == Column::Unused)?)
+        }
+        _ => None,
+    };
     let numbers: Vec<(u32, u32)> = (0..rows.len())
         .filter_map(|at| {
-            let (_, found) = direction::numbered(&rows[at].join("\t"))?;
+            let found = match column {
+                Some(index) => rows[at].get(index)?.trim().parse().ok()?,
+                None => direction::numbered(&rows[at].join("\t"))?.1,
+            };
             Some((number(at), found))
         })
-        // 比行数大得多的是年份之类，不是序号。
-        .filter(|one| one.1 as usize <= rows.len() * 2)
         .collect();
     if numbers.len() < 2 {
         return None;

@@ -215,7 +215,7 @@ pub(super) fn says_more(text: &str, spans: &[(usize, usize)], skip: usize) -> bo
     })
 }
 
-/// 行首的序号或项目符号占几个字节，不是内容。只空一格的数字（“2 月”）要整张表带序号才算。
+/// 行首的序号或项目符号占几个字节。空格分隔的数字（“2 月”）即使连续出现也可能是正文。
 pub(super) fn marker(text: &str, numbered_table: bool) -> usize {
     if let Some((length, _)) = numbered(text) {
         let punctuated = text[..length].ends_with(['.', '、', '）', ')', '．']);
@@ -249,7 +249,7 @@ pub(super) fn numbered(text: &str) -> Option<(usize, u32)> {
             .len();
     let number = rest[..digits].parse().ok()?;
     let after = &rest[digits..];
-    let end = after.strip_prefix(['.', '、', '）', ')', '\t', ' ', '．'])?;
+    let end = after.strip_prefix(['.', '、', '）', ')', '\t', '．'])?;
     // “3.5 亿”不是序号。
     if after.starts_with(['.', '．']) && end.starts_with(|one: char| one.is_ascii_digit()) {
         return None;

@@ -41,7 +41,7 @@ fn breaks_foreign(one: char) -> bool {
 fn untranslated(source: &str, translation: &str) -> bool {
     let words = |text: &str| text.split_whitespace().count();
     let letters = |text: &str| text.chars().filter(|one| one.is_alphabetic()).count();
-    if bibliography(source) {
+    if !source.chars().any(kana) && bibliography(source) {
         return false;
     }
     // 日文不用空格分词，一个词的段照抄也算。
@@ -136,7 +136,7 @@ pub(super) fn doubts<'a>(job: &'a Job, kept: &Kept) -> BTreeMap<&'a str, Vec<Dou
                     if untranslated(&piece.text, text) {
                         found.insert(Doubt::Untranslated);
                     }
-                    if chars(text) >= REPEAT_CHARS && said[text].len() > 1 {
+                    if said[text].len() > 1 {
                         found.insert(Doubt::Repeated);
                     }
                     if job.names.iter().any(|name| {
