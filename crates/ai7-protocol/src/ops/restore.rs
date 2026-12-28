@@ -130,6 +130,21 @@ pub enum MergeWhat {
     Settings,
     /// 导出账和操作记录。
     Records,
+    /// 文档的各版和评分。
+    Documents,
+    /// 发现、核查过的断言和证据。
+    Findings,
+    /// 全书资料。
+    Archive,
+    /// 规范文件、资料和范例。
+    Materials,
+    Skills,
+    /// 规则建议、习惯和升级卡。
+    Learning,
+    /// 发稿版本、交付包和维护记录。
+    Delivery,
+    /// 工作区的对话。
+    Talks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

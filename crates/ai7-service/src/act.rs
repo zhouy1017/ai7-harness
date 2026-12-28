@@ -21,7 +21,10 @@ use ai7_protocol::{
     ids::{FileToken, RequestId},
     message::{FileAccess, Outcome},
     operation::{OperationKind, Progress},
-    ops::{ActData, ActOp, backup::BackupScope, credential::SetCredential},
+    ops::{
+        ActData, ActOp, backup::BackupScope, credential::SetCredential, materials::MaterialFrom,
+        skills::SkillFrom,
+    },
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -40,6 +43,7 @@ use crate::{
     machine::{Machine, vault_failed},
     packages::{self, Packages},
     r3::{documents, settings},
+    r4,
     reads::{Ready, opened, refused},
     trial::Trial,
 };
@@ -300,6 +304,278 @@ impl Acts {
                         done.map(ActData::TestConnection)
                     }
                 }
+            }
+
+            ActOp::CorrectArchive(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let work =
+                    move || r4::review::correct(&books, &request).map(ActData::CorrectArchive);
+                return self.short(id, work).await;
+            }
+            ActOp::PrepareDelivery(request) => {
+                let work = move |job: &mut Job| {
+                    r4::delivery::prepare(job, &request).map(ActData::PrepareDelivery)
+                };
+                let kind = OperationKind::DeliveryPrepare;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::ExportDelivery(request) => {
+                let to = request.to;
+                let work = move |job: &mut Job, to: &Path| {
+                    r4::delivery::export(job, &request, to).map(|()| ActData::ExportDelivery)
+                };
+                let (kind, access) = (OperationKind::DeliveryExport, FileAccess::Write);
+                return self.long_with(id, stop, kind, (to, access), work).await;
+            }
+            ActOp::ExportFindings(request) => {
+                let to = request.to;
+                let work = move |job: &mut Job, to: &Path| {
+                    r4::delivery::export_findings(job, &request, to).map(ActData::ExportFindings)
+                };
+                let (kind, access) = (OperationKind::FindingsExport, FileAccess::Write);
+                return self.long_with(id, stop, kind, (to, access), work).await;
+            }
+            ActOp::ExportMaintenance(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let (files, to) = (self.files.clone(), request.to);
+                let work = move || {
+                    let work = |to: &Path| r4::delivery::export_maintenance(&books, &request, to);
+                    files
+                        .with(to, FileAccess::Write, work)
+                        .map(|()| ActData::ExportMaintenance)
+                };
+                return self.short(id, work).await;
+            }
+            ActOp::OpenNorm(request) => {
+                let file = request.file;
+                let work = move |job: &mut Job, file: &Path| {
+                    r4::norms::open(job, &request, file).map(ActData::OpenNorm)
+                };
+                let (kind, access) = (OperationKind::NormsOpen, FileAccess::Read);
+                return self.long_with(id, stop, kind, (file, access), work).await;
+            }
+            ActOp::OpenWordFile(request) => {
+                let file = request.file;
+                let work = move |job: &mut Job, file: &Path| {
+                    r4::words::open(job, &request, file).map(ActData::OpenWordFile)
+                };
+                let (kind, access) = (OperationKind::WordsOpen, FileAccess::Read);
+                return self.long_with(id, stop, kind, (file, access), work).await;
+            }
+            ActOp::AddMaterial(request) => {
+                let kind = OperationKind::MaterialsAdd;
+                let file = match request.from {
+                    MaterialFrom::File { file } => Some(file),
+                    MaterialFrom::Pasted { .. } => None,
+                };
+                let Some(file) = file else {
+                    let work = move |job: &mut Job| {
+                        r4::materials::add(job, &request, None).map(ActData::AddMaterial)
+                    };
+                    return self.long(id, stop, kind, work).await;
+                };
+                let work = move |job: &mut Job, file: &Path| {
+                    r4::materials::add(job, &request, Some(file)).map(ActData::AddMaterial)
+                };
+                return self
+                    .long_with(id, stop, kind, (file, FileAccess::Read), work)
+                    .await;
+            }
+            ActOp::PlaceMaterial(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let work =
+                    move || r4::materials::place(&books, &request).map(|()| ActData::PlaceMaterial);
+                return self.short(id, work).await;
+            }
+            ActOp::AddExample(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let (files, file) = (self.files.clone(), request.file);
+                let work = move || {
+                    let work = |file: &Path| r4::materials::add_example(&books, &request, file);
+                    files
+                        .with(file, FileAccess::Read, work)
+                        .map(ActData::AddExample)
+                };
+                return self.short(id, work).await;
+            }
+            ActOp::OpenSkill(request) => {
+                let kind = OperationKind::SkillsOpen;
+                let file = match request.from {
+                    SkillFrom::File { file } | SkillFrom::Folder { folder: file } => Some(file),
+                    SkillFrom::Address { .. } => None,
+                };
+                let Some(file) = file else {
+                    let work = move |job: &mut Job| {
+                        r4::skills::open(job, &request, None).map(ActData::OpenSkill)
+                    };
+                    return self.long(id, stop, kind, work).await;
+                };
+                let work = move |job: &mut Job, file: &Path| {
+                    r4::skills::open(job, &request, Some(file)).map(ActData::OpenSkill)
+                };
+                return self
+                    .long_with(id, stop, kind, (file, FileAccess::Read), work)
+                    .await;
+            }
+            ActOp::ExportSkill(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let (files, to) = (self.files.clone(), request.to);
+                let work = move || {
+                    let work = |to: &Path| r4::skills::export(&books, &request, to);
+                    files
+                        .with(to, FileAccess::Write, work)
+                        .map(|()| ActData::ExportSkill)
+                };
+                return self.short(id, work).await;
+            }
+            ActOp::CaptureSkill(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let work =
+                    move || r4::skills::capture(&books, &request).map(|()| ActData::CaptureSkill);
+                return self.short(id, work).await;
+            }
+            ActOp::OpenReturned(request) => {
+                let imports = self.imports.clone();
+                let file = request.file;
+                let work = move |job: &mut Job, file: &Path| {
+                    r4::returned::open(job, &imports, &request, file).map(ActData::OpenReturned)
+                };
+                let (kind, access) = (OperationKind::ReturnedOpen, FileAccess::Read);
+                return self.long_with(id, stop, kind, (file, access), work).await;
+            }
+            ActOp::AdjustReturned(request) => {
+                let imports = self.imports.clone();
+                let work =
+                    move || r4::returned::adjust(&imports, &request).map(ActData::AdjustReturned);
+                return self.short(id, work).await;
+            }
+            ActOp::ConfirmReturned(request) => {
+                let imports = self.imports.clone();
+                let work = move |job: &mut Job| {
+                    r4::returned::confirm(job, &imports, &request).map(ActData::ConfirmReturned)
+                };
+                let kind = OperationKind::ReturnedConfirm;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::CloseReturned(request) => {
+                let imports = self.imports.clone();
+                let work = move || {
+                    r4::returned::close(&imports, &request).map(|()| ActData::CloseReturned)
+                };
+                return self.short(id, work).await;
+            }
+            ActOp::DetectClients => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => Err(cancelled()),
+                    done = r4::clients::detect(&books, &self.machine) => {
+                        done.map(ActData::DetectClients)
+                    }
+                }
+            }
+            ActOp::SignInClient(request) => {
+                let work = move |job: &mut Job| {
+                    r4::clients::sign_in(job, &request).map(ActData::SignInClient)
+                };
+                let kind = OperationKind::ClientsSignIn;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::CheckClient(request) => {
+                let work = move |job: &mut Job| {
+                    r4::clients::check(job, &request).map(ActData::CheckClient)
+                };
+                let kind = OperationKind::ClientsCheck;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::InstallClient(request) => {
+                let work = move |job: &mut Job| {
+                    r4::clients::install(job, &request).map(ActData::InstallClient)
+                };
+                let kind = OperationKind::ClientsInstall;
+                return self.long(id, stop, kind, work).await;
+            }
+            ActOp::TestSearch(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => Err(cancelled()),
+                    done = r4::search::test(&books, &self.machine, &request) => {
+                        done.map(ActData::TestSearch)
+                    }
+                }
+            }
+            ActOp::RefreshQuota(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => Err(cancelled()),
+                    done = r4::settings::refresh_quota(&books, &self.machine, &request) => {
+                        done.map(ActData::RefreshQuota)
+                    }
+                }
+            }
+            ActOp::RefreshModels(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => Err(cancelled()),
+                    done = r4::settings::refresh_models(&books, &self.machine, &request) => {
+                        done.map(ActData::RefreshModels)
+                    }
+                }
+            }
+            ActOp::ExportArchive(request) => {
+                let to = request.to;
+                let work = move |job: &mut Job, to: &Path| {
+                    r4::inspect::export_archive(job, &request, to).map(|()| ActData::ExportArchive)
+                };
+                let (kind, access) = (OperationKind::InspectExportArchive, FileAccess::Write);
+                return self.long_with(id, stop, kind, (to, access), work).await;
+            }
+            ActOp::WriteDiagnostics(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let (files, to) = (self.files.clone(), request.to);
+                let work = move || {
+                    let work = |to: &Path| r4::inspect::diagnostics(&books, &request, to);
+                    files
+                        .with(to, FileAccess::Write, work)
+                        .map(ActData::WriteDiagnostics)
+                };
+                return self.short(id, work).await;
             }
         };
         self.answer(id, done);

@@ -132,6 +132,34 @@ const GAPS: Record<
     what: "这份是从备份恢复的，不知道当时做到了哪里。",
     action: "看看已经有的结果，缺的再补查。",
   },
+  foreign_text: {
+    what: "这一步读过从外面来的文字，不让它接着发送或者改动稿件。",
+    action: "看看它要做什么，要做的话由你来点。",
+  },
+  personal_taste: {
+    what: "这一条看着是个人口味，不是错误，所以没有写进结论。",
+    action: "觉得有道理，可以自己写成批注。",
+  },
+  old_not_updated: {
+    what: "这里还是上一稿的结论，没有照新的一稿更新。",
+    action: "要新的结论，就重新审这一部分。",
+  },
+  source_stale: {
+    what: "查到的来源过了有效期，不能再算数。",
+    action: "重新核实这一条。",
+  },
+  must_redo: {
+    what: "改动太大，以前的结论不能接着用。",
+    action: "重新审这一部分。",
+  },
+  not_compared: {
+    what: "这一处还没有和别的地方比过。",
+    action: "补查这一部分。",
+  },
+  tools_not_proven_off: {
+    what: "这家官方客户端没有证明自带的工具全关掉了，所以没有把稿件发给它。",
+    action: "去设置里换用密钥接入的模型，或者换一家客户端。",
+  },
 };
 
 export function gapWords(why: GapWhy): Words {

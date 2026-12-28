@@ -4,22 +4,39 @@
 
 pub mod asides;
 pub mod backup;
+pub mod clients;
 pub mod credential;
+pub mod delivery;
 pub mod documents;
+pub mod evaluation;
 pub mod export;
+pub mod factcheck;
 pub mod findings;
 pub mod import;
+pub mod inspect;
+pub mod layers;
+pub mod learning;
 pub mod legacy;
 pub mod library;
 pub mod manuscript;
 pub mod marks;
+pub mod materials;
+pub mod norms;
+pub mod release;
 pub mod restore;
+pub mod returned;
 pub mod review;
 pub mod rules;
+pub mod search;
+pub mod series;
 pub mod settings;
+pub mod skills;
 pub mod system;
 pub mod tasks;
+pub mod upkeep;
 pub mod versions;
+pub mod words;
+pub mod workspace;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -140,6 +157,107 @@ operations! {
 
         "settings.read" Settings,
         "settings.providers" Providers,
+
+        // 资料类文档、评估方案。
+        "documents.kinds" DocumentKinds(documents::ReadDocumentKinds),
+        "documents.entries" Entries(documents::ReadEntries),
+        "evaluation.page" Evaluations,
+        "evaluation.versions" EvaluationVersions(evaluation::ReadEvaluationVersions),
+        "evaluation.outcomes" Outcomes(evaluation::ReadOutcomes),
+        "evaluation.calibration" Calibration(evaluation::ReadCalibration),
+
+        // 发稿、交付包、维护。
+        "delivery.finals" Finals(delivery::ReadFinals),
+        "delivery.preview" PreviewDelivery(delivery::PreviewDelivery),
+        "delivery.packages" Deliveries(delivery::ReadDeliveries),
+        "delivery.package" Delivery(delivery::ReadDelivery),
+        "maintenance.page" Maintenance(delivery::ReadMaintenance),
+
+        // 规则、规范文件、字表。
+        "rules.layer" LayerRules(rules::ReadLayerRules),
+        "rules.versions" RuleVersions(rules::ReadRuleVersions),
+        "rules.clashes" RuleClashes(rules::ReadRuleClashes),
+        "norms.page" Norms(norms::ReadNorms),
+        "norms.clauses" Clauses(norms::ReadClauses),
+        "words.lists" WordLists,
+        "words.entries" WordEntries(words::ReadWordEntries),
+        "words.draft" WordDraft(words::ReadWordDraft),
+
+        // 资料、范例。
+        "materials.page" Materials(materials::ReadMaterials),
+        "materials.text" MaterialText(materials::ReadMaterialText),
+        "materials.find" FindMaterials(materials::FindMaterials),
+        "materials.uses" MaterialUses(materials::ReadMaterialUses),
+        "examples.page" Examples(materials::ReadExamples),
+        "examples.one" Example(materials::ReadExample),
+
+        // 技能、审阅方案。
+        "skills.page" Skills(skills::ReadSkills),
+        "skills.one" Skill(skills::ReadSkill),
+        "skills.versions" SkillVersions(skills::ReadSkillVersions),
+        /// 停用、删除以前看一眼。
+        "skills.impact" SkillImpact(skills::ReadSkill),
+        "skills.drafts" SkillDrafts(skills::ReadSkillDrafts),
+        "skills.draft" SkillDraft(skills::ReadSkillDraft),
+        "review.scheme_issues" SchemeIssues(review::ReadSchemeIssues),
+        "review.corrections" ArchiveCorrections(review::ReadArchiveCorrections),
+
+        // 学习、对照、升级卡。
+        "learning.state" Learning,
+        "learning.suggestions" Suggestions(learning::ReadSuggestions),
+        "learning.evidence" LearnedFrom(learning::ReadLearnedFrom),
+        "learning.habits" Habits(learning::ReadHabits),
+        "learning.influences" Influences(learning::ReadInfluences),
+        "release.candidates" Candidates,
+        "release.comparison" Comparison(release::ReadComparison),
+        "release.cards" Cards(release::ReadCards),
+        "release.history" Releases(release::ReadReleases),
+        /// 退回去以前看一眼。
+        "release.impact" RollBackImpact(release::ReadRollBack),
+
+        // 书系。
+        "series.one" OneSeries(series::ReadOneSeries),
+        "series.impact" SeriesImpact(series::ReadSeriesImpact),
+        "series.conflicts" SeriesConflicts(series::ReadSeriesConflicts),
+        "series.grants" ReuseGrants(series::ReadOneSeries),
+        "series.corrections" Corrections(series::ReadCorrections),
+
+        // 返稿。还没确认的，版本号是第几次调整。
+        "returned.chapters" ReturnedChapters(returned::ReadReturned),
+        "returned.unplaced" ReturnedUnplaced(returned::ReadReturned),
+        "returned.notes" ReturnedNotes(returned::ReadReturnedNotes),
+        "returned.result" ReturnedResult(returned::ReadReturnedResult),
+        "returned.premises" Premises(returned::ReadPremises),
+        "agreements.page" Agreements(returned::ReadAgreements),
+
+        // 联网核查、搜索服务。
+        "factcheck.counts" ClaimCounts(factcheck::ReadClaimCounts),
+        "factcheck.claims" Claims(factcheck::ReadClaims),
+        "factcheck.claim" Claim(factcheck::ReadClaim),
+        "search.settings" Search,
+
+        // 官方客户端、账号、后台整理。
+        "clients.page" Clients,
+        /// 装、升级以前看会执行什么。
+        "clients.plan" ClientPlan(clients::ReadClientPlan),
+        "settings.quotas" Quotas,
+        "settings.pools" Pools,
+        "settings.addresses" Addresses,
+        "upkeep.state" Upkeep,
+        "connectors.page" Connectors,
+
+        // 开发者模式。
+        "inspect.archive" Archive(inspect::ReadArchive),
+        "inspect.candidates" LocalCandidates(inspect::ReadLocalCandidates),
+        "inspect.sample" SampleReview(inspect::ReadSampleReview),
+
+        // 工作区。
+        "workspace.conversations" Conversations(workspace::ReadConversations),
+        "workspace.turns" Turns(workspace::ReadTurns),
+        "workspace.folders" Folders(workspace::ReadFolders),
+        "workspace.files" WorkFiles(workspace::ReadWorkFiles),
+        "workspace.file" WorkFile(workspace::ReadWorkFile),
+        "workspace.proposals" Proposals(workspace::ReadProposals),
     }
 }
 
@@ -217,6 +335,92 @@ results! {
 
         "settings.read" Settings(settings::Settings),
         "settings.providers" Providers(settings::Providers),
+
+        "documents.kinds" DocumentKinds(documents::DocumentKinds),
+        "documents.entries" Entries(Page<documents::EntryNow>),
+        "evaluation.page" Evaluations(evaluation::Evaluations),
+        "evaluation.versions" EvaluationVersions(Page<evaluation::EvaluationVersion>),
+        "evaluation.outcomes" Outcomes(evaluation::BookOutcomes),
+        "evaluation.calibration" Calibration(Page<evaluation::Calibration>),
+
+        "delivery.finals" Finals(delivery::Finals),
+        "delivery.preview" PreviewDelivery(delivery::DeliveryPreview),
+        "delivery.packages" Deliveries(Page<delivery::DeliveryPackage>),
+        "delivery.package" Delivery(delivery::DeliveryDetail),
+        "maintenance.page" Maintenance(Page<delivery::MaintenanceRecord>),
+
+        "rules.layer" LayerRules(Page<rules::LayerRule>),
+        "rules.versions" RuleVersions(Page<rules::RuleVersion>),
+        "rules.clashes" RuleClashes(Page<rules::RuleClash>),
+        "norms.page" Norms(Page<norms::Norm>),
+        "norms.clauses" Clauses(Page<norms::Clause>),
+        "words.lists" WordLists(Vec<words::WordList>),
+        "words.entries" WordEntries(Page<words::WordEntry>),
+        "words.draft" WordDraft(words::WordDraft),
+
+        "materials.page" Materials(Page<materials::Material>),
+        "materials.text" MaterialText(Page<materials::MaterialChunk>),
+        "materials.find" FindMaterials(Page<materials::MaterialHit>),
+        "materials.uses" MaterialUses(Page<materials::MaterialCited>),
+        "examples.page" Examples(Page<materials::Example>),
+        "examples.one" Example(materials::ExampleDetail),
+
+        "skills.page" Skills(Page<skills::SkillSummary>),
+        "skills.one" Skill(skills::SkillDetail),
+        "skills.versions" SkillVersions(Page<skills::SkillVersion>),
+        "skills.impact" SkillImpact(skills::SkillImpact),
+        "skills.drafts" SkillDrafts(Page<skills::SkillDraftSummary>),
+        "skills.draft" SkillDraft(Box<skills::SkillDraft>),
+        "review.scheme_issues" SchemeIssues(review::SchemeIssues),
+        "review.corrections" ArchiveCorrections(Page<review::ArchiveCorrection>),
+
+        "learning.state" Learning(learning::LearningNow),
+        "learning.suggestions" Suggestions(Page<learning::Suggestion>),
+        "learning.evidence" LearnedFrom(Page<learning::LearnedFrom>),
+        "learning.habits" Habits(Page<learning::Habit>),
+        "learning.influences" Influences(Vec<learning::Habit>),
+        "release.candidates" Candidates(Vec<release::Candidate>),
+        "release.comparison" Comparison(release::Comparison),
+        "release.cards" Cards(Page<release::UpgradeCard>),
+        "release.history" Releases(Page<release::Release>),
+        "release.impact" RollBackImpact(release::RollBackImpact),
+
+        "series.one" OneSeries(series::SeriesDetail),
+        "series.impact" SeriesImpact(series::SeriesImpact),
+        "series.conflicts" SeriesConflicts(Page<series::SeriesConflict>),
+        "series.grants" ReuseGrants(Vec<series::ReuseGrant>),
+        "series.corrections" Corrections(Page<series::Correction>),
+
+        "returned.chapters" ReturnedChapters(Page<returned::ReturnedChapter>),
+        "returned.unplaced" ReturnedUnplaced(Page<returned::ReturnedUnplaced>),
+        "returned.notes" ReturnedNotes(Page<returned::ReturnedNote>),
+        "returned.result" ReturnedResult(returned::ReturnedResult),
+        "returned.premises" Premises(Page<returned::PremiseChanged>),
+        "agreements.page" Agreements(Page<returned::Agreement>),
+
+        "factcheck.counts" ClaimCounts(factcheck::ClaimCounts),
+        "factcheck.claims" Claims(Page<factcheck::Claim>),
+        "factcheck.claim" Claim(factcheck::ClaimDetail),
+        "search.settings" Search(search::SearchSettings),
+
+        "clients.page" Clients(clients::OfficialClients),
+        "clients.plan" ClientPlan(clients::ClientPlan),
+        "settings.quotas" Quotas(settings::Quotas),
+        "settings.pools" Pools(settings::RotationPools),
+        "settings.addresses" Addresses(settings::AddressChecks),
+        "upkeep.state" Upkeep(upkeep::Upkeep),
+        "connectors.page" Connectors(upkeep::Connectors),
+
+        "inspect.archive" Archive(Page<inspect::ArchiveLine>),
+        "inspect.candidates" LocalCandidates(Page<inspect::LocalCandidate>),
+        "inspect.sample" SampleReview(inspect::SampleReview),
+
+        "workspace.conversations" Conversations(Page<workspace::Conversation>),
+        "workspace.turns" Turns(Page<workspace::Turn>),
+        "workspace.folders" Folders(Vec<workspace::FolderNow>),
+        "workspace.files" WorkFiles(Page<workspace::WorkFile>),
+        "workspace.file" WorkFile(workspace::WorkFileText),
+        "workspace.proposals" Proposals(Page<workspace::Proposal>),
     }
 }
 
@@ -264,6 +468,64 @@ operations! {
         "rules.remove" RemoveBookRules(rules::RemoveBookRules),
 
         "settings.change" ChangeSettings(settings::ChangeSettings),
+
+        "documents.arrange" ArrangeEntries(documents::ArrangeEntries),
+        "documents.shelve" ShelveDocument(documents::ShelveDocument),
+        "documents.skip_kind" SkipKind(documents::SkipKind),
+        "evaluation.save" SaveEvaluation(evaluation::SaveEvaluation),
+        "evaluation.change" ChangeEvaluation(evaluation::ChangeEvaluation),
+        "evaluation.save_outcomes" SaveOutcomes(evaluation::SaveOutcomes),
+
+        "delivery.set_final" SetFinal(delivery::SetFinal),
+        "maintenance.save" SaveMaintenance(delivery::SaveMaintenance),
+
+        "rules.save_layer" SaveLayerRules(rules::SaveLayerRules),
+        "rules.remove_layer" RemoveLayerRules(rules::RemoveLayerRules),
+        "norms.confirm" ConfirmClauses(norms::ConfirmClauses),
+        "norms.change" ChangeNorm(norms::ChangeNorm),
+        "words.confirm" ConfirmWords(words::ConfirmWords),
+        "words.change" ChangeWordList(words::ChangeWordList),
+        "materials.change" ChangeMaterial(materials::ChangeMaterial),
+        "examples.change" ChangeExample(materials::ChangeExample),
+
+        "skills.save_draft" SaveSkillDraft(skills::SaveSkillDraft),
+        "skills.discard_draft" DiscardSkillDraft(skills::DiscardSkillDraft),
+        /// 存成一版。存了不等于启用。
+        "skills.keep" KeepSkill(skills::KeepSkill),
+        "skills.set_use" SetSkillUse(skills::SetSkillUse),
+        "skills.change" ChangeSkill(skills::ChangeSkill),
+        "review.undo_correction" UndoCorrection(review::UndoCorrection),
+        "review.save_scheme" SaveScheme(review::SaveScheme),
+        "review.remove_scheme" RemoveScheme(review::RemoveScheme),
+
+        "learning.decide" DecideSuggestion(learning::DecideSuggestion),
+        "learning.change_habit" ChangeHabit(learning::ChangeHabit),
+        "learning.switch" SwitchLearning(learning::SwitchLearning),
+        "release.decide" DecideCard(release::DecideCard),
+        "release.roll_back" RollBack(release::RollBack),
+
+        "series.save" SaveSeries(series::SaveSeries),
+        "series.change_members" ChangeMembers(series::ChangeMembers),
+        "series.remove" RemoveSeries(series::RemoveSeries),
+        "series.settle" SettleConflict(series::SettleConflict),
+        "series.grant" GrantReuse(series::GrantReuse),
+        "series.correct" CorrectVolume(series::CorrectVolume),
+
+        "returned.settle_note" SettleNote(returned::SettleNote),
+        "agreements.save" SaveAgreement(returned::SaveAgreement),
+        "factcheck.decide" DecideClaims(factcheck::DecideClaims),
+
+        "settings.change_pools" ChangePools(settings::ChangePools),
+        "settings.confirm_address" ConfirmAddress(settings::ConfirmAddress),
+        "search.change" ChangeSearch(search::ChangeSearch),
+        "clients.change_login" ChangeLogin(clients::ChangeLogin),
+        "upkeep.switch" SwitchUpkeep(upkeep::SwitchUpkeep),
+
+        "workspace.change" ChangeConversation(workspace::ChangeConversation),
+        /// 同意的成为稿件上的标记，接受还是在标记上做。
+        "workspace.settle" SettleProposals(workspace::SettleProposals),
+        "workspace.confirm_orders" ConfirmOrders(workspace::ConfirmOrders),
+        "workspace.allow_search" AllowSearch(workspace::AllowSearch),
     }
 }
 
@@ -274,6 +536,7 @@ operations! {
     /// 做完才回话。没等到回话时，先查现在的状态，再决定要不要重来。页面刷新以后没等到的回话，
     /// 在 [`system::SystemStatus::operations`] 里。
     ActOp {
+        "review.correct" CorrectArchive(review::CorrectArchive),
         /// 新建一本书。同一个书号再来一次，只有一本。
         "library.create_book" CreateBook(library::CreateBook),
 
@@ -313,6 +576,45 @@ operations! {
         "documents.export" ExportDocument(documents::ExportDocument),
         /// 测一个账号能不能用。只问不写，随便重来几次。
         "settings.test" TestConnection(settings::TestConnection),
+
+        /// 重查一遍，冻结成包的一版。
+        "delivery.prepare" PrepareDelivery(delivery::PrepareDelivery),
+        "delivery.export" ExportDelivery(delivery::ExportDelivery),
+        "findings.export" ExportFindings(delivery::ExportFindings),
+        "maintenance.export" ExportMaintenance(delivery::ExportMaintenance),
+
+        "norms.open" OpenNorm(norms::OpenNorm),
+        "words.open" OpenWordFile(words::OpenWordFile),
+        "materials.add" AddMaterial(materials::AddMaterial),
+        /// 可能要从一个库搬到另一个库，所以不是一次写入。
+        "materials.place" PlaceMaterial(materials::PlaceMaterial),
+        "examples.add" AddExample(materials::AddExample),
+
+        /// 从外面收一份，成为草稿。给网址的，只把这个网址发给那个网站。
+        "skills.open" OpenSkill(skills::OpenSkill),
+        "skills.export" ExportSkill(skills::ExportSkill),
+        "skills.capture" CaptureSkill(skills::CaptureSkill),
+
+        /// 读一份返稿，在本机和现在的一稿比，不发请求。
+        "returned.open" OpenReturned(returned::OpenReturned),
+        "returned.adjust" AdjustReturned(returned::AdjustReturned),
+        "returned.confirm" ConfirmReturned(returned::ConfirmReturned),
+        "returned.close" CloseReturned(returned::CloseReturned),
+
+        /// 重新在这台电脑上找一遍。
+        "clients.detect" DetectClients,
+        /// 打开它自己的登录，等编辑登完。
+        "clients.sign_in" SignInClient(clients::AboutLogin),
+        /// 发一句固定的话试一次，不带稿件，会用掉一点额度。
+        "clients.check" CheckClient(clients::AboutLogin),
+        "clients.install" InstallClient(clients::RunClientPlan),
+        /// 只发一个固定的词。
+        "search.test" TestSearch(search::TestSearch),
+        "settings.refresh_quota" RefreshQuota(settings::AboutAccount),
+        "settings.refresh_models" RefreshModels(settings::AboutAccount),
+
+        "inspect.export_archive" ExportArchive(inspect::ExportArchive),
+        "inspect.diagnostics" WriteDiagnostics(inspect::WriteDiagnostics),
     }
 }
 
@@ -344,7 +646,39 @@ results! {
         "legacy.preview" LegacyPreview(legacy::LegacyPreview),
         "legacy.import" LegacyImport(legacy::LegacyReport),
 
+        "review.correct" CorrectArchive(review::CorrectionReceipt),
         "documents.export" ExportDocument,
         "settings.test" TestConnection(settings::ConnectionReport),
+
+        "delivery.prepare" PrepareDelivery(delivery::DeliveryPackage),
+        "delivery.export" ExportDelivery,
+        "findings.export" ExportFindings(delivery::ExportedFindings),
+        "maintenance.export" ExportMaintenance,
+
+        "norms.open" OpenNorm(norms::Norm),
+        "words.open" OpenWordFile(words::WordList),
+        "materials.add" AddMaterial(materials::Material),
+        "materials.place" PlaceMaterial,
+        "examples.add" AddExample(materials::Example),
+
+        "skills.open" OpenSkill(skills::OpenedSkill),
+        "skills.export" ExportSkill,
+        "skills.capture" CaptureSkill,
+
+        "returned.open" OpenReturned(returned::ReturnedPreview),
+        "returned.adjust" AdjustReturned(returned::ReturnedPreview),
+        "returned.confirm" ConfirmReturned(returned::ReturnedResult),
+        "returned.close" CloseReturned,
+
+        "clients.detect" DetectClients(clients::OfficialClients),
+        "clients.sign_in" SignInClient(clients::ClientNow),
+        "clients.check" CheckClient(clients::ClientTrial),
+        "clients.install" InstallClient(clients::ClientNow),
+        "search.test" TestSearch(search::SearchReport),
+        "settings.refresh_quota" RefreshQuota(settings::AccountQuota),
+        "settings.refresh_models" RefreshModels(settings::FreshModels),
+
+        "inspect.export_archive" ExportArchive,
+        "inspect.diagnostics" WriteDiagnostics(inspect::WrittenDiagnostics),
     }
 }

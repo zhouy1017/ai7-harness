@@ -425,6 +425,10 @@ fn area_name(area: Area) -> &'static str {
         Area::Findings => "findings",
         Area::Documents => "documents",
         Area::Settings => "settings",
+        Area::Materials => "materials",
+        Area::Skills => "skills",
+        Area::Learning => "learning",
+        Area::Talks => "talks",
     }
 }
 

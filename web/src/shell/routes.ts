@@ -13,14 +13,32 @@ import { Soon } from "./pieces";
 // 页面登记表。界面分两层：全局的入口在左边，书内的工作区在书名旁边（ADR 0026 第 1 条）。
 //
 // 标记栏（features/marks）、稿次与版本（pages/versions）和提问（features/ask）不是单独的页：
-// 它们在稿件页的右栏里，见 pages/manuscript。后面几段的页，做的时候再加进来。
+// 它们在稿件页的右栏里，见 pages/manuscript。
 //
-// 标着 `unfinished` 的是第三阶段的四页：还没有全做好，导航里不列，打开书也不会到那里，免得编辑点到
-// 做不了事的地方。用例里照样 `app.go` 直接去，或者打开 `app.showsUnfinished`。四页连同服务都好了，去掉标记。
+// 标着 `unfinished` 的是第三、第四阶段的页：还没有全做好，导航里不列，打开书也不会到那里，免得编辑点到
+// 做不了事的地方。用例里照样 `app.go` 直接去，或者打开 `app.showsUnfinished`。一页连同它的服务都好了，去掉标记。
 
 export type GlobalPage =
-  "library" | "import" | "tasks" | "knowledge" | "settings";
-export type BookPage = "manuscript" | "review" | "documents" | "delivery";
+  | "library"
+  | "import"
+  | "tasks"
+  | "knowledge"
+  | "skills"
+  | "series"
+  | "learning"
+  | "settings"
+  | "appearance"
+  | "developer"
+  | "help";
+export type BookPage =
+  | "manuscript"
+  | "review"
+  | "factcheck"
+  | "documents"
+  | "returned"
+  | "delivery"
+  | "workspace"
+  | "book-settings";
 /**
  * `turn` 是从头来过几次，变了就重新装一页。
  *
@@ -61,11 +79,11 @@ interface Registry {
     GlobalPage,
     Entry<object> & { /** 归在哪个入口下面。 */ under?: GlobalPage }
   >;
-  book: Record<BookPage, Entry<BookPageProps>>;
+  book: Record<BookPage, Entry<BookPageProps> & { under?: BookPage }>;
 }
 
 /**
- * 登记表。第三阶段的四页各在自己的目录里做，`index.tsx` 交出 `Page` 就接上了，不用来改这里；
+ * 登记表。标着 `unfinished` 的各页在自己的目录里做，`index.tsx` 交出 `Page` 就接上了，不用来改这里；
  * 目录还没有的先空着。
  */
 export function pagesIn(made: Made): Registry {
@@ -80,15 +98,64 @@ export function pagesIn(made: Made): Registry {
     global: {
       library: { title: "书库", Page: LibraryPage },
       import: { title: "导入新书", Page: ImportPage, under: "library" },
-      tasks: { title: "任务", Page: at("tasks"), unfinished },
       knowledge: { title: "规范资料", Page: at("knowledge"), unfinished },
+      skills: {
+        title: "技能",
+        Page: at("skills"),
+        under: "knowledge",
+        unfinished,
+      },
+      series: {
+        title: "书系",
+        Page: at("series"),
+        under: "library",
+        unfinished,
+      },
+      learning: {
+        title: "学习",
+        Page: at("learning"),
+        under: "knowledge",
+        unfinished,
+      },
+      tasks: { title: "任务", Page: at("tasks"), unfinished },
       settings: { title: "设置", Page: SettingsPage },
+      appearance: {
+        title: "外观",
+        Page: at("appearance"),
+        under: "settings",
+        unfinished,
+      },
+      developer: {
+        title: "开发者",
+        Page: at("developer"),
+        under: "settings",
+        unfinished,
+      },
+      help: { title: "帮助", Page: at("help"), under: "settings", unfinished },
     },
     book: {
       manuscript: { title: "稿件", Page: ManuscriptPage },
       review: { title: "审阅", Page: at("review"), unfinished },
+      factcheck: {
+        title: "联网核查",
+        Page: at("factcheck"),
+        under: "review",
+        unfinished,
+      },
       documents: { title: "文档", Page: at("documents"), unfinished },
+      returned: {
+        title: "返稿",
+        Page: at("returned"),
+        under: "review",
+        unfinished,
+      },
       delivery: { title: "交付", Page: DeliveryPage },
+      workspace: { title: "对话与专项", Page: at("workspace"), unfinished },
+      "book-settings": {
+        title: "本书设置",
+        Page: at("book-settings"),
+        unfinished,
+      },
     },
   };
 }

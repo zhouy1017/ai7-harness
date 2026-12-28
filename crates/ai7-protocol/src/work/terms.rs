@@ -210,6 +210,22 @@ named! {
         Recommendation,
         /// 书讯。
         BookNews,
+        /// 给作者的提纲：要谈的几条，一条一条的。
+        Outline,
+        /// 人物表。
+        CastList,
+        /// 设定集。
+        SettingsBook,
+        /// 前情提要。
+        Recap,
+        /// 封面文案。
+        CoverCopy,
+        /// 社交媒体文案。
+        SocialPost,
+        /// 分章梗概。
+        ChapterSynopsis,
+        /// 本社的技能定的，是哪一项另外写着。
+        Custom,
     }
 }
 
