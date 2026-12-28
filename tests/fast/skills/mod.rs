@@ -100,18 +100,53 @@ fn every_builtin_passes_the_same_check_as_an_outside_skill() {
         let found = skills.iter().find(|skill| skill.id() == id);
         assert_eq!(found.map(Skill::mount), Some(mount), "{id}");
     }
+    let trials = trial_records();
     for skill in &skills {
         let basis = skill.basis().unwrap_or_default();
-        assert!(
-            basis.contains("初值") || basis.contains("T-304"),
-            "{} 没写写法出处",
-            skill.id()
-        );
+        assert_eq!(basis_problem(basis, &trials), None, "{}", skill.id());
         // 只有当代标准那一档按现行规范审，别处提“现行”就是把规范写死了。
         for line in skill.body().lines().filter(|line| line.contains("现行")) {
             let line = line.trim_start_matches("- ");
             assert!(line.starts_with("当代标准："), "{}：{line}", skill.id());
         }
+    }
+}
+
+/// 仓库里现有的试验记录的文件名。
+fn trial_records() -> Vec<String> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/0.9/trials");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// 写法出处要么是“初值”，要么是 T-304，要么是仓库里真有的试验记录。写了记录名却没有那个文件的要报。
+fn basis_problem(basis: &str, trials: &[String]) -> Option<String> {
+    let part = |one: char| one.is_ascii_alphanumeric() || "._-".contains(one);
+    let named: Vec<&str> = basis
+        .split(|one| !part(one))
+        .filter_map(|token| {
+            let token = token.trim_end_matches('.');
+            token.ends_with(".md").then_some(token)
+        })
+        .collect();
+    if let Some(missing) = named
+        .iter()
+        .find(|name| !trials.iter().any(|one| one == *name))
+    {
+        return Some(format!("docs/0.9/trials/ 里没有 {missing}"));
+    }
+    let grounded = basis.contains("初值") || basis.contains("T-304") || !named.is_empty();
+    (!grounded).then(|| "没写写法出处".to_owned())
+}
+
+#[test]
+fn a_skill_basis_may_name_only_a_trial_that_exists() {
+    let trials = trial_records();
+    assert!(basis_problem("r2-word-wps.md 里比过两种写法", &trials).is_none());
+    for bad in ["r9-nothing.md", "初值，另见 r9-nothing.md", "随手写的", ""] {
+        assert!(basis_problem(bad, &trials).is_some(), "{bad}");
     }
 }
 
@@ -715,4 +750,82 @@ fn a_skill_may_insist_on_the_editor_brief() {
         skill.version()
     );
     recipe_from(&library, "DerivedDocument", &steps).unwrap();
+}
+
+/// 提问没有交稿的算子：最后一步模型步交出答复或发现清单就算交了稿。
+#[test]
+fn a_question_recipe_ends_with_a_model_step() {
+    let answered = "\
+step: marks | fetch.marks
+step: text | fetch.paragraphs | takes=marks
+step: rules | fetch.rules | takes=text
+step: answer | llm.run_skill | takes=marks,text,rules | {ask.mark}";
+    recipe("Ask", answered).unwrap();
+    recipe(
+        "Ask",
+        "step: text | fetch.paragraphs
+         step: answer | llm.run_skill | takes=text | {ask.passage}",
+    )
+    .unwrap();
+    // 交发现清单的也算。
+    let findings = checked_skill_on_ask();
+    let mut library = library();
+    let pinned = format!("skill=outside@{}", findings.version());
+    library.add(findings);
+    recipe_from(
+        &library,
+        "Ask",
+        &format!(
+            "step: text | fetch.paragraphs\nstep: find | llm.run_skill | takes=text | {pinned}"
+        ),
+    )
+    .unwrap();
+
+    // 该拒的：最后一步不是模型步；写标记；写文档。
+    let ends_fetching = format!("{answered}\nstep: more | fetch.archive");
+    assert_eq!(refused("Ask", &ends_fetching), ["E_MISSING_FIELD"]);
+    assert_eq!(
+        refused("Ask", "step: text | fetch.paragraphs"),
+        ["E_MISSING_FIELD"]
+    );
+    // 交得出发现清单或文稿的算子步，也不能顶替模型步。
+    assert_eq!(
+        refused("Ask", "step: marks | fetch.marks"),
+        ["E_MISSING_FIELD"]
+    );
+    for after in [
+        "step: more | fetch.marks",
+        "step: scan | check.fact_scan | takes=answer",
+    ] {
+        let codes = refused("Ask", &format!("{answered}\n{after}"));
+        assert!(codes.contains(&"E_MISSING_FIELD"), "{after} {codes:?}");
+    }
+    // 最后一步是模型步，改的却是取来的原文：交的不是答复。
+    let repairs_the_text = "\
+step: text | fetch.paragraphs
+step: archive | fetch.archive
+step: answer | llm.run_skill | takes=text | {ask.passage}
+step: scan | check.fact_scan | takes=answer,archive
+step: fix | control.repair_once | takes=text,scan";
+    assert_eq!(refused("Ask", repairs_the_text), ["E_MISSING_FIELD"]);
+    for emit in [
+        "step: out | emit.marks | takes=answer",
+        "step: out | emit.document | takes=answer",
+    ] {
+        let codes = refused("Ask", &format!("{answered}\n{emit}"));
+        assert!(codes.contains(&"E_WRITE_SCOPE_VIOLATION"), "{codes:?}");
+        assert!(codes.contains(&"E_UNAUTHORIZED_MOUNT"), "{codes:?}");
+    }
+    // 别的挂载点规矩不变。
+    let no_emit = CLOSE.replace("\nstep: out | emit.marks | takes=rank", "");
+    assert_eq!(refused("CloseCheck", &no_emit), ["E_MISSING_FIELD"]);
+}
+
+fn checked_skill_on_ask() -> Skill {
+    checked(
+        "---\nformat: 1\nid: outside\nname: 名\nsummary: 简介\nmount: M7\nrole: Answer\n\
+         output: 回答\ntakes: ParagraphSet\ngives: FindingList\ntriggers: 一律\nnot_for: 无\n\
+         ---\n正文\n",
+    )
+    .unwrap()
 }
