@@ -406,7 +406,7 @@ fn comments(document: &Document, laid: &[Laid]) -> Vec<Note> {
                 })
                 .collect(),
             (start, end) => {
-                // 只有引用点，或者范围缺了一头。哪里都没提到的挂在开头，不丢。
+                // 只有引用点、在文本框里，或者范围缺了一头。哪里都没提到的挂在开头，不丢。
                 let (nth, at) = points[at].or(start).or(end).unwrap_or((0, 0));
                 vec![(nth, at, at)]
             }

@@ -130,6 +130,8 @@ struct Reader {
     /// 批注的 `w:id` 是第几条。
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
+    /// 已经记过一个位置的，不再记第二个。
+    pointed: HashSet<usize>,
     moves: HashMap<String, usize>,
     /// 自动编号一共写出来多少字节。
     numbered: usize,
@@ -611,15 +613,18 @@ impl Reader {
                 "m:oMath" | "m:oMathPara" => {
                     self.find(What::Formulas, How::LeftOut);
                     line.content.push(other("math"));
+                    line.content.extend(self.boxed(one));
                 }
                 "w:txbxContent" => {
                     self.find(What::TextBoxes, How::LeftOut);
                     line.content.push(other("textbox"));
+                    line.content.extend(self.boxed(one));
                 }
                 "mc:AlternateContent" => {
                     if let Some(one) = branch(one) {
                         self.inline(walk, line, context, one, revised);
                     }
+                    line.content.extend(self.boxed(one));
                 }
                 _ => {
                     if let Some((anchor, _)) = self.marker(walk, one) {
@@ -798,6 +803,7 @@ impl Reader {
                     if let Some(&comment) = self.comments.get(id)
                         && !self.ranged.contains(&comment)
                     {
+                        self.pointed.insert(comment);
                         anchor(line, context, piece, Anchor::CommentPoint(comment));
                     }
                 }
@@ -822,15 +828,49 @@ impl Reader {
                         .and_then(|object| object.attr("r:id"))
                         .unwrap_or("object");
                     line.content.push(other(source));
+                    line.content.extend(self.boxed(one));
                 }
                 "mc:AlternateContent" => {
                     if let Some(one) = branch(one) {
                         self.run_content(walk, line, context, piece, one);
                     }
+                    let boxed = self.boxed(one);
+                    if !boxed.is_empty() {
+                        flush(line, context, piece);
+                        line.content.extend(boxed);
+                    }
                 }
                 _ => self.run_content(walk, line, context, piece, one),
             }
         }
+    }
+
+    /// 批在文本框这类里面的：里面的字不进稿件，批注挂在它所在的地方。
+    fn boxed(&mut self, element: &Element) -> Vec<Inline> {
+        fn marked<'a>(element: &'a Element, ids: &mut Vec<&'a str>) {
+            for one in element.elements() {
+                match one.name.as_str() {
+                    "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference" => {
+                        ids.extend(one.attr("w:id"));
+                    }
+                    _ => marked(one, ids),
+                }
+            }
+        }
+        if self.comments.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        marked(element, &mut ids);
+        let known = ids.into_iter().filter_map(|id| self.comments.get(id));
+        let mut all = Vec::new();
+        for &comment in known {
+            // 兼容写法的两份里是同一条，只记一处。
+            if !self.ranged.contains(&comment) && self.pointed.insert(comment) {
+                all.push(Inline::Anchor(Anchor::CommentPoint(comment)));
+            }
+        }
+        all
     }
 
     /// 图形：文本框里的字不进稿件；图片记下它的编号。
@@ -874,6 +914,8 @@ impl Reader {
             self.find(What::Images, How::LeftOut);
             line.content.push(other("drawing"));
         }
+        let boxed = self.boxed(element);
+        line.content.extend(boxed);
     }
 
     fn table(
@@ -1294,6 +1336,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         hints: Vec::new(),
         comments: HashMap::new(),
         ranged: HashSet::new(),
+        pointed: HashSet::new(),
         moves: HashMap::new(),
         numbered: 0,
     };

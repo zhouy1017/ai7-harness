@@ -15,7 +15,7 @@ use super::{
         ALL, BODY, HIDDEN, SHOWN, by, comments, del, export, footnotes, image, ins, named, note,
         noted, open, part,
     },
-    reader::{View, laid},
+    reader::{self, View, laid},
 };
 
 /// 不带建议，编辑的改动记成修订。
@@ -732,6 +732,264 @@ fn a_note_without_a_word_keeps_its_number() {
     }
 }
 
+fn check_single_char_note(body: &[String], change: fn(&mut Book), expected: [&str; 2]) {
+    let mark = para("<w:r><w:footnoteRef/></w:r>");
+    let notes = format!("<w:footnote w:id=\"2\">{mark}</w:footnote>");
+    let mut book = open(body, &[("footnotes", &notes)], IntoText);
+    change(&mut book);
+    for options in ALL {
+        let built = export(&book, options);
+        assert!(built.lost.is_empty(), "{options:?}");
+        let mut found = laid(&built.bytes, View::Accept);
+        if options.show_edits {
+            for line in &mut found {
+                *line = line.replace("[3]", "[2]");
+            }
+            assert_eq!(
+                laid(&built.bytes, View::Reject),
+                laid(&book.original, View::Reject)
+            );
+        }
+        assert_eq!(found, expected, "{options:?}");
+    }
+}
+
+#[test]
+fn single_char_split_moves_with_its_wordless_note() {
+    let body = [para(&(run("甲乙") + &note(2)))];
+    check_single_char_note(
+        &body,
+        |book| {
+            let rear = book.split(0, "乙");
+            book.shift(rear, 0);
+        },
+        ["乙[2]", "甲"],
+    );
+}
+
+#[test]
+fn single_char_merge_keeps_its_wordless_note() {
+    let body = [plain("甲"), plain("乙"), para(&(run("丙") + &note(2)))];
+    check_single_char_note(
+        &body,
+        |book| {
+            book.shift(2, 1);
+            book.merge(0);
+        },
+        ["甲丙[2]", "乙"],
+    );
+}
+
+/// 没有字的注，连做几步以后注号还跟着原来的字。每一例第一段里有一个，第三段里有一个。
+#[test]
+fn a_wordless_note_follows_its_words_through_several_steps() {
+    let notes: String = [2, 3]
+        .map(|id| {
+            let mark = para("<w:r><w:footnoteRef/></w:r>");
+            format!("<w:footnote w:id=\"{id}\">{mark}</w:footnote>")
+        })
+        .concat();
+    let body = [
+        plain("首段。"),
+        para(&(run("潮水记得") + &note(2) + &run("每一条船。"))),
+        plain("雾散得很慢。"),
+        para(&(run("灯塔建于光绪") + &note(3) + &run("年间，至今还亮着。"))),
+        plain("末段。"),
+    ];
+    let (tide, fog) = ("潮水记得[2]每一条船。", "雾散得很慢。");
+    let (head, tail) = ("首段。", "末段。");
+    let lamp = "灯塔建于光绪[3]年间，至今还亮着。";
+    type Change = fn(&mut Book);
+    let cases: [(Change, &[&str]); 12] = [
+        // 中间一段挪走，前后并起来：挪到后面、前面；并起来以后又改了字。
+        (
+            |book| {
+                book.shift(2, 3);
+                book.merge(1);
+            },
+            &[
+                head,
+                "潮水记得[2]每一条船。灯塔建于光绪[3]年间，至今还亮着。",
+                fog,
+                tail,
+            ],
+        ),
+        (
+            |book| {
+                book.shift(2, 0);
+                book.merge(2);
+                book.replace(2, "每一条", "所有的");
+                book.replace(2, "至今", "今天");
+            },
+            &[
+                fog,
+                head,
+                "潮水记得[2]所有的船。灯塔建于光绪[3]年间，今天还亮着。",
+                tail,
+            ],
+        ),
+        // 并给后一段，留的是后一段的号。
+        (
+            |book| {
+                book.shift(2, 3);
+                let rear = book.paragraphs[2].id;
+                book.merge(1);
+                book.paragraphs[1].id = rear;
+            },
+            &[
+                head,
+                "潮水记得[2]每一条船。灯塔建于光绪[3]年间，至今还亮着。",
+                fog,
+                tail,
+            ],
+        ),
+        // 拆开，挪走带注号的后半段、前半段。
+        (
+            |book| {
+                let rear = book.split(3, "建于");
+                book.shift(rear, 0);
+            },
+            &[
+                "建于光绪[3]年间，至今还亮着。",
+                head,
+                tide,
+                fog,
+                "灯塔",
+                tail,
+            ],
+        ),
+        (
+            |book| {
+                book.split(3, "年间");
+                book.shift(3, 0);
+            },
+            &[
+                "灯塔建于光绪[3]",
+                head,
+                tide,
+                fog,
+                "年间，至今还亮着。",
+                tail,
+            ],
+        ),
+        // 拆开以后留号的是后半段，前半段算新的。
+        (
+            |book| {
+                let rear = book.split(3, "至今");
+                let (one, two) = (book.paragraphs[3].id, book.paragraphs[rear].id);
+                (book.paragraphs[3].id, book.paragraphs[rear].id) = (two, one);
+                book.shift(rear, 0);
+            },
+            &[
+                "至今还亮着。",
+                head,
+                tide,
+                fog,
+                "灯塔建于光绪[3]年间，",
+                tail,
+            ],
+        ),
+        // 拆开，后半段挪走再并进别的段。
+        (
+            |book| {
+                let rear = book.split(3, "建于");
+                book.shift(rear, 1);
+                book.merge(0);
+            },
+            &[
+                "首段。建于光绪[3]年间，至今还亮着。",
+                tide,
+                fog,
+                "灯塔",
+                tail,
+            ],
+        ),
+        // 拆成三截，中间一截挪走，剩下两截并回去。
+        (
+            |book| {
+                book.split(3, "年间");
+                book.split(3, "建于");
+                book.shift(4, 1);
+                book.merge(4);
+            },
+            &[
+                head,
+                "建于光绪[3]",
+                tide,
+                fog,
+                "灯塔年间，至今还亮着。",
+                tail,
+            ],
+        ),
+        // 两段都删了头尾，再并起来。
+        (
+            |book| {
+                book.replace(1, "潮水", "");
+                book.replace(3, "，至今还亮着。", "");
+                book.shift(2, 3);
+                book.merge(1);
+            },
+            &[head, "记得[2]每一条船。灯塔建于光绪[3]年间", fog, tail],
+        ),
+        // 旁边的字换掉了，别处又没有它的字：留在原来那一段里。
+        (
+            |book| book.replace(3, "建于光绪年间，", "，"),
+            &[head, tide, fog, "灯塔[3]，至今还亮着。", tail],
+        ),
+        // 整段删了，别处碰巧有一两个字一样，不算它的。
+        (
+            |book| {
+                book.remove(3);
+                book.replace(2, "很慢", "年间最慢");
+            },
+            &[head, tide, "雾散得年间最慢。", tail],
+        ),
+        // 头一段删了。
+        (
+            |book| {
+                book.remove(0);
+                book.remove(0);
+            },
+            &[fog, lamp, tail],
+        ),
+    ];
+    for choice in [IntoText, AsMarks] {
+        for (nth, (change, words)) in cases.iter().enumerate() {
+            let mut book = open(&body, &[("footnotes", &notes)], choice);
+            change(&mut book);
+            for options in ALL {
+                let built = export(&book, options);
+                let back = laid(&built.bytes, View::Accept);
+                // 记修订的，挪过的一条注另有一条自己的，号不一样。
+                let known = |line: &String| match options.show_edits {
+                    true => line.replace("[4]", "[2]").replace("[5]", "[3]"),
+                    false => line.clone(),
+                };
+                let found: Vec<String> = back.iter().map(known).collect();
+                let bare = |line: &str| line.replace("[2]", "[]").replace("[3]", "[]");
+                match options.show_edits {
+                    true => {
+                        let found: Vec<String> = found.iter().map(|one| bare(one)).collect();
+                        let words: Vec<String> = words.iter().map(|one| bare(one)).collect();
+                        assert_eq!(found, words, "{nth} {options:?}");
+                        let original = laid(&book.original, View::Reject);
+                        assert_eq!(laid(&built.bytes, View::Reject), original);
+                    }
+                    false => assert_eq!(found, *words, "{nth} {options:?}"),
+                }
+                // 没地方放的列出来；记修订的还在删掉的字里，不算没了。
+                let missing = 2 - words.concat().matches('[').count();
+                let gone = if options.show_edits { 0 } else { missing };
+                assert_eq!(built.lost.len(), gone, "{nth} {options:?}");
+                if gone > 0 {
+                    assert_eq!(built.lost[0].author, "");
+                    assert!(built.lost[0].body.contains("脚注"));
+                }
+            }
+        }
+    }
+}
+
 /// 一个字母带两个符号，头一个和字母合得上，后一个合不上。
 #[test]
 fn a_letter_with_two_marks_of_which_one_joins_goes_out() {
@@ -855,6 +1113,118 @@ fn copied_numbering_records_do_not_share_a_number() {
             export(&book, options);
             book.split(0, "记得");
             export(&book, options);
+        }
+    }
+}
+
+/// 改的地方和旁边的字一样：动的是前一份还是后一份，文字上分不出来。批注圈哪一份都说得过去，
+/// 不能因为这个不导。
+#[test]
+fn a_comment_beside_words_written_twice_may_circle_either() {
+    let texts = comments(&[(1, "甲", "哪一年？")]);
+    let twice = |book: &mut Book| book.replace(0, "船。", "船，潮水记得每一条船。");
+    let first = |book: &mut Book| book.replace(0, "灯条了", "灯");
+    type Change = fn(&mut Book);
+    let cases: [([String; 4], Change, &str); 2] = [
+        (
+            [
+                String::new(),
+                run("潮水"),
+                run("记得每一条船。"),
+                String::new(),
+            ],
+            twice,
+            "潮水记得每一条船，潮水记得每一条船。",
+        ),
+        // 删的是图前面的那一份。
+        (
+            [
+                run("慢慢"),
+                run("灯条"),
+                run("了") + &image(7),
+                run("条了灯条。"),
+            ],
+            first,
+            "慢慢灯[rI7]条了灯条。",
+        ),
+    ];
+    for ([before, noted_words, middle, after], change, words) in cases {
+        let line = before + &noted(1, &noted_words) + &middle + &after;
+        let body = [para(&line), plain("末段。")];
+        for choice in [IntoText, AsMarks] {
+            for options in [SHOWN, HIDDEN] {
+                let mut book = open(&body, &[("comments", &texts)], choice);
+                change(&mut book);
+                let line = laid(&export(&book, options).bytes, View::Accept)[0].clone();
+                let marks = ["‹1", "1›", "^1"];
+                for mark in marks {
+                    assert_eq!(line.matches(mark).count(), 1, "{line}");
+                }
+                let bare = marks.iter().fold(line, |line, mark| line.replace(mark, ""));
+                assert_eq!(bare, words);
+            }
+        }
+    }
+}
+
+/// 原件的修订和书签有的用小号、有的用大号，中间只空着几个：新写的修订不和哪一个撞上。
+#[test]
+fn new_numbers_step_around_the_ones_on_both_sides() {
+    let edge = 0x1000_0000;
+    let mark = |id: u32| {
+        format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"签{id}\"/><w:bookmarkEnd w:id=\"{id}\"/>")
+    };
+    let body = [
+        para(&(run("潮水") + &ins(edge - 1, "甲", &run("总")) + &run("记得每一条船。"))),
+        para(&(run("灯塔") + &ins(edge, "甲", &run("还")) + &mark(edge + 2) + &run("亮着。"))),
+        para(&(run("雾散") + &ins(edge + 1, "乙", &run("得")) + &run("很慢。"))),
+        plain("末段。"),
+    ];
+    for choice in [IntoText, AsMarks] {
+        let mut book = open(&body, &[], choice);
+        for (at, old, new) in [
+            (0, "每一条", "所有的"),
+            (1, "亮", "没亮"),
+            (2, "很慢", "慢"),
+        ] {
+            book.replace(at, old, new);
+        }
+        book.shift(3, 0);
+        let built = export(&book, SHOWN);
+        let part = reader::parse(part(&built, BODY).as_bytes());
+        let mut ids: Vec<&str> = ["w:ins", "w:del", "w:bookmarkStart"]
+            .iter()
+            .flat_map(|name| part.every(name))
+            .map(|one| one.attr("w:id").unwrap())
+            .collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
+        assert!(count > 6);
+    }
+}
+
+/// 段首很短的一截拆出来挪走，注号都留在后面：批注跟着那一截，不因为注号多就留在原处。
+#[test]
+fn a_short_first_piece_takes_its_comment_along() {
+    let texts = comments(&[(1, "甲", "哪一年？")]);
+    let notes = footnotes(&[2, 4]);
+    let front = noted(1, &run("是")) + &run("船光了于间条") + &note(2);
+    let body = [
+        para(&(front + &run("水光绪条雾了年") + &note(4))),
+        para(&(image(7) + &run("建慢船间。"))),
+        plain("末段。"),
+    ];
+    for choice in [IntoText, AsMarks] {
+        for options in [SHOWN, HIDDEN] {
+            let parts = [("comments", &*texts), ("footnotes", &*notes)];
+            let mut book = open(&body, &parts, choice);
+            book.split(0, "光了");
+            book.split(1, "水光");
+            book.shift(0, 4);
+            let found = laid(&export(&book, options).bytes, View::Accept);
+            assert_eq!(found[4], "‹1是1›^1船", "{found:?}");
         }
     }
 }

@@ -122,6 +122,14 @@ pub(super) fn is_deletion(name: &str) -> bool {
     matches!(name, "w:del" | "w:moveFrom")
 }
 
+/// 批注的起、止、引用。
+pub(super) fn comment_mark(name: &str) -> bool {
+    matches!(
+        name,
+        "w:commentRangeStart" | "w:commentRangeEnd" | "w:commentReference"
+    )
+}
+
 /// 兼容写法里挑一个分支，和导入挑的一样。
 pub(super) fn branch(alternate: &El) -> Option<&El> {
     let choice = alternate.child("mc:Choice");

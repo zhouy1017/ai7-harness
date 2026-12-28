@@ -127,3 +127,107 @@ fn long_values_that_are_not_copied_are_accepted() {
     let texts: Vec<_> = stored.paragraphs.iter().map(|one| &*one.text).collect();
     assert_eq!(texts, ["引文。", "图前。", "表里。"]);
 }
+
+/// 批在文本框里的：框里的字不进书稿，批注挂在框所在的那一段、那个位置；哪里都没提到的才挂在开头。
+#[test]
+fn a_comment_in_a_text_box_hangs_where_the_box_is() {
+    let noted = |id: u32| {
+        format!(
+            "<w:p><w:commentRangeStart w:id=\"{id}\"/>{}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r></w:p>",
+            run("框里的话")
+        )
+    };
+    let words = |id: u32| format!("<w:txbxContent>{}</w:txbxContent>", noted(id));
+    let both = |one: &str, two: &str| {
+        format!(
+            "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+             <mc:Choice Requires=\"wps\">{one}</mc:Choice><mc:Fallback>{two}</mc:Fallback></mc:AlternateContent>"
+        )
+    };
+    let drawing = |id: u32| format!("<w:drawing>{}</w:drawing>", words(id));
+    let pict = |id: u32| format!("<w:pict>{}</w:pict>", words(id));
+    // 各种写法，都是 7 号批注。
+    let shapes = [
+        format!("<w:r>{}</w:r>", drawing(7)),
+        format!("<w:r>{}</w:r>", pict(7)),
+        format!("<w:r>{}</w:r>", both(&drawing(7), &pict(7))),
+        // 只有给旧软件看的那一份里有。
+        format!("<w:r>{}</w:r>", both("<w:drawing/>", &pict(7))),
+        format!(
+            "<w:r>{}</w:r>",
+            both(&drawing(7).replace("w:id=\"7\"", "w:id=\"99\""), &pict(7))
+        ),
+        both(
+            &format!("<w:r>{}</w:r>", drawing(7)),
+            &format!("<w:r>{}</w:r>", pict(7)),
+        ),
+        format!("<w:r><w:object>{}</w:object></w:r>", words(7)),
+        words(7),
+    ];
+    let comment = |id: u32, text: &str| {
+        format!(
+            "<w:comment w:id=\"{id}\" w:author=\"甲\">{}</w:comment>",
+            p(&run(text))
+        )
+    };
+    let texts = comment(3, "没人指着") + &comment(7, "框里写什么？") + &comment(5, "圈着");
+    let covered = "<w:commentRangeStart w:id=\"5\"/>".to_string()
+        + &run("末段")
+        + "<w:commentRangeEnd w:id=\"5\"/><w:r><w:commentReference w:id=\"5\"/></w:r>";
+    for shape in &shapes {
+        // 框前面的字、后面的字，和批注该扩成的那个字。
+        for (before, after, wanted) in [
+            ("三段", "的字", (2, 3, "的")),
+            ("", "三段的字", (0, 1, "三")),
+            ("三段的字", "", (3, 4, "字")),
+            ("", "", (0, 0, "")),
+        ] {
+            let mut third = shape.clone();
+            if !before.is_empty() {
+                third = run(before) + &third;
+            }
+            if !after.is_empty() {
+                third += &run(after);
+            }
+            let body = [p(&run("首段")), p(""), p(&third), p(&covered)].concat();
+            let preview = read(&body, &[("comments", &texts)]);
+            let stored = marked(&preview);
+            let words: Vec<&str> = stored.paragraphs.iter().map(|one| &*one.text).collect();
+            assert_eq!(
+                words,
+                ["首段", &format!("{before}{after}"), "末段"],
+                "{shape}"
+            );
+            let found: Vec<_> = stored
+                .comments
+                .iter()
+                .map(|one| (&*one.body, one.paragraph, (one.start, one.end, &*one.quote)))
+                .collect();
+            let expected = [
+                ("没人指着", 0, (0, 1, "首")),
+                ("框里写什么？", 1, wanted),
+                ("圈着", 2, (0, 2, "末段")),
+            ];
+            assert_eq!(found, expected, "{shape}");
+        }
+    }
+}
+
+/// 很长的一段切成几截，框里的批注挂在框所在的那一截上。
+#[test]
+fn a_comment_in_a_box_follows_its_piece_of_a_long_paragraph() {
+    let words =
+        "<w:txbxContent><w:p><w:r><w:commentReference w:id=\"0\"/></w:r></w:p></w:txbxContent>";
+    let long = "潮水记得每一条船。".repeat(1500);
+    let body = p(&(run(&long) + &format!("<w:r><w:pict>{words}</w:pict></w:r>") + &run("尾")));
+    let texts = format!(
+        "<w:comment w:id=\"0\" w:author=\"甲\">{}</w:comment>",
+        p(&run("问"))
+    );
+    let stored = marked(&read(&body, &[("comments", &texts)]));
+    assert!(stored.paragraphs.len() > 1);
+    let one = &stored.comments[0];
+    assert_eq!(one.paragraph, stored.paragraphs.len() - 1);
+    assert_eq!(one.quote, "尾");
+}

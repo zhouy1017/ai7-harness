@@ -6,8 +6,12 @@
 use std::collections::BTreeMap;
 
 use ai7_docx::{
-    export::{BlockedWhy, Built, Failed},
+    export::{BlockedWhy, Built, Failed, Paragraph},
     import::RevisionChoice::{self, AsMarks, IntoText},
+};
+use ai7_protocol::{
+    ids::ParagraphId,
+    ops::manuscript::{Anchor, Anchored},
 };
 
 use super::{
@@ -224,8 +228,9 @@ fn what_is_in_a_moved_note_goes_along_once() {
 /// 一个字也没有的注搬了家，另写的一条也是空的，注号还在里面。
 #[test]
 fn a_wordless_note_moves_too() {
-    // 作者把注文全删了：并入正文以后一个字也没有。
-    let notes_of = [first(""), first(&del(9, "甲", "不要了"))];
+    // 作者把注文全删了：并入正文以后一个字也没有。注里的许可记号只能有一处，留在旧的一条里。
+    let sign = "<w:permStart w:id=\"41\" w:edGrp=\"everyone\"/><w:permEnd w:id=\"41\"/>";
+    let notes_of = [first(sign), first(&(del(9, "甲", "不要了") + sign))];
     let inner = run("潮水") + &note(2) + &run("记得。");
     for (content, choice) in notes_of.iter().zip([AsMarks, IntoText]) {
         let footnotes = footnote(2, content);
@@ -376,14 +381,9 @@ fn everything_copied_has_its_own_numbers() {
                 "{name}"
             );
         }
-        // 批注全文只有一处，不留在旧处。当成标记读进来的，框里的字书稿里没有，挂在开头那个字上。
+        // 批注全文只有一处，跟着新处的走，不留在旧处。
         for name in ["w:commentReference", "w:commentRangeStart"] {
-            let first = &body.every("w:p")[0];
-            let here = match choice {
-                IntoText => &new,
-                _ => first,
-            };
-            assert_eq!(here.every(name).len(), 1, "{name}");
+            assert_eq!(new.every(name).len(), 1, "{name}");
             assert_eq!(body.every(name).len(), 1, "{name}");
         }
         // 互相指着的还指着对的那一个。
@@ -412,6 +412,281 @@ fn everything_copied_has_its_own_numbers() {
             assert_eq!(body.matches("<w:object").count(), 1);
             assert!(body.contains(&object()));
             assert_eq!(body.matches("w:name=\"框里\"").count(), 1);
+        }
+    }
+}
+
+/// 抄一份贴在第几段。贴上的是字和图，注号这些只能有一处的不带。
+pub(super) fn paste(book: &mut Book, from: usize, to: usize) {
+    let mut new = Paragraph {
+        id: ParagraphId::random(),
+        ..book.paragraphs[from].clone()
+    };
+    new.anchors
+        .retain(|one| matches!(one.what, Anchored::Image { .. }));
+    book.paragraphs.insert(to, new);
+}
+
+/// 换掉一段的号，批在上面的标记跟着换。
+fn renamed(book: &mut Book, at: usize, new: ParagraphId) {
+    let old = std::mem::replace(&mut book.paragraphs[at].id, new);
+    let marks = book.marks.iter_mut();
+    let mine = marks.filter(|one| one.paragraph == old);
+    mine.for_each(|one| one.paragraph = new);
+}
+
+/// 前一半没有字（只有空格也算没有）、后一半有的，号归后一半。
+fn rear_kept(front: &str, rear: &str) -> bool {
+    front.trim().is_empty() && !rear.trim().is_empty()
+}
+
+/// 和后一段并起来，留哪一段的号照编辑器的规矩。
+pub(super) fn join(book: &mut Book, at: usize) {
+    let [front, rear] = [at, at + 1].map(|at| &book.paragraphs[at]);
+    let kept = match rear_kept(&front.text, &rear.text) {
+        true => rear.id,
+        false => front.id,
+    };
+    book.merge(at);
+    renamed(book, at, kept);
+}
+
+/// 在第几个 UTF-16 码元前面拆成两段，也照编辑器的规矩。停在那里的图和注号，光标在它们前面（`before`）
+/// 就跟着后一半；文本框和公式跟着号走。返回后一半是第几段。
+pub(super) fn split(book: &mut Book, at: usize, place: u32, before: bool) -> usize {
+    let rear = book.cut(at, place);
+    let kept = rear_kept(&book.paragraphs[at].text, &book.paragraphs[rear].text);
+    let seam = book.paragraphs[at].anchors.extract_if(.., |one| {
+        let follows = match one.what {
+            Anchored::Other { .. } => kept,
+            _ => before,
+        };
+        one.at == place && follows
+    });
+    let seam: Vec<Anchor> = seam.map(|one| Anchor { at: 0, ..one }).collect();
+    book.paragraphs[rear].anchors.splice(0..0, seam);
+    if kept {
+        let [old, new] = [at, rear].map(|at| book.paragraphs[at].id);
+        renamed(book, at, ParagraphId::random());
+        renamed(book, rear, old);
+        renamed(book, at, new);
+    }
+    rear
+}
+
+/// 在第几个 UTF-16 码元前面打几个字，或者贴上一截，也照编辑器的规矩。光标在停在那里的图和注号前面
+/// （`before`），它们就挪到这几个字后面；文本框和公式不动。
+pub(super) fn write(book: &mut Book, at: usize, place: u32, new: &str, before: bool) {
+    book.change(at, place, place, new);
+    let anchors = &mut book.paragraphs[at].anchors;
+    let behind = anchors.extract_if(.., |one| {
+        let seen = !matches!(one.what, Anchored::Other { .. });
+        before && seen && one.at == place
+    });
+    let at = place + Book::units(new);
+    let behind: Vec<Anchor> = behind.map(|one| Anchor { at, ..one }).collect();
+    let next = anchors.partition_point(|one| one.at <= place);
+    anchors.splice(next..next, behind);
+}
+
+/// 从 `front` 段的第几个 UTF-16 码元前面选到 `rear` 段的第几个前面，一起删掉：中间的整段没了，
+/// 前后两段剩下的并起来，图、注号、文本框和公式都还在。
+pub(super) fn select(book: &mut Book, front: (usize, u32), rear: (usize, u32)) {
+    type_over(book, front, rear, "");
+}
+
+/// 选中跨段的一截、打字换掉。前后两段里选中了的图、注号、文本框和公式，都留在换上的字后面。
+pub(super) fn type_over(
+    book: &mut Book,
+    (front, from): (usize, u32),
+    (rear, to): (usize, u32),
+    new: &str,
+) {
+    let size = Book::units(&book.paragraphs[front].text);
+    book.change(front, from, size, new);
+    book.change(rear, 0, to, "");
+    for at in (front + 1..rear).rev() {
+        book.remove(at);
+    }
+    join(book, front);
+}
+
+/// 带图的一段抄一份贴在旁边，再和原段并成一段：两张图各在各的字旁边。
+#[test]
+fn a_pasted_picture_can_join_the_paragraph_it_came_from() {
+    let texts = comments(&[(0, "甲", "哪一年？")]);
+    let parts = [("comments", &*texts)];
+    let inner = noted(0, &run("潮水")) + &image(7) + &run("记得") + &image(8) + &run("每一条船。");
+    let body = [plain("首段。"), para(&inner), plain("末段。")];
+    let one = "潮水[rI7]记得[rI8]每一条船。";
+    let twice = one.repeat(2);
+    // 批注圈着哪一份的“潮水”都行。
+    let bare = |line: String| line.replace("‹0潮水0›^0", "潮水");
+    let export = |book: &Book, wanted: &[&str]| {
+        for options in ALL {
+            let built = export(book, options);
+            let found = laid(&built.bytes, View::Accept);
+            let circled = found.concat().matches("‹0潮水0›^0").count();
+            assert_eq!(circled, usize::from(options.comments), "{found:?}");
+            let found: Vec<String> = found.into_iter().map(bare).collect();
+            assert_eq!(found, [&["首段。"], wanted].concat(), "{options:?}");
+            if options.show_edits {
+                let back = |bytes: &[u8]| laid(bytes, View::Reject).concat();
+                let back = [&built.bytes, &book.original].map(|one| {
+                    let marks = ["‹0", "0›", "^0"].into_iter();
+                    marks.fold(back(one), |line, mark| line.replace(mark, ""))
+                });
+                assert_eq!(back[0], back[1]);
+            }
+        }
+    };
+    for choice in [IntoText, AsMarks] {
+        // 贴在前面、后面；并起来；并以后改字、拆开；再并进末段。
+        for to in [1, 2] {
+            let pasted = || {
+                let mut book = open(&body, &parts, choice);
+                paste(&mut book, 1, to);
+                book
+            };
+            export(&pasted(), &[one, one, "末段。"]);
+            let joined = || {
+                let mut book = pasted();
+                book.merge(1);
+                book
+            };
+            export(&joined(), &[&twice, "末段。"]);
+            let mut book = joined();
+            book.replace(1, "船。潮", "船，潮");
+            export(&book, &[&twice.replace("船。潮", "船，潮"), "末段。"]);
+            let mut book = joined();
+            book.split(1, "记得");
+            let (front, rear) = twice.split_at("潮水[rI7]".len());
+            export(&book, &[front, rear, "末段。"]);
+            let mut book = joined();
+            book.merge(1);
+            export(&book, &[&(twice.clone() + "末段。")]);
+        }
+        // 三份并在一起。
+        let mut book = open(&body, &parts, choice);
+        for to in [2, 1] {
+            paste(&mut book, 1, to);
+        }
+        book.merge(1);
+        book.merge(1);
+        export(&book, &[&one.repeat(3), "末段。"]);
+    }
+}
+
+/// 只有图的一段，一个字也没有，抄了并起来也一样。
+#[test]
+fn a_picture_alone_can_be_pasted_twice_over() {
+    let body = [plain("首段。"), para(&image(7)), plain("末段。")];
+    for choice in [IntoText, AsMarks] {
+        for options in ALL {
+            let mut book = open(&body, &[], choice);
+            paste(&mut book, 1, 2);
+            book.merge(1);
+            let built = export(&book, options);
+            let wanted = ["首段。", "[rI7][rI7]", "末段。"];
+            assert_eq!(laid(&built.bytes, View::Accept), wanted);
+        }
+    }
+}
+
+/// 图还在原处，另抄了一份：图形里的书签、许可和批注留在原处那一份里，抄的那一份不带。
+#[test]
+fn a_second_picture_leaves_the_bookmarks_to_the_first() {
+    let texts = comments(&[(0, "甲", "框里写什么？")]);
+    let inner = run("潮水") + &drawing() + &run("记得。");
+    for choice in [IntoText, AsMarks] {
+        for options in ALL {
+            for (to, joined) in [(1, false), (2, false), (2, true), (4, false)] {
+                let mut book = book(&inner, &[("comments", &texts)], choice);
+                paste(&mut book, 1, to);
+                if joined {
+                    book.merge(1);
+                }
+                let built = export(&book, options);
+                let written = part(&built, BODY);
+                let body = reader::parse(written.as_bytes());
+                assert_eq!(body.every("pic:cNvPr").len(), 2);
+                assert_eq!(body.every("w:txbxContent").len(), 4);
+                for name in [
+                    "w:bookmarkStart",
+                    "w:bookmarkEnd",
+                    "w:permStart",
+                    "w:permEnd",
+                ] {
+                    assert_eq!(body.every(name).len(), 1, "{name}");
+                }
+                let marks = body.every("w:commentReference").len();
+                assert_eq!(marks, usize::from(options.comments));
+                if !joined && options == SHOWN {
+                    // 原处的那一段一个字节也不改。
+                    assert!(written.contains(&drawing()));
+                }
+            }
+        }
+    }
+}
+
+/// 在图前面打字，图往后挪；在图前面拆段，图归了后一半：同一个图形里的文本框没有跟着。
+/// 图形拆不开，图在哪里就在哪里，还是一个。
+#[test]
+fn words_typed_between_a_text_box_and_its_picture_go_out() {
+    let texts = comments(&[(0, "甲", "框里写什么？")]);
+    let inner = run("潮水") + &drawing() + &run("记得。");
+    for choice in [IntoText, AsMarks] {
+        for options in ALL {
+            let mut book = book(&inner, &[("comments", &texts)], choice);
+            book.replace(1, "潮水", "潮水都");
+            for one in &mut book.paragraphs[1].anchors {
+                one.at = match one.what {
+                    Anchored::Image { .. } => 3,
+                    _ => 2,
+                };
+            }
+            let built = export(&book, options);
+            assert_eq!(laid(&built.bytes, View::Accept)[1], "潮水都[rI1]记得。");
+
+            let mut book = self::book(&inner, &[("comments", &texts)], choice);
+            let rear = book.split(1, "记得");
+            let all = std::mem::take(&mut book.paragraphs[1].anchors);
+            let image = |one: &Anchor| matches!(one.what, Anchored::Image { .. });
+            let (mut image, frame): (Vec<_>, Vec<_>) = all.into_iter().partition(image);
+            image[0].at = 0;
+            book.paragraphs[1].anchors = frame;
+            book.paragraphs[rear].anchors = image;
+            let built = export(&book, options);
+            let found = laid(&built.bytes, View::Accept);
+            assert_eq!(found[1..3], ["潮水", "[rI1]记得。"]);
+            let body = reader::parse(part(&built, BODY).as_bytes());
+            let copies = body.every("w:commentReference").len();
+            assert_eq!(copies, usize::from(options.comments));
+        }
+    }
+}
+
+/// 字很少的一段抄一份贴在前面：批注还在原来那一段里，不跟着抄的那一份走。
+#[test]
+fn a_short_line_pasted_ahead_leaves_its_comment_where_it_was() {
+    let texts = comments(&[(0, "甲", "写具体些。"), (1, "乙", "框里写什么？")]);
+    let own = drawing().replace("w:id=\"0\"", "w:id=\"1\"");
+    let inner = noted(0, &run("潮")) + &own + &image(7) + &image(8) + &run("水。");
+    let body = [plain("首段。"), para(&inner), plain("末段。")];
+    for choice in [IntoText, AsMarks] {
+        for options in [SHOWN, HIDDEN] {
+            let mut book = open(&body, &[("comments", &texts)], choice);
+            paste(&mut book, 1, 1);
+            book.replace(2, "水", "汐");
+            let found = laid(&export(&book, options).bytes, View::Accept);
+            let wanted = [
+                "首段。",
+                "潮[rI1][rI7][rI8]水。",
+                "‹0潮0›^0[rI1][rI7][rI8]汐。",
+                "末段。",
+            ];
+            assert_eq!(found, wanted);
         }
     }
 }
