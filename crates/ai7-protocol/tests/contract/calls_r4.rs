@@ -1506,11 +1506,11 @@ fn acts() -> Vec<(&'static str, ActOp)> {
                 },
                 reason: "船主和老周是同一个人。".into(),
                 decision: ArchiveDecision::SamePerson {
-                    first: ai7_protocol::work::archive::MentionKey {
+                    first: ai7_protocol::position::MentionKey {
                         chapter: n(10),
                         number: 1,
                     },
-                    second: ai7_protocol::work::archive::MentionKey {
+                    second: ai7_protocol::position::MentionKey {
                         chapter: n(11),
                         number: 2,
                     },

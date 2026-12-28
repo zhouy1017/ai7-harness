@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::position::MentionKey;
 use crate::{
     fixed::named,
     ids::{ChapterId, ParagraphId},
@@ -111,16 +112,6 @@ pub struct Place {
     pub end: u32,
     /// `ai7_text::fingerprint` 的十六进制。
     pub fingerprint: String,
-}
-
-/// 章条目里的一个人：哪一章、这一章里的第几个。
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
-)]
-#[serde(deny_unknown_fields)]
-pub struct MentionKey {
-    pub chapter: ChapterId,
-    pub number: u32,
 }
 
 /// 一条事实。归并不改写它。

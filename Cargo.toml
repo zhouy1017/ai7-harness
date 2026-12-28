@@ -89,3 +89,11 @@ unused_dependencies = "allow"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# T-439 的十万段计时随常规测试一起跑。只优化返稿计算所在的包和逐字找引文用的库，
+# 保留测试的调试断言、整数溢出检查和调试信息。
+[profile.test.package.ai7-reading]
+opt-level = 3
+
+[profile.test.package.aho-corasick]
+opt-level = 3
