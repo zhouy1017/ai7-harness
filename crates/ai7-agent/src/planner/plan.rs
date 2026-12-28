@@ -362,6 +362,16 @@ fn work(kind: WorkKind, standard: Option<&ReviewStandard>) -> Option<Work> {
         WorkKind::RewriteComments => Work::RewriteComments {},
         WorkKind::DerivedDocument => Work::DerivedDocument {},
         WorkKind::Plan => Work::Plan {},
+        WorkKind::FactCheck => Work::FactCheck { standard: by()? },
+        WorkKind::CompareDocument => Work::CompareDocument { standard: by()? },
+        WorkKind::CompareVolumes => Work::CompareVolumes { standard: by()? },
+        WorkKind::SampleReview => Work::SampleReview { standard: by()? },
+        WorkKind::SeriesArchive => Work::SeriesArchive {},
+        WorkKind::Translate => Work::Translate {},
+        WorkKind::ArrangeWords => Work::ArrangeWords {},
+        WorkKind::DraftSkill => Work::DraftSkill {},
+        WorkKind::Learn => Work::Learn {},
+        WorkKind::Converse => Work::Converse {},
     })
 }
 
@@ -561,8 +571,12 @@ fn scope(
         [] => (None, vec![]),
         [one] if reads != Some(false) => (Some(one.target), read(&one)),
         [one] => {
-            let whole = desk.extent(one.target).unwrap_or_default();
-            if !one.spans.is_empty() && !desk.layout.within(&whole, &one.spans) {
+            // 只给了局部位置时，必须能证明这一处完整，不能把未知范围当成空集。
+            if !one.spans.is_empty()
+                && !desk.extent(one.target).is_some_and(|whole| {
+                    !whole.is_empty() && desk.layout.within(&whole, &one.spans)
+                })
+            {
                 let why = format!("{} 只是其中几段，这个片段不按段读，会管到外面去", one.id);
                 let next = "挑完整的一处，或者换一个按段读的片段";
                 found.add("E_TYPE_MISMATCH", at, why, next);

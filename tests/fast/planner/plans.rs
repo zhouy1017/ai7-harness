@@ -1010,6 +1010,26 @@ fn how_to_dispatch_is_looked_up() {
         // 按章细查、专项扫描、逐条核查。
         (EachWindow, &[WorkKind::CloseCheck, WorkKind::Scan][..]),
         (EachWindow, &[WorkKind::LocalCheck, WorkKind::Recheck]),
+        (
+            EachWindow,
+            &[
+                WorkKind::FactCheck,
+                WorkKind::CompareDocument,
+                WorkKind::SampleReview,
+            ],
+        ),
+        (Batches, &[WorkKind::CompareVolumes]),
+        (
+            InOrder,
+            &[
+                WorkKind::SeriesArchive,
+                WorkKind::Translate,
+                WorkKind::ArrangeWords,
+                WorkKind::DraftSkill,
+                WorkKind::Learn,
+            ],
+        ),
+        (Own, &[WorkKind::Converse]),
         // 连贯深读。
         (OneLine, &[WorkKind::DeepRead, WorkKind::BuildArchive]),
         // 跨章核对。
@@ -1056,4 +1076,18 @@ fn the_same_input_gives_the_same_plan() {
             assert_eq!(run.join().unwrap(), (first.clone(), refused.clone()));
         }
     });
+}
+
+#[test]
+fn a_point_does_not_authorize_a_chapter() {
+    let mut room = Room::new(&["只看这个位置。"]);
+    room.places.retain(|place| place.id == "ch1");
+    for offset in [3, 0, 10] {
+        let at = (1, offset);
+        room.places[0].spans = vec![span(at, at)];
+        for name in ["ask", "close-check"] {
+            let found = room.refused(json!([order("a", name, "ch1", "E1")]));
+            assert_eq!(found, [("E_TYPE_MISMATCH", "orders[0].scope[0]".into())]);
+        }
+    }
 }

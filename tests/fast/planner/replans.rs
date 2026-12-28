@@ -1410,3 +1410,33 @@ fn what_a_plan_was_based_on_survives_the_store() {
     assert_eq!(serde_json::from_str::<Basis>(&text).unwrap(), plan.basis);
     assert!(text.contains(r#""b-2":["E1","Q1"]"#), "{text}");
 }
+
+#[test]
+fn a_question_at_a_point_needs_someone_covering_that_place() {
+    let mut room = Room::new(&["核对第一章。"]);
+    room.layout = Layout::new((1..=16).map(|number| Block {
+        paragraph: id(number),
+        len: if matches!(number, 2 | 14) { 0 } else { 10 },
+        chapter: Some((number - 1) / 4 + 1),
+    }));
+    let mut room = room.with(json!([order("a", "reconcile", "ch1", "E1")]));
+    for at in [
+        (1, 3),
+        (1, 0),
+        (2, 0),
+        (4, 10),
+        (13, 3),
+        (5, 0),
+        (14, 0),
+        (16, 10),
+    ] {
+        room.questions.clear();
+        room.wonder(1, &[span(at, at)], None);
+        let expected = if at.0 <= 4 {
+            vec![]
+        } else {
+            vec![ReplanWhy::NewQuestions]
+        };
+        assert_eq!(room.look().replan, expected, "{at:?}");
+    }
+}

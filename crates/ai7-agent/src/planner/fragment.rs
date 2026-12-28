@@ -172,15 +172,26 @@ pub enum Dispatch {
 /// 定标准、重写评语是单线。
 pub const fn dispatch(work: WorkKind) -> Dispatch {
     match work {
-        WorkKind::LocalCheck | WorkKind::Recheck | WorkKind::CloseCheck | WorkKind::Scan => {
-            Dispatch::EachWindow
-        }
+        WorkKind::LocalCheck
+        | WorkKind::Recheck
+        | WorkKind::CloseCheck
+        | WorkKind::Scan
+        | WorkKind::FactCheck
+        | WorkKind::CompareDocument
+        | WorkKind::SampleReview => Dispatch::EachWindow,
         WorkKind::DeepRead | WorkKind::BuildArchive => Dispatch::OneLine,
-        WorkKind::Reconcile => Dispatch::Batches,
+        WorkKind::Reconcile | WorkKind::CompareVolumes => Dispatch::Batches,
         WorkKind::Report
         | WorkKind::DerivedDocument
         | WorkKind::RewriteComments
+        | WorkKind::SeriesArchive
+        | WorkKind::Translate
+        | WorkKind::ArrangeWords
+        | WorkKind::DraftSkill
+        | WorkKind::Learn
         | WorkKind::SetStandard => Dispatch::InOrder,
-        WorkKind::Ask | WorkKind::RewriteSelection | WorkKind::Plan => Dispatch::Own,
+        WorkKind::Ask | WorkKind::RewriteSelection | WorkKind::Plan | WorkKind::Converse => {
+            Dispatch::Own
+        }
     }
 }

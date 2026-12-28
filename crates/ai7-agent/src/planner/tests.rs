@@ -291,3 +291,20 @@ fn quoted_words_stay_on_one_short_line() {
         assert_eq!(has_words(text), words, "{text:?}");
     }
 }
+
+#[test]
+fn points_must_be_inside_the_given_ranges() {
+    let layout = layout();
+    let part = [span((1, 3), (1, 7))];
+    for (offset, inside) in [(2, false), (3, true), (6, true), (7, false)] {
+        let at = (1, offset);
+        assert_eq!(layout.within(&[span(at, at)], &part), inside);
+    }
+    let end = span((1, 10), (1, 10));
+    let empty = span((2, 0), (2, 0));
+    assert!(!layout.within(&[end], &[empty]));
+    assert!(layout.within(&[empty], &[empty]));
+    assert!(!layout.within(&[empty], &[span((1, 0), (1, 10))]));
+    assert!(!layout.within(&[span((1, 4), (1, 4))], &[]));
+    assert!(!layout.within(&[part[0], end], &part));
+}

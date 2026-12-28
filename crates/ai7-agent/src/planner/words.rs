@@ -24,6 +24,16 @@ pub(super) const fn work(work: WorkKind) -> &'static str {
         WorkKind::RewriteComments => "重写评语",
         WorkKind::DerivedDocument => "衍生文章",
         WorkKind::Plan => "排计划",
+        WorkKind::FactCheck => "联网核查",
+        WorkKind::CompareDocument => "文档逐条核对",
+        WorkKind::CompareVolumes => "跨卷核对",
+        WorkKind::SampleReview => "抽样复核",
+        WorkKind::SeriesArchive => "合并书系档案",
+        WorkKind::Translate => "翻译资料",
+        WorkKind::ArrangeWords => "整理字表",
+        WorkKind::DraftSkill => "起草技能",
+        WorkKind::Learn => "归纳规则和习惯",
+        WorkKind::Converse => "工作区对话",
     }
 }
 

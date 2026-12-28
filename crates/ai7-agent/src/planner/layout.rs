@@ -65,6 +65,11 @@ impl Layout {
         self.range(span).is_some()
     }
 
+    /// 空段也占一格。非空段上的单点没有可读的区间。
+    pub(super) fn has_extent(&self, span: &Span) -> bool {
+        self.range(span).is_some_and(|range| !range.is_empty())
+    }
+
     /// 并起来，挨着的接成一片。不在这一版里的不算。
     pub fn union(&self, spans: &[Span]) -> Vec<Span> {
         self.spans(self.ranges(spans))
@@ -103,7 +108,25 @@ impl Layout {
 
     /// `inner` 是不是整个在 `outer` 里。有一处不在这一版里的不算。
     pub fn within(&self, inner: &[Span], outer: &[Span]) -> bool {
-        inner.iter().all(|span| self.knows(span)) && self.minus(inner, outer).is_empty()
+        // 求差会丢掉单点，先逐个查它落在哪里。段尾的点落在本段的换行格，
+        // 不借用下一段的开头。空段本身占一格，照普通区间算。
+        for span in inner {
+            let Some(range) = self.range(span) else {
+                return false;
+            };
+            if range.is_empty() {
+                let row = self.rows[self.at[&span.from.paragraph]];
+                let point = row.start + u64::from(span.from.offset);
+                if !outer
+                    .iter()
+                    .filter_map(|one| self.range(one))
+                    .any(|one| one.contains(&point))
+                {
+                    return false;
+                }
+            }
+        }
+        self.minus(inner, outer).is_empty()
     }
 
     /// 从头到尾，整本。

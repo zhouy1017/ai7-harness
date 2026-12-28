@@ -331,7 +331,12 @@ impl Desk<'_> {
     /// 没有全准看的，补不出来。
     pub(super) fn readable(&self, place: &Place) -> Option<Vec<Span>> {
         if !place.spans.is_empty() {
-            return Some(place.spans.clone());
+            // 只有单点的范围合并后会变成空清单，不能据此派按段读的单。
+            return place
+                .spans
+                .iter()
+                .all(|span| self.layout.has_extent(span))
+                .then(|| place.spans.clone());
         }
         let given = self.places.iter();
         let given = given.filter(|one| self.grant.scope.0.contains(&one.book));
