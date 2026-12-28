@@ -3,22 +3,25 @@
 //! 拿每一对和像它的另一对比：换过来配合起来更像，就换过来；两种配法差不多，两边都列为待重定位，不猜。
 //! 三段轮换靠一次次两两交换换到位。附近几段一段段比；隔得远的先按“连着的两个字”找，只看比现在配上的还像的。
 
-use std::{collections::HashMap, ops::Range};
+use std::ops::Range;
 
 use crate::{
-    align::{Group, Item, Unclear, alike, same_in_order},
+    align::{Group, Unclear},
+    like::{Item, alike, same_in_order},
     moved::{Search, likeness, surely_moved},
+    quick::QuickMap,
     tuning::{MAX_SWAP_ROUNDS, MOVED_CHARS, SWAP_REACH, UNCLEAR_PERCENT},
 };
 
 /// 核一遍 `groups`，换过来的直接改在里面，说不清的加进 `unclear`，由调用方归到一起。
 ///
-/// 文字和数字一个没变的一对不参加：逐字相同的胜过只是像的。
+/// 文字和数字一个没变的一对不参加：逐字相同的胜过只是像的。`lookups_per_char` 见 [`Search`]。
 pub(crate) fn recheck(
     old: &[Item],
     new: &[Item],
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
+    lookups_per_char: usize,
 ) {
     let (sure, open): (Vec<_>, Vec<_>) = groups.iter().cloned().partition(|group| {
         let single = group.old.len() == 1 && group.new.len() == 1;
@@ -43,7 +46,7 @@ pub(crate) fn recheck(
     let mut table = Table {
         partner_of_old: vec![None; old_side.ranges.len()],
         partner_of_new: vec![None; new_side.ranges.len()],
-        same: HashMap::new(),
+        same: QuickMap::default(),
         olds: old_side.items(old),
         news: new_side.items(new),
         old_ranges: &old_side.ranges,
@@ -55,7 +58,7 @@ pub(crate) fn recheck(
     }
 
     let first = table.partner_of_old.clone();
-    let edges = table.edges(&old_homes, &new_homes);
+    let edges = table.edges(&old_homes, &new_homes, lookups_per_char);
     let blocked = |one: usize, other: usize| {
         stuck.0[table.old_ranges[one].start] || stuck.1[table.new_ranges[other].start]
     };
@@ -198,7 +201,7 @@ struct Table<'a> {
     partner_of_old: Vec<Option<usize>>,
     partner_of_new: Vec<Option<usize>>,
     /// 比过的两段有几个字相同。
-    same: HashMap<(usize, usize), usize>,
+    same: QuickMap<(u32, u32), u32>,
     olds: Vec<&'a Item<'a>>,
     news: Vec<&'a Item<'a>>,
     old_ranges: &'a [Range<usize>],
@@ -216,10 +219,10 @@ impl Table<'_> {
             return 0;
         };
         let (olds, news) = (&self.olds, &self.news);
-        *self
-            .same
-            .entry((one, other))
-            .or_insert_with(|| same_in_order(&mut None, olds[one], news[other]))
+        let same = || same_in_order(&mut None, olds[one], news[other], 0);
+        let count = || same().unwrap_or(0) as u32;
+        let place = (one as u32, other as u32);
+        *self.same.entry(place).or_insert_with(count) as usize
     }
 
     /// 这一对一共有多少个字；缺了一边就不算一对。
@@ -260,7 +263,7 @@ impl Table<'_> {
         let (mine, rival) = (self.partner_of_old[one], self.partner_of_new[other]);
         let rest = mine.zip(rival).filter(|&(mine, rival)| {
             let total = self.total(Some(rival), Some(mine));
-            let same = alike(self.olds[rival], self.news[mine]);
+            let same = alike(&mut None, self.olds[rival], self.news[mine]);
             single(rival, mine)
                 && same.is_some_and(|same| edge.near || surely_moved(likeness(same, total)))
         });
@@ -278,9 +281,14 @@ impl Table<'_> {
     }
 
     /// 每个旧的可以配谁。现在的对家也列在里面：换开以后，还要回头比一比原来的配法是不是也差不多。
-    fn edges(&mut self, old_homes: &[usize], new_homes: &[usize]) -> Vec<Vec<Edge>> {
+    fn edges(
+        &mut self,
+        old_homes: &[usize],
+        new_homes: &[usize],
+        lookups_per_char: usize,
+    ) -> Vec<Vec<Edge>> {
         let news = self.news.clone();
-        let mut search = Search::new(&news);
+        let mut search = Search::new(&news, lookups_per_char);
         let within = |ranges: &[Range<usize>], home: usize| {
             let from = ranges.partition_point(|one| one.start + SWAP_REACH < home);
             from..ranges.partition_point(|one| one.start <= home + SWAP_REACH)
@@ -302,9 +310,10 @@ impl Table<'_> {
             others.sort_unstable();
             others.dedup();
             let mut list = Vec::new();
+            let mut counter = None;
             for &other in &others {
-                if let Some(same) = alike(self.olds[one], self.news[other]) {
-                    self.same.insert((one, other), same);
+                if let Some(same) = alike(&mut counter, self.olds[one], self.news[other]) {
+                    self.same.insert((one as u32, other as u32), same as u32);
                     list.push(Edge {
                         other,
                         near: true,
@@ -314,10 +323,10 @@ impl Table<'_> {
             }
             // 换过来更像，总有一段比现在配上的更像，所以只记更像的。太短的隔远了像也是碰巧。
             let now = likeness(self.same(Some(one), mine), self.total(Some(one), mine));
-            let found = search.near(self.olds[one]);
+            let found = search.near(self.olds[one], now);
             for &(other, score) in &found.rivals {
                 let long = self.news[other].words() >= MOVED_CHARS;
-                if score > now && long && others.binary_search(&other).is_err() {
+                if long && others.binary_search(&other).is_err() {
                     list.push(Edge {
                         other,
                         near: false,
@@ -334,7 +343,7 @@ impl Table<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::align::WORK;
+    use crate::{like::WORK, tuning::MAX_LOOKUPS_PER_CHAR};
 
     /// 每段都改过、都要核一遍：段落多三倍，比较次数也只该多三倍左右。数次数，不计时。
     #[test]
@@ -351,7 +360,7 @@ mod tests {
             let expected: Vec<Group> = (0..count as usize).map(straight).collect();
             let (mut groups, mut unclear) = (expected.clone(), Vec::new());
             WORK.set(0);
-            recheck(&old, &new, &mut groups, &mut unclear);
+            recheck(&old, &new, &mut groups, &mut unclear, MAX_LOOKUPS_PER_CHAR);
             assert_eq!((groups, unclear), (expected, vec![]));
             WORK.get()
         };
@@ -372,7 +381,7 @@ mod tests {
         };
         let count = 2_000;
         let each = work(count, &alike) / count as usize;
-        let most = 16 * crate::tuning::MAX_LOOKUPS_PER_CHAR + 2 * crate::tuning::MAX_RIVALS + 100;
+        let most = 16 * MAX_LOOKUPS_PER_CHAR + 2 * crate::tuning::MAX_RIVALS + 100;
         assert!(each <= most, "{each}");
     }
 }

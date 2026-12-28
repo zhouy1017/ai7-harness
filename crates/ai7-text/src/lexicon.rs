@@ -13,11 +13,14 @@ use jieba_rs::Jieba;
 
 use crate::{
     TextRange,
-    align::{Item, align, half_width, letters},
+    align::align,
     diff,
     diff::sliding_edits,
+    like::{Item, half_width, letters},
     position::Units,
-    sentences, utf16_len,
+    sentences,
+    tuning::SPARE_WORK,
+    utf16_len,
 };
 
 /// 出现就算否定的字。所在的词列在下面三张表里的除外。
@@ -279,11 +282,13 @@ impl Lexicon {
     fn negation_touches(&self, old: &str, new: &str, touches: &mut Vec<Touch>) {
         let (old_cut, new_cut) = (Sentences::new(old), Sentences::new(new));
         let (olds, news) = (old_cut.items(), new_cut.items());
+        let mut spare = SPARE_WORK;
         let matched = align(
             &olds.iter().collect::<Vec<_>>(),
             &news.iter().collect::<Vec<_>>(),
             None,
             None,
+            &mut spare,
         );
         // 配上的句子一组一组比。两组之间前后都有剩的，是原地重写或分不清，合起来比；只有一边有的，是整句新写或删掉。
         let mut groups = Vec::new();

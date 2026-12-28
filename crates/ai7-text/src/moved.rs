@@ -6,10 +6,12 @@
 use std::cmp::Reverse;
 
 use crate::{
-    align::{Item, Pairs, Unclear, count_work, most_in_common, same_in_order},
+    align::Unclear,
+    like::{Item, count_work, most_in_common, same_in_order},
+    nearby::{Nearby, in_order},
     tuning::{
         MAX_LOOKUPS_PER_CHAR, MAX_RIVALS, MOVED_CHARS, MOVED_LEAD_PERCENT, MOVED_PERCENT,
-        MOVED_SHARED_PERCENT,
+        MOVED_SHARED_PERCENT, SIMILAR_PERCENT, SWAP_REACH,
     },
 };
 
@@ -28,22 +30,36 @@ pub(crate) fn surely_moved(likeness: usize) -> bool {
 
 /// 找到的挪动，和分不清的。`old`、`new` 是两稿里还没有去处的段，返回的是在这两个列表里的序号。
 ///
-/// 短段自己不参加认，但它要是和某个长段更像，也算一个对手。
-pub(crate) fn find(old: &[&Item], new: &[&Item]) -> (Vec<(usize, usize)>, Vec<Unclear>) {
+/// 短段自己不参加认，但它要是和某个长段更像，也算一个对手。两头没查完的记入 `crowded`，留给最后找去向。
+pub(crate) fn find(
+    old: &[&Item],
+    new: &[&Item],
+    crowded: &mut Unclear,
+) -> (Vec<(usize, usize)>, Vec<Unclear>) {
     if old.is_empty() || new.is_empty() {
         return Default::default();
     }
-    let mut among_new = Search::new(new);
-    let from_old: Vec<_> = old.iter().map(|item| among_new.near(item)).collect();
-    let mut among_old = Search::new(old);
+    let mut among_new = Search::new(new, MAX_LOOKUPS_PER_CHAR);
+    let from_old: Vec<_> = old.iter().map(|item| among_new.near(item, 0)).collect();
+    let mut among_old = Search::new(old, MAX_LOOKUPS_PER_CHAR);
 
     let mut found = Vec::new();
     let mut old_left = vec![true; old.len()];
     let mut new_left = vec![true; new.len()];
+    let mut reverse = vec![None; new.len()];
     for (at, near) in from_old.iter().enumerate() {
-        if let Some(other) = near.only()
-            && among_old.near(new[other]).only() == Some(at)
-        {
+        if near.crowded {
+            crowded.0.push(at);
+        }
+        let Some(other) = near.only() else { continue };
+        let back = reverse[other].get_or_insert_with(|| {
+            let back = among_old.near(new[other], 0);
+            if back.crowded {
+                crowded.1.push(other);
+            }
+            back.only()
+        });
+        if *back == Some(at) {
             found.push((at, other));
             old_left[at] = false;
             new_left[other] = false;
@@ -93,84 +109,134 @@ impl Near {
 /// 在一批段里找和某一段像的。
 pub(crate) struct Search<'a> {
     items: &'a [&'a Item<'a>],
-    pairs: Pairs,
+    nearby: Nearby,
+    /// 找一段时平均每个字最多查这么多处，超过就算候选太多。
+    lookups_per_char: usize,
     /// 每一段和正在找的这一段共有几对字，用完清零。
-    shared: Vec<usize>,
+    shared: Vec<u32>,
 }
 
 impl<'a> Search<'a> {
-    pub(crate) fn new(items: &'a [&'a Item<'a>]) -> Self {
+    pub(crate) fn new(items: &'a [&'a Item<'a>], lookups_per_char: usize) -> Self {
         Self {
             items,
-            pairs: Pairs::new(items),
+            nearby: Nearby::new(items),
+            lookups_per_char,
             shared: vec![0; items.len()],
         }
     }
 
-    pub(crate) fn near(&mut self, item: &Item) -> Near {
+    /// 找和 `item` 像的，只列比 `above` 更像的。
+    pub(crate) fn near(&mut self, item: &Item, above: usize) -> Near {
         if item.words() < MOVED_CHARS {
             return Near::default();
         }
-        let mut near = Near::default();
-        let lists = self.pairs.lists(item);
+        // 低于这个程度的，连对手也算不上。
+        let floor = (MOVED_PERCENT - MOVED_LEAD_PERCENT) * PERCENT;
+        let own = item.key().len();
+        // 至少要有这么多字相同，才比 `floor` 更像。
+        let least =
+            |floor: usize, their: usize| ((floor + 1) * (own + their)).div_ceil(2 * 100 * PERCENT);
+        let (worth, crowded) = self.likely(item, |their| own.min(their) >= least(floor, their));
+        let mut near = Near {
+            rivals: Vec::new(),
+            crowded,
+        };
+        let mut counter = None;
+        for at in worth {
+            let their = self.nearby.length(at);
+            let least = least(floor.max(above), their);
+            if self.nearby.most_shared(item, at) < least
+                || own > 64 && most_in_common(item, self.items[at]) < least
+            {
+                continue;
+            }
+            if let Some(same) = same_in_order(&mut counter, item, self.items[at], least) {
+                near.rivals.push((at, likeness(same, own + their)));
+            }
+        }
+        near.rivals.sort_by_key(|&(at, score)| (Reverse(score), at));
+        near
+    }
+
+    /// `item` 可能在哪几段：短的那段有六成的字按先后出自长的那段，和配段、拆并用的是同一条线。
+    /// `counts` 说哪几段算数。最多列 [`SWAP_REACH`] 段。第二项是有没有因为候选太多没查完。
+    /// 只用来说明它还在、分不清是哪一段，不拿来认挪动，所以多短都找。
+    pub(crate) fn whereabouts(
+        &mut self,
+        item: &Item,
+        counts: impl Fn(usize) -> bool,
+    ) -> (Vec<usize>, bool) {
+        let own = item.key().len();
+        let least = |their: usize| (SIMILAR_PERCENT * own.min(their)).div_ceil(100);
+        let (worth, crowded) = self.likely(item, |_| true);
+        let mut counter = None;
+        let alike = |&at: &usize| {
+            let least = least(self.nearby.length(at));
+            counts(at)
+                && self.nearby.most_shared(item, at) >= least
+                && same_in_order(&mut counter, item, self.items[at], least).is_some()
+        };
+        (
+            worth.into_iter().filter(alike).take(SWAP_REACH).collect(),
+            crowded,
+        )
+    }
+
+    /// 和 `item` 共有的“连着的两个字”够多的段，共有得多的在前。`fits` 看对面的长短合不合格。
+    /// 第二项是候选太多，没有全看。
+    fn likely(&mut self, item: &Item, fits: impl Fn(usize) -> bool) -> (Vec<usize>, bool) {
+        let mut crowded = false;
+        let lists = self.nearby.lists(item);
         // 最常见的几对字不查：漏掉它们，也不会漏掉共有得够多的段。
-        let twos = item.key().len() - 1;
+        let twos = item.key().len().saturating_sub(1);
         let needed = (twos * MOVED_SHARED_PERCENT / 100).max(1);
         let skipped = needed / 2;
         let mut lookups = 0;
         let mut seen = Vec::new();
         for list in &lists[..lists.len().saturating_sub(skipped)] {
-            lookups += list.len();
-            if lookups > MAX_LOOKUPS_PER_CHAR * item.key().len() {
-                near.crowded = true;
+            if lookups + list.len() > self.lookups_per_char * item.key().len() {
+                crowded = true;
                 break;
             }
+            lookups += list.len();
             for &other in *list {
-                if self.shared[other] == 0 {
+                let shared = &mut self.shared[other as usize];
+                if *shared == 0 {
                     seen.push(other);
                 }
-                self.shared[other] += 1;
+                *shared += 1;
             }
         }
         count_work(lookups);
+        in_order(&mut seen, self.items.len(), |at| self.shared[at] > 0);
 
-        // 低于这个程度的，连对手也算不上。
-        let floor = (MOVED_PERCENT - MOVED_LEAD_PERCENT) * PERCENT;
-        let score =
-            |same: usize, other: &Item| likeness(same, item.key().len() + other.key().len());
-        let mut worth: Vec<_> = seen
-            .iter()
-            .map(|&other| (Reverse(self.shared[other]), other))
-            .filter(|&(Reverse(shared), other)| {
-                let other = self.items[other];
-                let most = item.key().len().min(other.key().len());
-                shared >= needed - skipped && score(most, other) > floor
-            })
-            .collect();
-        seen.iter().for_each(|&other| self.shared[other] = 0);
-        worth.sort_unstable();
-        near.crowded |= worth.len() > MAX_RIVALS;
-        worth.truncate(MAX_RIVALS);
-
-        let mut counter = None;
-        for (_, at) in worth {
-            let other = self.items[at];
-            if score(most_in_common(item, other), other) > floor {
-                let score = score(same_in_order(&mut counter, item, other), other);
-                if score > floor {
-                    near.rivals.push((at, score));
-                }
-            }
+        let worth = seen.iter().copied().filter(|&at| {
+            let shared = self.shared[at as usize] as usize;
+            shared >= needed - skipped && fits(self.nearby.length(at as usize))
+        });
+        // 共有得多的在前，一样多的照先后。并成一个数，排起来快。
+        let rank = |at: u32| u64::from(u32::MAX - self.shared[at as usize]) << 32 | u64::from(at);
+        let mut worth: Vec<u64> = worth.map(rank).collect();
+        seen.iter()
+            .for_each(|&other| self.shared[other as usize] = 0);
+        if worth.len() > MAX_RIVALS {
+            crowded = true;
+            worth.select_nth_unstable(MAX_RIVALS);
+            worth.truncate(MAX_RIVALS);
         }
-        near.rivals.sort_by_key(|&(at, score)| (Reverse(score), at));
-        near
+        worth.sort_unstable();
+        (
+            worth.into_iter().map(|at| at as u32 as usize).collect(),
+            crowded,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::align::WORK;
+    use crate::like::WORK;
 
     fn search(old: &[String], new: &[String]) -> (Vec<(usize, usize)>, Vec<Unclear>) {
         let items = |texts: &[String]| -> Vec<Item<'static>> {
@@ -181,6 +247,7 @@ mod tests {
         find(
             &old.iter().collect::<Vec<_>>(),
             &new.iter().collect::<Vec<_>>(),
+            &mut Unclear::default(),
         )
     }
 

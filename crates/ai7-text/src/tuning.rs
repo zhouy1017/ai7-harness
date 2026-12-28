@@ -56,3 +56,40 @@ pub(crate) const EXACT_DIFF_WORK: usize = 4_000_000;
 
 /// 两边长度的乘积不超过它，相同的字数得准确；再长就用比对结果估，只会少算不会多算。
 pub(crate) const EXACT_COUNT_WORK: usize = 1_000_000_000;
+
+/// 配段时平均每个字最多比这么多次，一次是一个机器字。再多就是大片段落都长得差不多，要先收窄再比。
+pub(crate) const MAX_WORK_PER_CHAR: usize = 1_000;
+
+/// 配一次书稿另有这么多次的余量，各处先到先用。成片相似但段数不多的，靠它不用收窄。
+pub(crate) const SPARE_WORK: usize = 500_000_000;
+
+/// 收窄以后，找一段的配法平均每个字最多比这么多次。
+pub(crate) const NARROW_WORK_PER_CHAR: usize = 4_000;
+
+/// 收窄以后，一段平均每个字最多记这么多种配法。
+pub(crate) const OPTIONS_PER_CHAR: usize = 8;
+
+/// 收窄时，连着这么多段一起认在对面的哪里。
+pub(crate) const COURSE_RUN: usize = 8;
+
+/// 收窄时，除了连着的两个字，还拿连着的这么多个字当线索。
+pub(crate) const COURSE_CHARS: usize = 4;
+
+/// 收窄时，一段里的字加起来有这么多分量就够认了。只在一万段里出现一次的，分量是十三。
+pub(crate) const COURSE_WEIGHT: u32 = 32;
+
+/// 收窄时，估的位置要去掉这么多分量的线索还站得住；另一条线只差这么多分量以内，也算站得住。
+/// 连着几段像是整块挪到了别处，也要比第二像的地方多出这么多分量才信。
+pub(crate) const COURSE_MARGIN: usize = 64;
+
+/// 收窄时，连着几段像是整块挪到了别处，还要比第二像的地方多出自己分量的百分之几才信。
+pub(crate) const COURSE_LEAD_PERCENT: u32 = 25;
+
+/// 收窄时，最多有几处差不多像还算线索。再多就等于没说在哪里。
+pub(crate) const COURSE_RIVALS: usize = 8;
+
+/// 收窄时，平均每个字每一遍最多查这么多处线索。
+pub(crate) const COURSE_LOOKUPS_PER_CHAR: usize = 500;
+
+/// 收窄以后，找可能像的段、核对有没有换位置，平均每个字最多查这么多处。
+pub(crate) const NARROW_LOOKUPS_PER_CHAR: usize = 300;

@@ -457,3 +457,323 @@ fn ordinary_edits_stay_paired() {
         assert!(right * 100 >= old.len() * 99, "{percent}%：{right}");
     }
 }
+
+/// T-425 以前两两细比要几分钟，另开线程，超时立即报错。比较次数的增长另由单元测试逐次计数。
+fn timed_pair(old: Vec<String>, new: Vec<String>) -> (Vec<ai7_text::Link>, std::time::Duration) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let pairing = pair(&old, &new);
+        let elapsed = started.elapsed();
+        let _ = done.send((pairing.links().to_vec(), elapsed));
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(100))
+        .expect("成片相似的段落没有封住，一百秒还没配完")
+}
+
+/// `home[i]` 是旧稿第 i 段在新稿里的真正位置，删掉了的是 `None`。返回认出几段、说不清几段；
+/// 认错一段、把还在的说成删了，都不过。
+fn pair_look_alikes(
+    old: Vec<String>,
+    new: Vec<String>,
+    home: Vec<Option<usize>>,
+) -> (usize, usize) {
+    let new_count = new.len();
+    let (links, _) = timed_pair(old, new);
+    let mut accounted = vec![false; new_count];
+    let (mut right, mut waiting) = (0, 0);
+    for link in &links {
+        assert_ne!(link.kind, LinkKind::Added, "新段都有来处：{link:?}");
+        for &at in &link.new {
+            assert!(!std::mem::replace(&mut accounted[at], true));
+        }
+        for &at in &link.old {
+            match (link.kind, home[at]) {
+                (LinkKind::Unclear, Some(_)) => waiting += 1,
+                (LinkKind::Unclear, None) => {}
+                (LinkKind::Removed, None) => {}
+                (LinkKind::Removed, Some(_)) => panic!("第 {at} 段还在，说成了删掉"),
+                (_, home) => {
+                    assert_eq!(link.new.as_slice(), home.as_slice(), "第 {at} 段认错了");
+                    right += 1;
+                }
+            }
+        }
+    }
+    assert!(accounted.into_iter().all(|seen| seen));
+    assert_eq!(right + waiting, home.iter().flatten().count());
+    (right, waiting)
+}
+
+/// 短段不能单独认挪动，连着两字的线索又多得查不完。两类不能混在一起，也不能漏掉两头。
+#[test]
+fn crowded_short_blocks_are_unclear_on_both_sides() {
+    let blocks = |a, b| [vec![a; 1_100], vec![b; 1_100]].concat();
+    let old = blocks("甲乙丙", "天地人");
+    let new = blocks("天地和", "甲乙丁");
+    let paired = pair(&old, &new);
+    let links = paired.links();
+    assert_eq!(links.len(), 2);
+    for (at, link) in links.iter().enumerate() {
+        let block = |i: usize| i * 1_100..(i + 1) * 1_100;
+        assert_eq!(link.kind, LinkKind::Unclear);
+        assert!(link.old.iter().copied().eq(block(at)));
+        assert!(link.new.iter().copied().eq(block(1 - at)));
+    }
+}
+
+/// 过了不动的标题，在全书找挪动时才遇到 300 个对手。没挤进前 256 的也有来处，真正新增的另算。
+#[test]
+fn crowded_moves_include_both_ends_and_leave_real_additions_alone() {
+    let old = [
+        "本月铺子照常开门收进铜钱若干都锁进柜子里",
+        "附录各地气象记录",
+    ];
+    let mut new = vec![old[1]];
+    new.extend(std::iter::repeat_n(
+        "本月铺子照常开门收进铜钱若干都锁进柜子中",
+        300,
+    ));
+    new.push("山谷的风越刮越大");
+    let forward = pair(&old, &new);
+    let backward = pair(&new, &old);
+    for (paired, reverse) in [(&forward, false), (&backward, true)] {
+        let links = paired.links();
+        assert_eq!(links.len(), 3);
+        let copies = links
+            .iter()
+            .find(|link| link.kind == LinkKind::Unclear)
+            .unwrap();
+        let (one, many) = if reverse {
+            (&copies.new, &copies.old)
+        } else {
+            (&copies.old, &copies.new)
+        };
+        assert_eq!(one, &[0]);
+        assert!(many.iter().copied().eq(1..=300));
+        let extra = links.last().unwrap();
+        if reverse {
+            assert_eq!(extra.kind, LinkKind::Removed);
+            assert_eq!(extra.old, [301]);
+        } else {
+            assert_eq!(extra.kind, LinkKind::Added);
+            assert_eq!(extra.new, [301]);
+        }
+    }
+}
+
+/// 同一个字不能算给两段。前一段取走三万字后，后一段只剩一万，不能断言拆并。
+#[test]
+fn very_long_overlapping_copies_are_ambiguous() {
+    let whole = "甲".repeat(40_000);
+    let part = "甲".repeat(30_000);
+    let (one, two) = ([whole.as_str()], [part.as_str(); 2]);
+    assert_eq!(show(&pair(&one, &two)), ["unclear 0>0,1"]);
+    assert_eq!(show(&pair(&two, &one)), ["unclear 0,1>0"]);
+}
+
+/// 十段并成一段，三种连续八段的配法中，只有中间那种超过逐字比对的精确范围。
+/// 两稿的字不变，只挪动段界，分别核对末段仍待重定位、前八段仍有确定去处。
+#[test]
+fn long_partial_merges_use_the_same_score_as_the_character_diff() {
+    let mut seed = 12_345_u32;
+    let text: Vec<char> = (0..2_600)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from_u32(0x4E00 + (seed >> 16) % 128).unwrap()
+        })
+        .collect();
+    let joined: String = text.iter().collect();
+    let whole = [joined.as_str()];
+    let check = |sizes: [usize; 10], ambiguous: bool| {
+        let mut from = 0;
+        let lines = sizes.map(|n| {
+            let start = from;
+            from += n;
+            text[start..from].iter().collect::<String>()
+        });
+        assert_eq!(from, text.len());
+        let parts = lines.each_ref().map(String::as_str);
+        let merged = pair(&parts, &whole);
+        let split = pair(&whole, &parts);
+        if ambiguous {
+            assert_eq!(show(&merged), ["unclear 0,1,2,3,4,5,6,7,8,9>0"]);
+            assert_eq!(show(&split), ["unclear 0>0,1,2,3,4,5,6,7,8,9"]);
+        } else {
+            assert_eq!(merged.links()[0].kind, LinkKind::Merged);
+            assert_eq!(merged.links()[0].old, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(split.links()[0].kind, LinkKind::Split);
+            assert_eq!(split.links()[0].new, [0, 1, 2, 3, 4, 5, 6, 7]);
+        }
+    };
+    check([440, 760, 50, 50, 50, 50, 50, 60, 590, 500], true);
+    check([440, 900, 25, 25, 25, 25, 25, 45, 590, 500], false);
+}
+
+/// 每段都只差一个数、每段都改过：分不清谁是谁的可以说不清，不能认错，也不能说成删了又新加。
+#[test]
+fn numbered_clauses_finish_without_a_wrong_guess() {
+    let mut dice = Dice(425);
+    let old: Vec<String> = (1..=1_500)
+        .map(|n| format!("第{n}条，本条所称的事项由主管部门按规定的程序办理登记和备案。"))
+        .collect();
+    let new: Vec<String> = old.iter().map(|text| garble(&mut dice, text, 1)).collect();
+    let home = (0..old.len()).map(Some).collect();
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert_eq!(right + waiting, 1_500);
+}
+
+fn clauses(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| format!("第{n:04}条，本条所称事项由主管部门按规定程序办理登记备案。"))
+        .collect()
+}
+
+/// 一大截整块删掉，留下的每条又改一个字。删掉的条文也很像，不能拿它顶替还在的。
+#[test]
+fn a_large_cut_does_not_shift_the_remaining_numbers() {
+    let old = clauses(3_000);
+    let mut dice = Dice(4251);
+    let mut home = vec![None; old.len()];
+    let mut new = Vec::new();
+    for at in (0..700).chain(2_300..old.len()) {
+        home[at] = Some(new.len());
+        new.push(garble(&mut dice, &old[at], 1));
+    }
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert_eq!(right + waiting, 1_400);
+}
+
+/// 每条都改了三成，仍超过配对的六成线。两半对调后不能只按认挪动的八成线找回漏比的条文。
+#[test]
+fn changing_thirty_percent_does_not_erase_whole_clauses() {
+    let mut old = clauses(2_000);
+    let mut dice = Dice(4252);
+    let mut new: Vec<_> = old.iter().map(|s| garble(&mut dice, s, 30)).collect();
+    new.rotate_left(1_000);
+    // 这一条挪过未改的附录标题，局部一定没比过，只有全书找回时用六成线才不会算删。
+    let note = "甲乙丙丁戊己庚辛壬癸春夏秋冬东西南北上下";
+    old.push(note.to_owned());
+    old.push("附录材料清单".to_owned());
+    new.push("附录材料清单".to_owned());
+    new.push(garble(&mut dice, note, 30));
+    let home = (1_000..2_000).chain(0..1_000).chain([2_001, 2_000]);
+    let (right, waiting) = pair_look_alikes(old, new, home.map(Some).collect());
+    assert_eq!(right + waiting, 2_002);
+}
+
+/// 删去一大块，余下每四条并排印成一段。找不到单独的一条时，也得查它是不是并进了长段。
+#[test]
+fn merged_survivors_of_a_large_cut_are_not_removed() {
+    let old = clauses(3_200);
+    let mut dice = Dice(4253);
+    let mut home = vec![None; old.len()];
+    let mut new = Vec::new();
+    for at in (0..1_200).chain(2_000..old.len()).step_by(4) {
+        home[at..at + 4].fill(Some(new.len()));
+        new.push(garble(&mut dice, &old[at..at + 4].concat(), 1));
+    }
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert_eq!(right + waiting, 2_400);
+}
+
+/// 一万条只差编号的条文，每条改字，另有拆并和整块挪动。只计配对，造稿和核对都不算。
+#[test]
+fn mixed_edits_to_three_hundred_thousand_characters_stay_bounded() {
+    let old = clauses(10_000);
+    assert_eq!(
+        old.iter().map(|s| s.chars().count()).sum::<usize>(),
+        300_000
+    );
+    let mut dice = Dice(4254);
+    let mut new = Vec::new();
+    let mut home = vec![0..0; old.len()];
+    let mut order: Vec<_> = (0..old.len()).step_by(10).collect();
+    order[200..800].rotate_left(100);
+    for start in order {
+        for at in start..start + 10 {
+            let mut text = garble(&mut dice, &old[at], 1);
+            let first = new.len();
+            match at % 10 {
+                0 => {
+                    let rest = text.split_off(text.char_indices().nth(15).unwrap().0);
+                    new.extend([text, rest]);
+                }
+                5 => {
+                    new.last_mut().unwrap().push_str(&text);
+                    home[at] = first - 1..first;
+                    continue;
+                }
+                _ => new.push(text),
+            }
+            home[at] = first..new.len();
+        }
+    }
+    let (links, elapsed) = timed_pair(old, new);
+    eprintln!("30 万字成片相似，改字、拆并和挪动：{elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(elapsed <= std::time::Duration::from_secs(5), "{elapsed:?}");
+    }
+    for link in &links {
+        assert!(
+            !matches!(link.kind, LinkKind::Removed | LinkKind::Added),
+            "{link:?}"
+        );
+        if link.kind != LinkKind::Unclear {
+            for &at in &link.old {
+                assert!(
+                    home[at].clone().eq(link.new.iter().copied()),
+                    "第 {at} 条认错了：{link:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 名录：句子的骨架都一样，靠姓名、籍贯认得出。删掉一截、每段又改了字，收窄以后也还要认得出。
+#[test]
+fn a_directory_with_every_entry_changed_is_still_recognised() {
+    let mut dice = Dice(4_250);
+    let mut name = |letters: usize| -> String {
+        let letter = |_| char::from_u32(0x4E00 + dice.roll(3_000) as u32).unwrap();
+        (0..letters).map(letter).collect()
+    };
+    let old: Vec<String> = (0..2_500)
+        .map(|n| {
+            format!(
+                "{}，男，汉族，{}年{}月生，{}人，曾任{}县县长、省政府参事。",
+                name(3),
+                1880 + n % 80,
+                1 + n % 12,
+                name(2),
+                name(2)
+            )
+        })
+        .collect();
+    let gone = 700..760;
+    let kept = (0..old.len()).filter(|at| !gone.contains(at));
+    let new: Vec<String> = kept.map(|at| garble(&mut dice, &old[at], 1)).collect();
+    let home = (0..old.len()).map(|at| match at {
+        0..700 => Some(at),
+        760.. => Some(at - 60),
+        _ => None,
+    });
+    let (right, _) = pair_look_alikes(old, new, home.collect());
+    assert!(right >= 2_400, "{right}");
+}
+
+/// 普通稿子每几段并成一段、并好的又各改一个字：一段都不能丢，也不能因为比的次数不够就说不清。
+#[test]
+fn ordinary_paragraphs_run_together_are_all_found() {
+    let mut dice = Dice(42_500);
+    let old = paragraphs(&mut dice, 6_000);
+    for size in [4, 8] {
+        let joined = old.chunks(size).map(|some| some.concat());
+        let new = joined.map(|text| change_one(&mut dice, &text)).collect();
+        let home = (0..old.len()).map(|at| Some(at / size)).collect();
+        let (right, waiting) = pair_look_alikes(old.clone(), new, home);
+        assert_eq!((right, waiting), (old.len(), 0), "{size} 段并一段");
+    }
+}
