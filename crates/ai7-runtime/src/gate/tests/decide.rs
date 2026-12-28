@@ -426,7 +426,10 @@ fn an_update_for_something_outside_these_paragraphs_is_sent_whole() {
     assert!(kept.kept.as_ref().unwrap().still_counts(&kept.ask()));
 
     let update = Case::edited(&before, &after, Standing::Update);
-    assert_eq!(update.verdict(), sends_because(Denial::StaleResult, None));
+    assert_eq!(
+        update.verdict(),
+        sends_because(Denial::StaleResult, Some(GapWhy::MustRedo {}))
+    );
     assert!(!update.kept.as_ref().unwrap().still_counts(&update.ask()));
     let cut = checked.cut(&setup.question(), &after, update.whole());
     assert_eq!(cut, Ok(Cut::Whole));
@@ -487,12 +490,12 @@ fn an_unfit_old_result_says_why_and_is_done_again() {
     unfit(
         |old| old.valid_until = Some(NOW - 1),
         Denial::StaleResult,
-        None,
+        Some(GapWhy::SourceStale {}),
     );
     unfit(
         |old| old.standing = Some(Standing::Redo),
         Denial::StaleResult,
-        None,
+        Some(GapWhy::MustRedo {}),
     );
 }
 
@@ -541,23 +544,23 @@ fn an_old_result_from_fewer_books_is_fine() {
 /// 该照改动更新而没有更新的，既不当成核过的，也不照原样再问一遍；还没有比过的，先比。
 #[test]
 fn a_conclusion_that_needs_updating_is_not_taken_as_checked() {
-    let stale = Verdict::Refused(Refused {
-        denial: Denial::StaleResult,
-        why: None,
-    });
+    let stale = refused(Denial::StaleResult, GapWhy::OldNotUpdated {});
     let mut case = case().with_old();
     case.old().standing = Some(Standing::Update);
     assert_eq!(case.verdict(), stale);
     case.old().same_key = false;
     case.old().standing = None;
-    assert_eq!(case.verdict(), stale);
+    assert_eq!(
+        case.verdict(),
+        refused(Denial::StaleResult, GapWhy::NotCompared {})
+    );
     // 比过、键也不同了，可以发；没有改的段落还算核过，裁得动。
     case.old().standing = Some(Standing::Update);
     let update = Verdict::Send {
         resends: None,
         not_reused: Some(Refused {
             denial: Denial::StaleResult,
-            why: None,
+            why: Some(GapWhy::OldNotUpdated {}),
         }),
         whole: false,
     };
@@ -689,7 +692,14 @@ fn an_unknown_result_holds_whoever_asks_again() {
                 case.agreed = vec![case.sent[1].attempt];
                 assert_eq!(case.verdict(), unknown_result());
                 case.agreed = vec![one.attempt];
-                assert_eq!(case.verdict(), sends_again(&one));
+                assert_eq!(
+                    case.verdict(),
+                    if same_send {
+                        sends_again(&one)
+                    } else {
+                        unknown_result()
+                    }
+                );
             }
         }
     }
@@ -865,7 +875,7 @@ fn an_answer_whose_result_went_stale_is_asked_again() {
     case.sent = vec![one];
     let stale = Refused {
         denial: Denial::StaleResult,
-        why: None,
+        why: Some(GapWhy::SourceStale {}),
     };
     let again = Verdict::Send {
         resends: Some(one.attempt),
@@ -965,4 +975,23 @@ fn the_order_of_attempts_does_not_matter() {
         case.sent.rotate_left(half);
         assert_eq!(case.verdict(), verdict, "{picked:b}");
     }
+}
+
+/// 编辑点过“继续试”的坏应答：不再去取，也不算问过几次；要重问，照样写明替的是它。
+#[test]
+fn a_forgiven_answer_is_neither_collected_nor_counted() {
+    let mut case = case();
+    let first = Sent {
+        answer: Answer::Passed,
+        ..case.received(SendOutcome::Completed)
+    };
+    let second = Sent {
+        attempt: AttemptId::random(),
+        resends: Some(first.attempt),
+        ..first
+    };
+    case.sent = vec![first, second];
+    assert_eq!(case.verdict(), sends_again(&second));
+    case.sent[1].answer = Answer::Malformed;
+    assert_eq!(case.verdict(), sends_again(&second));
 }

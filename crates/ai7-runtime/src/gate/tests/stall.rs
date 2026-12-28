@@ -3,10 +3,15 @@ use std::collections::BTreeMap;
 use ai7_protocol::{
     ids::ParagraphId,
     position::Position,
-    work::{order::GapWhy, status::ReplanWhy},
+    work::{
+        order::GapWhy,
+        status::{Denial, ReplanWhy},
+    },
 };
 
-use crate::gate::{Batch, Because, Evidence, Item, ItemState, Judged, Next, Stance, Tally};
+use crate::gate::{
+    Batch, Because, Evidence, Item, ItemState, Judged, Next, Refused, Stance, Tally,
+};
 
 const REPLAN: Next = Next::Replan(ReplanWhy::Stalled);
 const STOP: Next = Next::Stop(GapWhy::NoProgress {});
@@ -412,4 +417,57 @@ fn a_restart_does_not_reset_the_count() {
         assert_eq!(kept, restarted);
     }
     assert_eq!(kept.stalled(), 3);
+}
+
+/// 有进展抵掉一级，同一批里又有两样不好，照样加上去：一批最多往上走一级，该重排的时候就重排。
+#[test]
+fn progress_does_not_hide_two_setbacks() {
+    let mut tally = Tally::default();
+    // 这一件定了两回、翻开过一回；另一件已经连着三次只添证据。
+    let (first, other) = (item("一"), item("二"));
+    let evidence = || vec![fresh()];
+    for state in [ItemState::Settled, ItemState::Open, ItemState::Settled] {
+        let batch = Done::item(&first, state, vec![]).and(&other, ItemState::Open, evidence());
+        batch.into(&mut tally);
+    }
+    assert_eq!(tally.stalled(), 0);
+    assert_eq!(Done::nothing().into(&mut tally).next, Next::Remind);
+    let mut bad = Done::item(&first, ItemState::Open, vec![]);
+    bad = bad.and(&other, ItemState::Open, evidence());
+    bad.checked = 500;
+    let judged = bad.into(&mut tally);
+    assert_eq!(judged.next, REPLAN, "{:?}", judged.because);
+    let setbacks = [
+        Because::BackAndForth {
+            item: first,
+            times: 2,
+        },
+        Because::EvidenceOnly { item: other },
+    ];
+    assert!(
+        judged
+            .because
+            .contains(&Because::NewlyChecked { units: 500 })
+    );
+    assert!(setbacks.iter().all(|one| judged.because.contains(one)));
+}
+
+/// 停下以前都能发；停下以后一条也不发，编辑点了“继续试”才接着来。
+#[test]
+fn a_stopped_branch_sends_nothing() {
+    let mut tally = Tally::default();
+    for _ in 0..3 {
+        assert_eq!(tally.allow(), Ok(()));
+        Done::nothing().into(&mut tally);
+    }
+    let stopped = Refused {
+        denial: Denial::NoProgress,
+        why: Some(GapWhy::NoProgress {}),
+    };
+    assert_eq!(tally.allow(), Err(stopped.clone()));
+    // 晚到的结果不算数。
+    Done::checked(900).into(&mut tally);
+    assert_eq!(tally.allow(), Err(stopped));
+    tally.try_again();
+    assert_eq!(tally.allow(), Ok(()));
 }

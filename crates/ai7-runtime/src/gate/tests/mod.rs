@@ -5,6 +5,7 @@ mod decide;
 mod keys;
 mod labels;
 mod repeats;
+mod same;
 mod stall;
 mod trim;
 

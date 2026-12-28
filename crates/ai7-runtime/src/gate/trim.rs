@@ -11,7 +11,7 @@ use ai7_protocol::{
 };
 
 use super::{
-    Keys, Question, limits,
+    Items, Keys, Question, limits,
     places::{Para, Ranges, expand, join, minus, size, tidy},
 };
 
@@ -65,23 +65,38 @@ impl Checked {
         Ok(newly)
     }
 
-    /// 从这一次要问的里减去核过的。`whole` 照 [`Verdict::Send`](super::Verdict::Send) 里的那一项给。
-    ///
-    /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。照改动更新的也不裁：
-    /// 它问的是旧结论还站不站得住，不是哪几段还没有核。
-    pub fn cut(&self, question: &Question<'_>, keys: &Keys, whole: bool) -> Result<Cut, GapWhy> {
-        let draft = question.draft;
-        let mut asked = expand(draft, question.spans)?;
-        let trims = by_paragraph(question.order.work.kind()) && question.update.is_none();
-        if whole || !trims || self.purpose != keys.purpose {
-            return Ok(Cut::Whole);
-        }
-        let total = asked_for(&asked);
-        for (at, ranges) in &mut asked {
+    /// 这几处里还没有核的是哪几处，一处不漏，剩得再多也只列缺的。写到上限以后只补缺的、回单和缺口里写哪里
+    /// 没有核，都用它；[`cut`](Self::cut) 剩得多时会整份发，拿来补缺就重发了核过的。
+    pub fn left(&self, draft: &[Para], spans: &[Span]) -> Result<Vec<Span>, GapWhy> {
+        let mut asked = expand(draft, spans)?;
+        self.take_away(draft, &mut asked);
+        asked.retain(|(_, ranges)| size(ranges) > 0);
+        Ok(join(draft, &asked))
+    }
+
+    fn take_away(&self, draft: &[Para], asked: &mut [(usize, Ranges)]) {
+        for (at, ranges) in asked {
             if let Some(done) = self.done.get(&(draft[*at].id, draft[*at].text)) {
                 *ranges = minus(ranges, done);
             }
         }
+    }
+
+    /// 从这一次要问的里减去核过的。`whole` 照 [`Verdict::Send`](super::Verdict::Send) 里的那一项给。
+    ///
+    /// 只有逐段独立的检查能裁；目的不同的不裁；一处都没有读的没有什么可裁。照改动更新的也不裁：
+    /// 它问的是旧结论还站不站得住，不是哪几段还没有核。一批批答的也一样，问的是那几条。
+    pub fn cut(&self, question: &Question<'_>, keys: &Keys, whole: bool) -> Result<Cut, GapWhy> {
+        let draft = question.draft;
+        let mut asked = expand(draft, question.spans)?;
+        let trims = by_paragraph(question.order.work.kind())
+            && question.update.is_none()
+            && !matches!(keys.items, Items::Batch(_));
+        if whole || !trims || self.purpose != keys.purpose {
+            return Ok(Cut::Whole);
+        }
+        let total = asked_for(&asked);
+        self.take_away(draft, &mut asked);
         let new = asked_for(&asked);
         Ok(match new {
             _ if total == 0 => Cut::Whole,
@@ -102,7 +117,7 @@ fn asked_for(pieces: &[(usize, Ranges)]) -> u64 {
 /// 一段一段分开查、少给几段也不影响别的段的，才能裁。
 ///
 /// 连贯深读和报告少了哪一段都读不通；复审核的是一条条候选，不是一段段正文；别的都要看全了才答得了。
-const fn by_paragraph(work: WorkKind) -> bool {
+pub(crate) const fn by_paragraph(work: WorkKind) -> bool {
     match work {
         WorkKind::LocalCheck | WorkKind::CloseCheck | WorkKind::Scan => true,
         WorkKind::Recheck

@@ -35,6 +35,8 @@ pub struct Ask<'a> {
     pub kept: Option<&'a Kept>,
     /// 同一把**结果键**下的全部外发，先后不论。不能只取同一把发送键的：换了模型、换了服务商，
     /// 靠它才认得出上一次结果不明。
+    ///
+    /// 换了分窗、改了稿的那几次，结果键也不同，由 [`guard`](crate::guard) 照步骤号另找，用同一套另判一遍。
     pub sent: &'a [Sent],
     /// 编辑看过说明、同意重发的那几次。
     pub agreed: &'a [AttemptId],
@@ -70,7 +72,7 @@ pub struct Kept {
 pub struct Sent {
     pub attempt: AttemptId,
     pub task: TaskId,
-    /// 发送键也一样。按 `SendKey` 比，不管登记时用的是原来的键，还是重发时另起的那一个。
+    /// 发送键也一样。重发不另起一个键，用的还是原来那一个。
     pub same_send: bool,
     pub stage: AttemptStage,
     /// 有了回执的才有。该有而没有的，当作结果不明。
@@ -93,6 +95,8 @@ pub enum Answer {
     Taken,
     /// 取用不了：格式不对。没能存成结果的都写它，不然会一直叫人再取。
     Malformed,
+    /// 取用不了，可是编辑后来点过“继续试”：不再取它，也不再算进重问过几次。
+    Passed,
 }
 
 /// 判下来怎么办。
@@ -110,9 +114,8 @@ pub enum Verdict {
     },
     /// 可以发。
     Send {
-        /// 替哪一次重发，登记时照着写明，并另起一个键：原来的键多半占着，发送账不给登记
-        /// （见 `ai7_model::send::may_register`）。发送键加上替的是哪一次，就不会和以前的撞。
-        /// 空着的，原来的键一定登记得上。
+        /// 替哪一次重发。不另起一个键：登记时用原来的发送键，次数加一，把它写进 `attempts.resends`。
+        /// 不写明，发送账不给登记；空着的，一定登记得上。
         resends: Option<AttemptId>,
         /// 有旧结果而没有用上的，为什么。
         not_reused: Option<Refused>,
@@ -146,7 +149,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
         Old::Missing => (None, false),
         Old::Good => return Verdict::Reuse,
         Old::Wrong(refused) => return Verdict::Refused(refused),
-        Old::Edited => (Some(STALE), false),
+        Old::Edited => (Some(NEEDS_UPDATE), false),
         Old::Void(why) => (why, true),
     };
 
@@ -173,7 +176,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
     let mut agreed = None;
     for one in &sent {
         let Some(why) = one.unclear() else { continue };
-        if !ask.agreed.contains(&one.attempt) {
+        if !one.same_send || !ask.agreed.contains(&one.attempt) {
             return Verdict::Refused(Refused::told(Denial::ResultUnknown, why));
         }
         agreed = agreed.or(Some(one.attempt));
@@ -184,7 +187,18 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
             attempt: one.attempt,
         };
     }
-    for one in sent.iter().filter(|one| one.same_send && one.answered()) {
+    // 同意只管仍在等处理的原请求。迟到的回执可以取，不能再据此登记一次。
+    if !ask.agreed.is_empty() && agreed.is_none() {
+        return Verdict::Refused(Refused::told(
+            Denial::ResultUnknown,
+            GapWhy::ResultUnknown {},
+        ));
+    }
+    for one in sent.iter().filter(|one| {
+        one.answered()
+            && (one.same_send
+                || (one.answer == Answer::Taken && one.outcome == Some(SendOutcome::Truncated)))
+    }) {
         if one.task == ask.task
             && let Some(refused) = one.no_use_asking(ask.sent)
         {
@@ -206,7 +220,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
 }
 
 /// 开工时冻结的授权，现在还作不作数。对不上的，旧结果不能用，也不能发。
-fn still_granted(frozen: &Grant, now: &Grant) -> Result<(), Refused> {
+pub(crate) fn still_granted(frozen: &Grant, now: &Grant) -> Result<(), Refused> {
     if frozen.revocation != now.revocation {
         return Err(Refused::told(Denial::RolledBack, GapWhy::RolledBack {}));
     }
@@ -238,7 +252,8 @@ impl Kept {
     }
 }
 
-const STALE: Refused = Refused::unsaid(Denial::StaleResult);
+const NEEDS_UPDATE: Refused = Refused::told(Denial::StaleResult, GapWhy::OldNotUpdated {});
+const MUST_REDO: Refused = Refused::told(Denial::StaleResult, GapWhy::MustRedo {});
 
 /// 旧结果怎么样。
 enum Old {
@@ -263,9 +278,11 @@ fn old(ask: &Ask<'_>) -> Old {
     }
     match (kept.same_key, kept.standing) {
         // 还没有比过：先在本机比，不花钱，比完再来。
-        (false, None) => return Old::Wrong(STALE),
+        (false, None) => {
+            return Old::Wrong(Refused::told(Denial::StaleResult, GapWhy::NotCompared {}));
+        }
         // 该照改动更新，却原样又问一遍：要换成带 `update` 的问法。
-        (true, Some(Standing::Update)) => return Old::Wrong(STALE),
+        (true, Some(Standing::Update)) => return Old::Wrong(NEEDS_UPDATE),
         _ => {}
     }
     let void = if kept.rolled_back {
@@ -273,12 +290,12 @@ fn old(ask: &Ask<'_>) -> Old {
     } else if !kept.scope.0.is_subset(&ask.frozen.scope.0) {
         Refused::told(Denial::OutsideGrant, GapWhy::OutsideGrant {})
     } else if kept.valid_until.is_some_and(|until| ask.at >= until) {
-        STALE
+        Refused::told(Denial::StaleResult, GapWhy::SourceStale {})
     } else {
         match kept.standing {
-            Some(Standing::Redo) => STALE,
+            Some(Standing::Redo) => MUST_REDO,
             // 正文以外凭的东西也变了：没有改过的段落一样要重查，裁剪看不出来。
-            Some(Standing::Update) if kept.grounds != ask.grounds => STALE,
+            Some(Standing::Update) if kept.grounds != ask.grounds => MUST_REDO,
             // 要更新的不看位置：改过的段落里那几条本来就指不准，反正要重查。
             Some(Standing::Update) => return Old::Edited,
             _ if !kept.placed => Refused::told(Denial::StaleResult, GapWhy::Unplaced {}),
@@ -309,7 +326,7 @@ impl Sent {
     }
 
     /// 服务商受理了，也答了：完整的，或者写到上限的半截。
-    fn answered(&self) -> bool {
+    pub(crate) fn answered(&self) -> bool {
         self.stage == AttemptStage::Received
             && matches!(
                 self.outcome,
@@ -330,7 +347,7 @@ impl Sent {
             && match self.answer {
                 Answer::Unread => true,
                 Answer::Taken => lost,
-                Answer::Malformed => false,
+                Answer::Malformed | Answer::Passed => false,
             }
     }
 
