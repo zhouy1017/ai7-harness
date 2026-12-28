@@ -99,4 +99,5 @@ def main() -> None:
         raise SystemExit(__doc__)
 
 
-main()
+if __name__ == "__main__":
+    main()

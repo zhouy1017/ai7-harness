@@ -68,6 +68,9 @@ CREATE TABLE work_orders (
     task TEXT NOT NULL REFERENCES tasks,
     -- 任务里的哪一张，如 check-3。
     key TEXT NOT NULL,
+    -- 在计划里排第几，从 0 数。读工单照它排（ORDER BY place, key）：只按 key 排，check-10 会到 check-3 前面；
+    -- 行号合并以后会乱。重排计划时，还没做完的跟着改。两台电脑各自加过单的，合并以后会有并列的。
+    place INTEGER NOT NULL CHECK (place >= 0),
     -- 哪种工作，协议的 WorkKind。
     kind TEXT NOT NULL,
     -- 对着哪本稿件、哪一章、哪条标记、哪份文档做，写它的号；是哪一样看 body 里的 target。

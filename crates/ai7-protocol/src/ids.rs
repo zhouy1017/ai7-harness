@@ -139,6 +139,42 @@ ids! {
     AsideId;
     /// 一个审阅方案。
     SchemeId;
+    /// 一套评估方案：打哪些分、按什么口径打。
+    EvaluationId;
+    /// 一次设为发稿版本。
+    FinalId;
+    /// 一版图书交付包。
+    DeliveryId;
+    /// 出版以后的一条维护记录。
+    MaintenanceId;
+    /// 一份规范文件。
+    NormId;
+    /// 一张字表。
+    WordListId;
+    /// 一篇范例。
+    ExampleId;
+    /// 一份还没有存成版本的技能。
+    SkillDraftId;
+    /// 一条等编辑确认的规则建议。
+    SuggestionId;
+    /// AI7 学到的一条习惯。
+    HabitId;
+    /// 一次新旧对照。
+    ComparisonId;
+    /// 一张升级卡。
+    CardId;
+    /// 一条旧卷更正。
+    CorrectionId;
+    /// 作者在返稿里留的一条批注或修订。
+    ReturnedNoteId;
+    /// 和作者说好的一件事。
+    AgreementId;
+    /// 工作区里的一段对话。
+    ConversationId;
+    /// 对话里的一条：谁说的话，或者做的一步。
+    TurnId;
+    /// 工作区里等编辑同意的一条修改建议。
+    ProposalId;
     /// 一次长操作。
     OperationId;
     /// 一次请求。重发时换新的。
@@ -151,4 +187,22 @@ ids! {
     LibraryId;
     /// 服务进程的代号。每次启动换新的，前端靠它丢掉上一个进程的事件。
     ServiceEpoch;
+}
+
+/// 不属于哪本书的活（译本社的资料、转技能、跨书归纳）记在这一本里：一本固定编号、正文空着的书，
+/// 任务、外发和防重照别的书一样做。书目、计数、合并的清单里都不出现它。
+macro_rules! house {
+    ($($name:ident = $last:literal;)+) => {$(
+        impl $name {
+            pub const HOUSE: Self =
+                Self(uuid::Uuid::from_u128(0x0a17_0000_0000_4000_8000_0000_0000_0000 + $last));
+        }
+    )+};
+}
+
+house! {
+    BookId = 1;
+    ManuscriptId = 2;
+    RoundId = 3;
+    VersionId = 4;
 }

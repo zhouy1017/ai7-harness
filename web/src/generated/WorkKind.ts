@@ -3,6 +3,6 @@
 /**
  * 工作类别。工单按它分派，防重键按它认是不是同一件事，所以是定死的几种，换个说法造不出新的。
  *
- * 这里是 R3 要做的几种，后面的随做随加。
+ * R3、R4 要做的都在这里。
  */
-export type WorkKind = "local_check" | "recheck" | "close_check" | "scan" | "deep_read" | "reconcile" | "report" | "rewrite_selection" | "ask" | "set_standard" | "build_archive" | "rewrite_comments" | "derived_document" | "plan";
+export type WorkKind = "local_check" | "recheck" | "close_check" | "scan" | "deep_read" | "reconcile" | "report" | "rewrite_selection" | "ask" | "fact_check" | "compare_document" | "compare_volumes" | "sample_review" | "set_standard" | "build_archive" | "rewrite_comments" | "derived_document" | "plan" | "series_archive" | "translate" | "arrange_words" | "draft_skill" | "learn" | "converse";

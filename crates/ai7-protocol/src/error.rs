@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ids::{MarkId, ParagraphId, TaskId},
+    ids::{AccountId, MarkId, ParagraphId, RoundId, SeriesId, TaskId},
     message::{Area, DataVersion},
     ops::{documents::DocumentAt, marks::ModelTier},
     work::order::Need,
@@ -75,6 +75,26 @@ pub enum ErrorKind {
     AsideRefused(AsideRefused),
     /// 设置不能这样改，原来的不变。
     SettingsRefused(SettingsRefused),
+    /// 交付包没有准备成、导出成，什么也没有留下。
+    DeliveryRefused(DeliveryRefused),
+    /// 这份规范文件、资料、字表或范例收不进来，什么也没有留下。
+    MaterialRefused(MaterialRefused),
+    /// 技能不能这样收、这样存，原来的不变。
+    SkillRefused(SkillRefused),
+    /// 规则建议、习惯不能这样改，原来的不变。
+    LearningRefused(LearningRefused),
+    /// 不能换过去、退回去，现在用的不变。
+    ReleaseRefused(ReleaseRefused),
+    /// 书系不能这样改，原来的不变。
+    SeriesRefused(SeriesRefused),
+    /// 返稿不能这样收，稿件没有动。
+    ReturnedRefused(ReturnedRefused),
+    /// 官方客户端现在做不了这一步。
+    ClientRefused(ClientRefused),
+    /// 开发者模式里的东西现在不给看。
+    InspectRefused(InspectRefused),
+    /// 工作区里现在不能这样做。
+    TalkRefused(TalkRefused),
 }
 
 macro_rules! reasons {
@@ -112,6 +132,10 @@ reasons! {
         FindingsChanged { base: DataVersion, current: DataVersion },
         DocumentsChanged { base: DataVersion, current: DataVersion },
         SettingsChanged { base: DataVersion, current: DataVersion },
+        MaterialsChanged { base: DataVersion, current: DataVersion },
+        SkillsChanged { base: DataVersion, current: DataVersion },
+        LearningChanged { base: DataVersion, current: DataVersion },
+        TalksChanged { base: DataVersion, current: DataVersion },
         /// 撤销用：正文或者标记变了，最后一步可能已经不是看到的那一步。
         HistoryChanged { base: DataVersion, current: DataVersion },
     }
@@ -154,6 +178,43 @@ reasons! {
         Scheme,
         /// 模型账号。
         Account,
+        /// 评估方案。
+        Evaluation,
+        /// 这一次发稿。
+        FinalVersion,
+        /// 这一版交付包。
+        Delivery,
+        /// 出版以后的维护记录。
+        Maintenance,
+        /// 规范文件。
+        Norm,
+        /// 规范文件里的条款。
+        Clause,
+        WordList,
+        Material,
+        Example,
+        Skill,
+        SkillDraft,
+        /// 规则建议。
+        Suggestion,
+        Habit,
+        /// 对照单。
+        Comparison,
+        /// 升级卡。
+        Card,
+        Series,
+        /// 两卷对不上的一处。
+        Conflict,
+        /// 返稿里作者留的一条。
+        Note,
+        /// 和作者说好的一件事。
+        Agreement,
+        /// 核查的一条断言。
+        Claim,
+        Conversation,
+        /// 工作区里的一条修改建议。
+        Proposal,
+        WorkFile,
     }
     MarkRefused {
         /// 位置待确认，不能套用。先重新定位。
@@ -350,6 +411,18 @@ reasons! {
         NothingToDo,
         /// 稿件换了一稿，这个任务做的是以前那一稿，不能接着做。
         DraftReplaced,
+        /// 这一种要用全书资料，这本书还没有，先做一次全面审阅。
+        NoArchive,
+        /// 没有能用的联网搜索：没有配搜索服务，选的模型也不自带。
+        NoSearch,
+        /// 审阅方案里有停用、删了或者换过版本的技能，还没有选怎么办。写着是哪几项。
+        ChooseSkills { skills: Vec<String> },
+        /// 恢复、导入带来的接口地址还没有核对过，密钥不发过去。
+        AddressUnconfirmed { account: AccountId },
+        /// 选的那家官方客户端没有证明过工具全关，稿件不发给它。
+        ToolsNotProvenOff,
+        /// 这件事由软件自己在空闲时做，不从页面上开始。
+        ServiceOnly,
     }
     DocumentRefused {
         /// AI 正在写这一篇，写完以前不收新的要求，也不收手改。
@@ -366,6 +439,10 @@ reasons! {
         FromOldVersion,
         /// 没有手改，不用存成一版。
         NothingChanged,
+        /// 进过交付包，不能删，只能归档。
+        InPackage,
+        /// 要动的那一条已经不在了：合并、拆开过，或者重写掉了。
+        EntryGone,
     }
     AsideRefused {
         /// 对着的那段原文变了。
@@ -382,6 +459,131 @@ reasons! {
         UnknownRoute,
         /// 填的地址不是一个能用的网址。
         BadAddress,
+        /// 这一家搜索服务还设着默认或者备用。
+        ServiceInUse,
+        /// 认不得这一家搜索服务。
+        UnknownService,
+        /// 几个账号不是同一家、同一站点、同样计费的，不能放进一个轮换池。
+        PoolDiffers,
+        /// 随软件带的，不能改、不能删。先另存一份。
+        BuiltIn,
+        /// 正设成默认，不能停用、不能删。先换一个默认的。
+        StillDefault,
+    }
+    DeliveryRefused {
+        /// 还没有设发稿版本。
+        NoFinal,
+        /// 一项也没有勾。
+        NothingChosen,
+        /// 有几处会泄底。
+        Spoiler { places: u32 },
+        /// 看过以后，稿件或者文档又变了。
+        Changed,
+        /// 有几处引文、人名、数字和稿件对不上。
+        CheckFailed { places: u32 },
+    }
+    MaterialRefused {
+        /// 是扫描件，没有文字。
+        Scanned,
+        /// 读出来的是乱码。
+        Garbled,
+        Damaged,
+        /// 有密码。
+        Encrypted,
+        TooLarge { limit_mb: u32 },
+        /// 认不得这种文件。
+        Unsupported,
+        /// 里面没有文字。
+        Empty,
+    }
+    SkillRefused {
+        /// 标出来的还有几处没有看。
+        NotSeen { places: u32 },
+        /// 随软件带的，不能改、不能删，可以抄一份再改。
+        BuiltIn,
+        /// 已经有同名的一项。
+        NameTaken,
+        /// 不合技能的写法：缺名字、缺说明，或者要的比准许的多。
+        NotValid,
+        /// 里面没有能读的文字。
+        NotText,
+        TooLarge { limit_mb: u32 },
+        /// 不是公开的代码托管网址。
+        BadAddress,
+        /// 那个网址连不上，或者没有东西。
+        NotReached,
+        /// 还有一个问题等编辑回答。
+        NeedsAnswer,
+    }
+    LearningRefused {
+        /// 已经定过了，或者程序收回了。
+        AlreadyDecided,
+        /// 学习关着，或者这本书排除在外。
+        Off,
+    }
+    ReleaseRefused {
+        /// 过期了，要重新比。
+        Expired,
+        /// 现在用的已经换过。`current` 是第几代。
+        Moved { current: u32 },
+        /// 要另外授权的几样没有都同意。
+        NeedsGrant,
+        /// 还没有比过，或者样本不够。
+        NotCompared,
+        /// 没有上一次可以退。
+        NothingBefore,
+    }
+    SeriesRefused {
+        /// 这本书已经在别的书系里，一本书只在一个书系。
+        InAnother { series: SeriesId },
+        /// 这本书不在这个书系里。
+        NotAMember,
+        /// 这一卷没有稿件，只有以前的资料。
+        NoText,
+        /// 这个卷次已经有一卷了。
+        VolumeTaken,
+        /// 两卷都还在编，谁也不能当依据。
+        NotFinal,
+    }
+    ReturnedRefused {
+        /// 这份文件收过了，就是这一稿。
+        SameFile { round: RoundId },
+        /// 编辑还没有看过“撤销记录会清空”的说明。
+        HistoryNotConfirmed,
+        /// 这本书还没有稿件，没有可以比的。
+        NothingBefore,
+    }
+    ClientRefused {
+        /// 有几个任务正在用它。
+        Busy { tasks: u32 },
+        NotInstalled,
+        NotSignedIn,
+        /// 现在登录的已经不是原来那个账号。
+        SignedInChanged,
+        /// 已经开着一个登录，等它登完或者取消。
+        AlreadySigningIn,
+        /// 看过以后计划变了，要重新看。
+        PlanChanged,
+        /// 这一种装法 AI7 不能替编辑做。
+        ByHand,
+        /// 它自己的安装、登录或者试用没有成。
+        Failed,
+        /// 版本太旧，不能用。
+        TooOld,
+    }
+    InspectRefused {
+        /// 开发者模式关着。
+        DeveloperOff,
+    }
+    TalkRefused {
+        /// 上一句还在做。
+        Running { task: TaskId },
+        /// 这段对话收起来了。
+        Archived,
+        /// 这几条已经处理过了。
+        AlreadySettled,
+        /// 对着的那段原文变了。
+        SourceChanged,
     }
 }
 
@@ -443,6 +645,10 @@ pub enum NextStep {
     SeeTask,
     /// 先看发送记录，再决定要不要重发。
     SeeSends,
+    /// 去设置里配联网搜索。
+    SetUpSearch,
+    /// 去做一次全面审阅。
+    StartReview,
 }
 
 /// 错误影响的范围。
@@ -498,7 +704,30 @@ impl From<ErrorKind> for ServiceError {
                 | NotFound::Document
                 | NotFound::Aside
                 | NotFound::Scheme
-                | NotFound::Account,
+                | NotFound::Account
+                | NotFound::Evaluation
+                | NotFound::FinalVersion
+                | NotFound::Delivery
+                | NotFound::Maintenance
+                | NotFound::Norm
+                | NotFound::Clause
+                | NotFound::WordList
+                | NotFound::Material
+                | NotFound::Example
+                | NotFound::Skill
+                | NotFound::SkillDraft
+                | NotFound::Suggestion
+                | NotFound::Habit
+                | NotFound::Comparison
+                | NotFound::Card
+                | NotFound::Series
+                | NotFound::Conflict
+                | NotFound::Note
+                | NotFound::Agreement
+                | NotFound::Claim
+                | NotFound::Conversation
+                | NotFound::Proposal
+                | NotFound::WorkFile,
             ) => (N::RefreshCompare, false, S::Window),
             K::NotFound(_) => (N::Dismiss, false, S::Window),
             K::MarkRefused(MarkRefused::HiddenText) => (N::Dismiss, false, S::Request),
@@ -571,9 +800,18 @@ impl From<ErrorKind> for ServiceError {
                     T::AlreadyRunning { .. } => N::SeeTask,
                     T::PlanMoved | T::StillRunning | T::AlreadyEnded => N::RefreshCompare,
                     T::ResendUnconfirmed { .. } => N::SeeSends,
-                    T::NoModel { .. } | T::ToolMissing { .. } => N::SetUpModel,
+                    T::NoModel { .. }
+                    | T::ToolMissing { .. }
+                    | T::AddressUnconfirmed { .. }
+                    | T::ToolsNotProvenOff => N::SetUpModel,
+                    T::NoSearch => N::SetUpSearch,
+                    T::NoArchive => N::StartReview,
                     // 确认框还开着，就在那里选；没有要做的，知道就行。
-                    T::ChooseReread | T::NothingToDo | T::DraftReplaced => N::Dismiss,
+                    T::ChooseReread
+                    | T::ChooseSkills { .. }
+                    | T::NothingToDo
+                    | T::DraftReplaced
+                    | T::ServiceOnly => N::Dismiss,
                 };
                 (next, false, S::Task)
             }
@@ -581,18 +819,73 @@ impl From<ErrorKind> for ServiceError {
                 use DocumentRefused as D;
                 let next = match reason {
                     D::Writing { .. } => N::SeeTask,
-                    D::Moved { .. } => N::RefreshCompare,
+                    D::Moved { .. } | D::EntryGone => N::RefreshCompare,
                     D::QuoteNotFound { .. }
                     | D::Spoiler { .. }
                     | D::RiskNotReviewed
                     | D::FromOldVersion
-                    | D::NothingChanged => N::Dismiss,
+                    | D::NothingChanged
+                    | D::InPackage => N::Dismiss,
                 };
                 (next, false, S::Window)
             }
             K::AsideRefused(AsideRefused::NotARewrite) => (N::Dismiss, false, S::Request),
             K::AsideRefused(_) => (N::RefreshCompare, false, S::Window),
             K::SettingsRefused(_) => (N::Dismiss, false, S::Request),
+            K::DeliveryRefused(DeliveryRefused::Changed) => (N::RefreshCompare, false, S::Window),
+            K::DeliveryRefused(_) => (N::Dismiss, false, S::Request),
+            K::MaterialRefused(_) => (N::ChooseAnotherFile, false, S::Request),
+            K::SkillRefused(reason) => {
+                use SkillRefused as R;
+                let (next, retryable) = match reason {
+                    R::NotReached => (N::Retry, true),
+                    R::NotText | R::TooLarge { .. } => (N::ChooseAnotherFile, false),
+                    R::NotSeen { .. }
+                    | R::BuiltIn
+                    | R::NameTaken
+                    | R::NotValid
+                    | R::BadAddress
+                    | R::NeedsAnswer => (N::Dismiss, false),
+                };
+                (next, retryable, S::Request)
+            }
+            K::LearningRefused(LearningRefused::AlreadyDecided) => {
+                (N::RefreshCompare, false, S::Window)
+            }
+            K::LearningRefused(LearningRefused::Off) => (N::Dismiss, false, S::Request),
+            K::ReleaseRefused(ReleaseRefused::Moved { .. }) => {
+                (N::RefreshCompare, false, S::Window)
+            }
+            K::ReleaseRefused(_) => (N::Dismiss, false, S::Request),
+            K::SeriesRefused(SeriesRefused::NotAMember) => (N::RefreshCompare, false, S::Window),
+            K::SeriesRefused(_) => (N::Dismiss, false, S::Request),
+            K::ReturnedRefused(ReturnedRefused::SameFile { .. }) => {
+                (N::ChooseAnotherFile, false, S::Request)
+            }
+            K::ReturnedRefused(ReturnedRefused::NothingBefore) => {
+                (N::ChooseAnotherBook, false, S::Request)
+            }
+            K::ReturnedRefused(ReturnedRefused::HistoryNotConfirmed) => {
+                (N::Dismiss, false, S::Request)
+            }
+            K::ClientRefused(reason) => {
+                use ClientRefused as C;
+                let (next, retryable) = match reason {
+                    C::Failed => (N::Retry, true),
+                    C::PlanChanged | C::SignedInChanged => (N::RefreshCompare, false),
+                    C::Busy { .. }
+                    | C::NotInstalled
+                    | C::NotSignedIn
+                    | C::AlreadySigningIn
+                    | C::ByHand
+                    | C::TooOld => (N::Dismiss, false),
+                };
+                (next, retryable, S::Request)
+            }
+            K::InspectRefused(_) => (N::Dismiss, false, S::Request),
+            K::TalkRefused(TalkRefused::Running { .. }) => (N::SeeTask, false, S::Window),
+            K::TalkRefused(TalkRefused::Archived) => (N::Dismiss, false, S::Window),
+            K::TalkRefused(_) => (N::RefreshCompare, false, S::Window),
         };
         Self {
             kind,
@@ -617,6 +910,10 @@ impl EditStale {
             Area::Findings => Self::FindingsChanged { base, current },
             Area::Documents => Self::DocumentsChanged { base, current },
             Area::Settings => Self::SettingsChanged { base, current },
+            Area::Materials => Self::MaterialsChanged { base, current },
+            Area::Skills => Self::SkillsChanged { base, current },
+            Area::Learning => Self::LearningChanged { base, current },
+            Area::Talks => Self::TalksChanged { base, current },
         }
     }
 }

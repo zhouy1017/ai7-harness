@@ -96,9 +96,9 @@ fn listed_machine() -> Machine {
     machine.edit(0, &rows::book(0, "自拟"));
     machine.edit(
         0,
-        r#"INSERT INTO work_orders (task, key, kind, target, state, body, receipt) VALUES
-               ('任务0', 'check-9', 'close_check', '章0', 'done_with_gaps', '{}', '{"ending":{"gaps":[{},{}]}}'),
-               ('等额度0', 'check-1', 'close_check', '章0', 'waiting', '{}', NULL)"#,
+        r#"INSERT INTO work_orders (task, key, place, kind, target, state, body, receipt) VALUES
+               ('任务0', 'check-9', 8, 'close_check', '章0', 'done_with_gaps', '{}', '{"ending":{"gaps":[{},{}]}}'),
+               ('等额度0', 'check-1', 0, 'close_check', '章0', 'waiting', '{}', NULL)"#,
     );
     relist(&machine);
     machine

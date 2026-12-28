@@ -12,6 +12,7 @@ CREATE TABLE findings (
     category TEXT NOT NULL,
     -- 依据哪个稿件版本。
     version TEXT NOT NULL,
+    -- 空着有两种，看 paragraph：有段号的，在第一章以前；段号也空着的，没能定位，说不出是哪一章。
     chapter TEXT,
     -- 有 quote 的，这几样是程序回稿件核对过的位置和原文。没有 quote 就是没能定位：起止也空着，段号写的是大概在
     -- 哪一段，说不出的也空着。模型抄的原文不冒充，写在 reason 里。
@@ -155,7 +156,8 @@ CREATE TABLE asides (
     edited TEXT,
     -- 上面那份存过几次，每存一次加一。存的时候带着看到的次数来，对不上就是别处先存了，不盖掉。不算内容。
     edits INTEGER NOT NULL DEFAULT 0,
-    -- 采用后成了哪条标记，或者什么时候丢弃的。只能有一样，定了就不再改。丢弃的不再列出来。
+    -- 采用后成了哪条标记，或者什么时候丢弃的，只能有一样。丢弃的不再列出来，也不能再改。采用的不能换成另一条
+    -- 标记；编辑撤销了采用，adopted 改回空，这一份照旧能改、能采用、能丢弃。
     adopted TEXT,
     discarded_at INTEGER,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -180,7 +182,10 @@ WHEN (OLD.id, OLD.kind, OLD.task, OLD.paragraph, OLD.range_start, OLD.range_end,
         NEW.quote, NEW.asked, NEW.answer)
     OR ((OLD.adopted IS NOT NULL OR OLD.discarded_at IS NOT NULL)
         AND (OLD.edited, OLD.adopted, OLD.discarded_at)
-            IS NOT (NEW.edited, NEW.adopted, NEW.discarded_at))
+            IS NOT (NEW.edited, NEW.adopted, NEW.discarded_at)
+        -- 撤销采用：只把 adopted 改回空，别的都不动。
+        AND (OLD.adopted IS NULL
+            OR (OLD.edited, NULL, OLD.discarded_at) IS NOT (NEW.edited, NEW.adopted, NEW.discarded_at)))
 BEGIN SELECT RAISE(ABORT, 'a draft is edited until it is adopted or discarded'); END;
 CREATE TRIGGER asides_stay BEFORE DELETE ON asides
 BEGIN SELECT RAISE(ABORT, 'asides stay'); END;

@@ -5,7 +5,8 @@ CREATE TABLE repeat_guard_keys (
     key TEXT PRIMARY KEY,
     -- 这件事做过没有。换了服务商和模型，发送键不同，它还一样：上次结果不明的，靠它认出来。
     result_key TEXT NOT NULL,
-    -- 键里的各项（JSON）。没有账号，没有任务号，稿件只有摘要。
+    -- 键里的各项（JSON）。没有账号，没有任务号，稿件只有摘要。用途（问的是哪件事）、范围（稿件的哪几处）和
+    -- 有效期（凭的来源管到什么时候）也在里面：减去以前核过的地方时，靠这三样找，没有另外的列。
     body TEXT NOT NULL,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
     format INTEGER NOT NULL DEFAULT 1
@@ -28,8 +29,8 @@ CREATE TABLE attempts (
     send_key TEXT NOT NULL REFERENCES repeat_guard_keys (key),
     -- 同一个键第几次，从 1 数，重启不归零。
     number INTEGER NOT NULL CHECK (number > 0),
-    -- 替哪一次重发的：那次结果不明，编辑看过说明同意再发；或者那次的应答格式坏，原样重问。
-    -- 登记的时候写下，不等于替成了：替成了没有，看 attempts_replaced。
+    -- 替哪一次重发的：那次结果不明，编辑看过说明同意再发；那次的应答格式坏，原样重问；或者那次做成了，
+    -- 编辑选了全部重读，要再做一遍。登记的时候写下，不等于替成了：替成了没有，看 attempts_replaced。
     resends TEXT,
     -- 哪一步发的，和当时的进程代号。
     step TEXT NOT NULL,
@@ -52,6 +53,8 @@ CREATE TABLE attempts (
     -- 它的原话里可能夹着书稿文字。
     note TEXT,
     at INTEGER NOT NULL DEFAULT (unixepoch()),
+    -- 等到结局的时刻，和 outcome 同一次写：哪一刻得知重置时间、到点以后有没有进展，都照它。空着的是还没有结局
+    -- 的、取消了的，和当时没有谁在等的：重启接手、装进备份包时才算成结果不明，不替它编一个时刻。
     received_at INTEGER,
     format INTEGER NOT NULL DEFAULT 1,
     -- 回执全文（JSON），里面有模型写的字，按书稿文字对待。很长，放在最后，数数时不用读到它。
@@ -135,10 +138,13 @@ WHEN OLD.delivery <> 'waiting'
 BEGIN SELECT RAISE(ABORT, 'a subscription is settled once'); END;
 
 -- 额度到点自动继续。和“明确没有受理”的那次回执在同一个事务里写。
+-- 哪一次外发是探路不另记，重启接手时照着找：同一个任务的步骤发的、process 和这里记着的一样、比 attempt 那一次
+-- 更晚（看 seq）的最近一次。找不到，就是还没有登记过。
 CREATE TABLE recovery_plans (
     id TEXT PRIMARY KEY,
     task TEXT NOT NULL REFERENCES tasks,
-    -- 哪一次被拒的。重置时间只从它的回执里来。
+    -- 哪一次被拒的。重置时间只从它的回执里来，得知重置时间的时刻就是它的 received_at。又被拒、按新时间改期的，
+    -- 换成新的那一次。
     attempt TEXT NOT NULL REFERENCES attempts (id),
     -- 额度池，或者官方客户端的哪个登录。
     pool TEXT NOT NULL,

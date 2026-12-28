@@ -9,7 +9,10 @@ use crate::{
     handshake::{Heartbeat, Hello, Refused, Welcome},
     ids::{BookId, FileToken, OperationId, RequestId, ServiceEpoch, WriteId},
     operation::Operation,
-    ops::{ActData, ActOp, ReadData, ReadOp, WriteOp, tasks::TaskSummary},
+    ops::{
+        ActData, ActOp, ReadData, ReadOp, WriteOp, clients::OperationOutput, tasks::TaskSummary,
+        workspace::TalkPiece,
+    },
 };
 
 /// 客户端发给服务的消息。
@@ -183,7 +186,8 @@ pub struct PartitionVersion {
 }
 
 named! {
-    /// 数据按什么分区。书目和设置只有本社一份；规则、任务本社和每本书各有一份，其余每本书一份。
+    /// 数据按什么分区。书目和设置只有本社一份；规则、任务、资料、技能和学习本社和每本书各有一份，
+    /// 其余每本书一份。
     ///
     /// 恢复和合并按 `ALL` 把每个分区的版本号都往前推，所以加一个分区不用另外登记。
     Area {
@@ -203,8 +207,16 @@ named! {
         Findings,
         /// 文档。
         Documents,
-        /// 设置：账号、三档、审阅方案和几个开关。
+        /// 设置：账号、三档、审阅方案、评估方案、搜索服务和几个开关。
         Settings,
+        /// 资料、规范文件和范例。
+        Materials,
+        /// 技能的草稿、各版和启用。
+        Skills,
+        /// 规则建议、习惯、对照和升级卡。
+        Learning,
+        /// 工作区的对话、工作文件和修改建议。
+        Talks,
     }
 }
 
@@ -234,4 +246,8 @@ pub enum EventBody {
     /// 一个任务的进度或状态变了，带着它现在的样子。和“数据变化”分开：做得快的时候一秒几条，
     /// 不必为它重读清单。清单里增减了任务、换了组，另有“任务”分区的数据变化。
     Task(TaskSummary),
+    /// 安装、登录官方客户端时，它说的一行，遮过的。漏了几行不碍事，结果看那一次操作的回话。
+    Output(OperationOutput),
+    /// 工作区里 AI7 边写边推的一截。不算数，写完以“工作区”分区里读到的为准。
+    Talk(TalkPiece),
 }

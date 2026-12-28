@@ -1,7 +1,7 @@
 //! 档案里要让程序对账的五种条目：事实、事件、未决线索、泄底、归并决定。
 //!
 //! 字段照 `docs/0.9/research/00-selection-proposal.md` 的 A11、A12，和 `ai7-archive` 算账用的类型一项对一项。
-//! 普通模式不给编辑看档案，所以没有读操作，也不生成前端类型。
+//! 普通模式不展示档案。跨章更正只引用称呼的位置 MentionKey。
 //! 取不到的写“不明”：`None`，或者枚举里的 `Unknown`。
 
 use serde::{Deserialize, Serialize};
@@ -114,7 +114,9 @@ pub struct Place {
 }
 
 /// 章条目里的一个人：哪一章、这一章里的第几个。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ts_rs::TS,
+)]
 #[serde(deny_unknown_fields)]
 pub struct MentionKey {
     pub chapter: ChapterId,

@@ -472,9 +472,10 @@ const REVOKED: &str = "SELECT id, kind, target, reason, at, format FROM revocati
 /// 备份以后在这台上撤回过的，恢复以后仍算撤回，从头处理，每本书都排上待修。指着撤回了的包的指针换掉：换成
 /// 这台上现在用着的那个，它要的东西一起带过去；没有就用备份里最近一个没有撤回的，再没有就停用。
 ///
-/// 现在的库坏了，读得出几条算几条，不能为了它们恢复不成。
+/// 现在的库坏了，读得出几条算几条，不能为了它们恢复不成。没有坏、只是这会儿读不了的要报错：少一条，撤回过的就
+/// 又能用了。
 fn keep_revoked(library: &Path, here: &Path) -> Result<(), ServiceError> {
-    let (revoked, _) = read_rows(here, REVOKED);
+    let (revoked, _) = salvage(here, REVOKED)?;
     if revoked.rows.is_empty() {
         return Ok(());
     }
@@ -502,9 +503,12 @@ fn keep_revoked(library: &Path, here: &Path) -> Result<(), ServiceError> {
     if stale.is_empty() {
         return Ok(());
     }
-    let (in_use, _) = read_rows(here, "SELECT purpose, bundle FROM recipe_pointers");
-    // 带不过来就不用它，后面往回找。
-    let _ = merge::bring_bundles(library, here);
+    let (in_use, _) = salvage(here, "SELECT purpose, bundle FROM recipe_pointers")?;
+    match merge::bring_bundles(library, here) {
+        // 坏了，带不过来：不用它，后面往回找。
+        Err(error) if !spoiled(here, &error) => return Err(or_in_use(here, error)),
+        _ => {}
+    }
     let switch = || -> rusqlite::Result<()> {
         connection.execute_batch("BEGIN")?;
         for purpose in &stale {
@@ -560,6 +564,17 @@ fn read_rows(path: &Path, select: &str) -> (Rows, rusqlite::Result<()>) {
     };
     let whole = read();
     (found, whole)
+}
+
+/// 现在的库里的几行，另说读全了没有。真的坏了，读得出几行算几行；没有坏、只是这会儿读不了的要报错，不能当成
+/// 没有。
+fn salvage(path: &Path, select: &str) -> Result<(Rows, bool), ServiceError> {
+    let (rows, whole) = read_rows(path, select);
+    match whole.map_err(unreadable) {
+        Ok(()) => Ok((rows, true)),
+        Err(error) if spoiled(path, &error) => Ok((rows, false)),
+        Err(error) => Err(or_in_use(path, error)),
+    }
 }
 
 /// 把读来的行加进一张表。
@@ -707,8 +722,12 @@ impl Package {
             });
             if good.is_ok_and(|id| id == book.id.to_string()) {
                 let step = Step::Preparing { done: total, total };
-                // 本社库读不出来也留：包里的书目照样列着这本书。
-                let entries = view(dir.library(), self, None).ok();
+                let entries = match view(dir.library(), self, None) {
+                    Ok(entries) => Some(entries),
+                    // 本社库坏了也留：包里的书目照样列着这本书。
+                    Err(error) if spoiled(&dir.library(), &error) => None,
+                    Err(error) => return Err(or_in_use(&dir.library(), error)),
+                };
                 keep_entry(&staging.library(), entries.as_deref(), book.id)?;
                 copy_database(&current, &staging.book(book.id), on, step)?;
                 books += 1;
@@ -777,11 +796,12 @@ impl Package {
         staging.take_book(self, book, on, Step::Preparing { done, total: 1 })?;
         keep_originals(shelf, self)?;
         if alone {
+            let tasks = self.listed(book)?;
+            // 能叫停的最后一处。下面就往现在的本社库里写了，叫停的话说的是什么都没有写。
+            report(on, Step::Preparing { done: 1, total: 1 })?;
             self.register_originals(shelf, book)?;
             // 换以前先排上：做到一半断了，只会多修一遍，不会漏。
             self.requeue_repairs(shelf, book)?;
-            let tasks = self.listed(book)?;
-            report(on, Step::Preparing { done: 1, total: 1 })?;
             // 换在那本书的写线程上做，进度收回到这里报，报完它才接着做。
             let (send, steps) = mpsc::channel();
             let say = move |step: Step| {
@@ -869,13 +889,7 @@ impl Package {
                 for one in &theirs.rows {
                     write.execute(NOTE_REVOKED, params_from_iter(one))?;
                 }
-                write.execute(
-                    "INSERT INTO repair_queue (revocation, book) SELECT id, ?1 FROM revocations WHERE 1
-                     ON CONFLICT DO UPDATE SET state = excluded.state, body = excluded.body,
-                         at = excluded.at",
-                    [book.to_string()],
-                )?;
-                Ok(())
+                requeue(write, &book.to_string())
             };
             queue().map_err(not_written)
         })
@@ -1070,17 +1084,9 @@ impl Package {
 
 /// 任务页上这本书的那几行，换成 `tasks`。
 fn relist(shelf: &Shelf, book: BookId, tasks: Rows) -> Result<(), ServiceError> {
-    shelf.library().run(move |write| {
-        let relist = || -> rusqlite::Result<()> {
-            write.execute("DELETE FROM task_list WHERE book = ?1", [book.to_string()])?;
-            let mut insert = write.prepare(&insert_into("task_list", &tasks.columns))?;
-            for row in &tasks.rows {
-                insert.execute(params_from_iter(row))?;
-            }
-            Ok(())
-        };
-        relist().map_err(not_written)
-    })
+    shelf
+        .library()
+        .run(move |write| replace_tasks(write, &book.to_string(), &tasks).map_err(not_written))
 }
 
 fn strings(connection: &Connection, sql: &str) -> Result<Vec<String>, ServiceError> {
@@ -1202,45 +1208,69 @@ fn seal_merged(path: &Path) -> Result<(), ServiceError> {
     seal().map_err(sql)
 }
 
-/// 包里缺了、现在留下来的书：书目里要有它，它用着的原件要登记着。
+/// 包里缺了、现在留下来的书：书目里要有它，它用着的原件要登记着，任务页上是它现在的任务，每一次撤回都要重新修它。
 ///
 /// `here` 是现在的本社库，读不出来的是空的：这时只能靠包里的书目。
 fn keep_entry(library: &Path, here: Option<&Path>, book: BookId) -> Result<(), ServiceError> {
-    let listed = read_only(library)
-        .and_then(|connection| {
-            connection
-                .prepare("SELECT 1 FROM books WHERE id = ?1")?
-                .exists([book.to_string()])
-        })
-        .map_err(sql)?;
-    let Some(here) = here else {
-        return if listed {
-            Ok(())
-        } else {
-            Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into())
-        };
+    let id = book.to_string();
+    let listed = |path: &Path| -> rusqlite::Result<bool> {
+        read_only(path)?
+            .prepare("SELECT 1 FROM books WHERE id = ?1")?
+            .exists([&id])
     };
-    if !listed {
+    if !listed(library).map_err(sql)? {
+        let Some(here) = here else {
+            return Err(ErrorKind::StorageFailed(StorageFailed::Unreadable).into());
+        };
         merge::restore_entry(library, here, book)?;
+    }
+    // 包里那几行是备份时的，书留下来的是现在的。现在的本社库没有列着这本书、或者坏了读不全，才用包里的。
+    let mut tasks = None;
+    if let Some(here) = here {
+        let (known, _) = salvage(here, &format!("SELECT 1 FROM books WHERE id = '{id}'"))?;
+        let select = format!("SELECT * FROM task_list WHERE book = '{id}'");
+        let (rows, whole) = salvage(here, &select)?;
+        tasks = (whole && !known.rows.is_empty()).then_some(rows);
     }
     let register = || -> rusqlite::Result<()> {
         let connection = open(library)?;
-        connection.execute(
-            "ATTACH DATABASE ?1 AS here",
-            [here.to_str().ok_or(rusqlite::Error::InvalidQuery)?],
-        )?;
-        connection.execute(
-            "INSERT OR IGNORE INTO main.original_uses
-             SELECT * FROM here.original_uses WHERE book = ?1",
-            [book.to_string()],
-        )?;
-        // 包里记着的撤回，没有给它排过的都排上。
-        connection.execute(
-            "INSERT INTO main.repair_queue (revocation, book) SELECT id, ?1 FROM main.revocations WHERE 1
-             ON CONFLICT DO NOTHING",
-            [book.to_string()],
-        )?;
-        Ok(())
+        if let Some(here) = here {
+            connection.execute(
+                "ATTACH DATABASE ?1 AS here",
+                [here.to_str().ok_or(rusqlite::Error::InvalidQuery)?],
+            )?;
+            connection.execute(
+                "INSERT OR IGNORE INTO main.original_uses
+                 SELECT * FROM here.original_uses WHERE book = ?1",
+                [&id],
+            )?;
+        }
+        if let Some(tasks) = tasks {
+            replace_tasks(&connection, &id, &tasks)?;
+        }
+        // 包里写着修过了的，说的是备份时的那一份。这一份修到哪里不知道，每一次撤回都重新排上。
+        requeue(&connection, &id)
     };
     register().map_err(sql)
+}
+
+/// 每一次撤回都给这本书重新排上待修，修过的也从头来。
+fn requeue(library: &Connection, book: &str) -> rusqlite::Result<()> {
+    library
+        .execute(
+            "INSERT INTO main.repair_queue (revocation, book) SELECT id, ?1 FROM main.revocations WHERE 1
+             ON CONFLICT DO UPDATE SET state = excluded.state, body = excluded.body, at = excluded.at",
+            [book],
+        )
+        .map(drop)
+}
+
+/// 任务页上这本书的那几行，换成 `tasks`。
+fn replace_tasks(library: &Connection, book: &str, tasks: &Rows) -> rusqlite::Result<()> {
+    library.execute("DELETE FROM main.task_list WHERE book = ?1", [book])?;
+    let mut insert = library.prepare(&insert_into("main.task_list", &tasks.columns))?;
+    for row in &tasks.rows {
+        insert.execute(params_from_iter(row))?;
+    }
+    Ok(())
 }

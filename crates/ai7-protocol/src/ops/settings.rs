@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{marks::ModelTier, tasks::TierRoute};
-use crate::{fixed::named, ids::AccountId, message::DataVersion};
+use crate::{fixed::named, ids::AccountId, message::DataVersion, work::status::QuotaWindow};
 
 /// 一条线路：哪个账号、哪个模型、多用力想。五样绑在一起，缺一样就不是同一条。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -96,6 +96,10 @@ pub struct Model {
     pub web_search: bool,
     /// 旧模型，默认收起来。
     pub legacy: bool,
+    /// 官方客户端的最低版本。接口直连没有。
+    pub min_client_version: Option<String>,
+    /// 当前版本不够时提示先升级，不能选这个模型。
+    pub upgrade_hint: Option<String>,
 }
 
 /// 设置里的全部，不多，一次给完。
@@ -159,6 +163,130 @@ pub enum SettingChange {
     Proxy {
         address: Option<String>,
     },
+}
+
+/// 几个账号轮着用：一个到了限额，换下一个。默认没有。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RotationPool {
+    /// 发起方定的号。
+    pub id: String,
+    pub on: bool,
+    /// 排在前面的先用。同一家、同一站点、同样计费的才能放在一起。
+    pub accounts: Vec<AccountId>,
+}
+
+/// 改轮换池。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePools {
+    /// “设置”分区的版本。
+    pub base: DataVersion,
+    pub change: PoolChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PoolChange {
+    /// 建一个，或者改它。有一样不同的不能放在一起，报 `SETTINGS_REFUSED` 的 `pool_differs`。
+    Save {
+        pool: RotationPool,
+    },
+    Remove {
+        pool: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RotationPools {
+    pub pools: Vec<PoolNow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PoolNow {
+    pub pool: RotationPool,
+    /// 归哪份额度查不出来的，不参加轮换。
+    pub unknown: Vec<AccountId>,
+    /// 正在等额度的，什么时候能再用。
+    pub cooling: Vec<CoolingAccount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CoolingAccount {
+    pub account: AccountId,
+    pub until: i64,
+}
+
+/// 最近看到的额度。只给人看，程序做决定不看它。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Quotas {
+    pub accounts: Vec<AccountQuota>,
+}
+
+named! {
+    /// 额度查到没有。
+    QuotaState {
+        /// 查到了。
+        Known,
+        /// 厂商未提供。
+        NotOffered,
+        /// 没有查成。
+        Failed,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AccountQuota {
+    pub account: AccountId,
+    pub state: QuotaState,
+    pub windows: Vec<QuotaLeft>,
+    /// 余额，照接口给的原样，如“12.50 元”。没有是空的。
+    pub balance: Vec<String>,
+    /// 没有查成的是为什么。
+    pub why: Option<ConnectionProblem>,
+    /// 什么时候查的。没有查过是空的。
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuotaLeft {
+    pub window: QuotaWindow,
+    /// 用了百分之几，照接口给的。没有给是空的，界面写“未知”。
+    pub used_percent: Option<String>,
+    /// 什么时候重置。
+    pub resets_at: Option<i64>,
+}
+
+/// 重新查一个账号的额度，或者重新取它的模型清单。不花钱，不发稿件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AboutAccount {
+    pub account: AccountId,
+}
+
+/// 重新取来的模型清单。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FreshModels {
+    pub models: Vec<Model>,
+    /// 清单里没有说清楚、跳过了的几个。
+    pub skipped: u32,
+}
+
+/// 恢复、导入以后，要编辑先核对的接口地址。核对以前密钥不发过去，用到它的任务不能开始。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AddressChecks {
+    pub accounts: Vec<Account>,
+}
+
+/// 编辑核对过了，以后密钥才发到这里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmAddress {
+    /// “设置”分区的版本。
+    pub base: DataVersion,
+    pub account: AccountId,
+    /// 编辑看到的那一个。和现在存着的不一样，就不算核对过。
+    pub address: String,
 }
 
 /// 测一个账号能不能用。不发稿件，也不让模型写东西。

@@ -223,9 +223,9 @@ impl Question<'_> {
                 Role::Hit => {}
                 Role::Ground => {
                     grounds.push(digest("decisive", seen));
-                    every.extend(item(seen));
+                    every.extend(item(order.work.kind(), seen));
                     if by_item.is_some_and(|by| by.asks_about(seen)) {
-                        asked.extend(item(seen));
+                        asked.extend(item(order.work.kind(), seen));
                     }
                 }
             }
@@ -327,6 +327,7 @@ fn role(seen: &Seen, rules: &BTreeSet<Digest>) -> Role {
         Seen::Standard { .. }
         | Seen::Request { .. }
         | Seen::Exemption { .. }
+        | Seen::Habit { .. }
         | Seen::Brief { .. } => Role::Asked,
         Seen::Rule { digest, .. } if rules.contains(digest) => Role::Hit,
         Seen::Rule { .. } => Role::Asked,
@@ -336,7 +337,11 @@ fn role(seen: &Seen, rules: &BTreeSet<Digest>) -> Role {
         | Seen::ChapterList { .. }
         | Seen::Person { .. }
         | Seen::Word { .. }
-        | Seen::NotFound { .. } => Role::Ground,
+        | Seen::NotFound { .. }
+        | Seen::Claim { .. }
+        | Seen::Excerpt { .. }
+        | Seen::Material { .. }
+        | Seen::Feedback { .. } => Role::Ground,
     }
 }
 
@@ -358,12 +363,19 @@ impl ByItem {
     }
 }
 
-/// 一条条问的：哪几条候选、哪几处矛盾、哪几个词，也算“问的是什么”，不然这一条会拿到另一条的答案。
+/// 一条条问的：哪几条候选、哪几处矛盾、哪几个词、哪几段资料，也算“问的是什么”，不然这一条会拿到另一条的答案。
 ///
 /// 别的工作不算：同一份报告，采纳一条建议就少凭一条发现，还是那份报告。它们里头分批判定的那一步算。
 const fn by_item(work: WorkKind) -> Option<ByItem> {
     match work {
-        WorkKind::Recheck | WorkKind::Reconcile => Some(ByItem::Batch),
+        WorkKind::Recheck
+        | WorkKind::Reconcile
+        | WorkKind::FactCheck
+        | WorkKind::CompareDocument
+        | WorkKind::CompareVolumes
+        | WorkKind::SampleReview
+        | WorkKind::Translate
+        | WorkKind::ArrangeWords => Some(ByItem::Batch),
         WorkKind::Scan => Some(ByItem::Words),
         WorkKind::LocalCheck
         | WorkKind::CloseCheck
@@ -375,17 +387,28 @@ const fn by_item(work: WorkKind) -> Option<ByItem> {
         | WorkKind::BuildArchive
         | WorkKind::RewriteComments
         | WorkKind::DerivedDocument
-        | WorkKind::Plan => None,
+        | WorkKind::Plan
+        | WorkKind::SeriesArchive
+        | WorkKind::DraftSkill
+        | WorkKind::Learn
+        | WorkKind::Converse => None,
     }
 }
 
 /// 是哪一条，不看它现在的内容。同一个词，搜到了和没搜到是同一条。
-fn item(seen: &Seen) -> Option<Digest> {
+fn item(work: WorkKind, seen: &Seen) -> Option<Digest> {
     match seen {
         Seen::Fact { fact, .. } => Some(digest("fact", fact)),
         Seen::Person { name, .. } => Some(digest("person", name)),
         Seen::Word { word, .. } | Seen::NotFound { word } => Some(digest("word", word)),
         Seen::Result { result, .. } => Some(digest("result", result)),
+        Seen::Claim { claim, .. } => Some(digest("claim", claim)),
+        // 译的、整理的就是这一段。别的工作里资料是依据：多取回一段，问的还是那一条。
+        Seen::Material { material, .. }
+            if matches!(work, WorkKind::Translate | WorkKind::ArrangeWords) =>
+        {
+            Some(digest("material", material))
+        }
         _ => None,
     }
 }

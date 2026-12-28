@@ -80,6 +80,16 @@ export const WORKS: Record<WorkKind, string> = {
   rewrite_comments: "改写批注",
   derived_document: "写文章",
   plan: "安排任务",
+  fact_check: "联网核查",
+  compare_document: "核对文档和稿件",
+  compare_volumes: "各卷对照",
+  sample_review: "抽样复核",
+  series_archive: "整理书系资料",
+  translate: "翻译资料",
+  arrange_words: "整理字表",
+  draft_skill: "拟技能草稿",
+  learn: "归纳规则建议和习惯",
+  converse: "工作区对话",
 };
 
 export const CONTENTS: Record<ContentKind, string> = {
@@ -91,6 +101,13 @@ export const CONTENTS: Record<ContentKind, string> = {
   document: "文档",
   reference: "参考资料",
   request: "你的要求",
+  queries: "检索词",
+  claims: "要核实的说法",
+  excerpts: "网页摘录",
+  whole_material: "整份资料",
+  skill_source: "外来技能的文字",
+  feedback: "你处置过的意见和理由",
+  conversation: "对话",
 };
 
 export const USAGE: Record<UsageKind, string> = {

@@ -24,7 +24,7 @@ use ai7_protocol::{
 };
 
 pub const NOON: i64 = 1_766_620_800;
-const HOUR: i64 = 3_600;
+pub const HOUR: i64 = 3_600;
 
 /// 第几号。和别的样例用的是同一套号：7 是那本书，2 是它的稿件，3 是它的一段，19 是一章。
 pub fn n<T: std::str::FromStr<Err: std::fmt::Debug>>(number: usize) -> T {
@@ -33,7 +33,7 @@ pub fn n<T: std::str::FromStr<Err: std::fmt::Debug>>(number: usize) -> T {
         .unwrap()
 }
 
-fn page<T>(items: Vec<T>) -> Page<T> {
+pub fn page<T>(items: Vec<T>) -> Page<T> {
     Page {
         items,
         unreadable: vec![],
@@ -42,18 +42,18 @@ fn page<T>(items: Vec<T>) -> Page<T> {
 }
 
 /// 后面还有的一页。
-fn more<T>(items: Vec<T>) -> Page<T> {
+pub fn more<T>(items: Vec<T>) -> Page<T> {
     Page {
         next: Some(Cursor("后一页".into())),
         ..page(items)
     }
 }
 
-fn count(number: usize) -> u32 {
+pub fn count(number: usize) -> u32 {
     u32::try_from(number).unwrap()
 }
 
-fn seen(quote: &str) -> Quoted {
+pub fn seen(quote: &str) -> Quoted {
     Quoted {
         at: Position {
             paragraph: n(3),
@@ -85,7 +85,7 @@ pub fn route(model: &str) -> Route {
     }
 }
 
-fn tiers() -> Vec<TierRoute> {
+pub fn tiers() -> Vec<TierRoute> {
     [
         (ModelTier::Low, "sample-small"),
         (ModelTier::Medium, "sample-medium"),
@@ -184,7 +184,7 @@ fn stopped(number: usize, why: GapWhy) -> TaskSummary {
     use {GapWhy as W, TaskAction as A};
     let failed = why == W::DraftReplaced {};
     let actions = match why {
-        W::NoModel {} | W::ToolMissing { .. } => {
+        W::NoModel {} | W::ToolMissing { .. } | W::ToolsNotProvenOff {} => {
             vec![A::SetUpModel, A::Continue, A::SwitchRoute, A::Cancel]
         }
         // 设置里换过了，那一次仍要编辑同意才重发。
@@ -388,8 +388,19 @@ fn many_tasks(from: usize, how_many: usize) -> Vec<TaskSummary> {
         .collect()
 }
 
-fn detail(summary: TaskSummary) -> TaskDetail {
+pub fn detail(summary: TaskSummary) -> TaskDetail {
     TaskDetail {
+        scheme: (summary.kind == TaskKind::Review).then(|| Scheme {
+            id: n(61),
+            name: "旧籍整理".into(),
+            version: 2,
+            built_in: false,
+            skills: vec![SchemeSkill {
+                name: "close-check".into(),
+                version: 3,
+            }],
+            routes: tiers(),
+        }),
         summary,
         round: n(25),
         version: n(11),
@@ -549,6 +560,9 @@ fn previews() -> Vec<(&'static str, TaskPreview)> {
         missing: vec![],
         unknown: vec![],
         review: Some(scope(true)),
+        sending: None,
+        search: None,
+        scheme_issues: None,
     };
     let again = |major| {
         Some(ReviewScope {
@@ -1034,7 +1048,7 @@ fn gaps() -> Vec<CoverageGap> {
     all
 }
 
-fn document(number: usize, kind: DocumentKind) -> DocumentSummary {
+pub fn document(number: usize, kind: DocumentKind) -> DocumentSummary {
     use DocumentKind as K;
     let (group, title, channel) = match kind {
         K::EditorialReport => (DocumentGroup::Report, "内部审稿报告", Channel::Internal),
@@ -1045,6 +1059,14 @@ fn document(number: usize, kind: DocumentKind) -> DocumentSummary {
         K::AuthorBio => (DocumentGroup::Publicity, "作者简介", Channel::External),
         K::Recommendation => (DocumentGroup::Publicity, "推荐语", Channel::External),
         K::BookNews => (DocumentGroup::Publicity, "书讯", Channel::External),
+        K::CoverCopy => (DocumentGroup::Publicity, "封面文案", Channel::External),
+        K::SocialPost => (DocumentGroup::Publicity, "公众号短文", Channel::External),
+        K::ChapterSynopsis => (DocumentGroup::Publicity, "分章梗概", Channel::External),
+        K::Outline => (DocumentGroup::Author, "给作者的提纲", Channel::Author),
+        K::CastList => (DocumentGroup::Sheet, "人物表", Channel::Internal),
+        K::SettingsBook => (DocumentGroup::Sheet, "设定集", Channel::Internal),
+        K::Recap => (DocumentGroup::Sheet, "前情提要", Channel::Internal),
+        K::Custom => (DocumentGroup::Publicity, "图书馆荐购函", Channel::External),
     };
     DocumentSummary {
         id: n(40 + number),
@@ -1063,14 +1085,19 @@ fn document(number: usize, kind: DocumentKind) -> DocumentSummary {
         standing: DocumentStanding::Current,
         writing: None,
         read_only: false,
+        shelf: None,
+        delivered: None,
+        conversation: None,
         changed_at: NOON,
     }
 }
 
-/// 每一种文档，另加稿件改过的几种、正在写的、手改过的、旧版带来的。
+/// 报告和文章的每一种，另加稿件改过的几种、正在写的、手改过的、旧版带来的。提纲、资料表这些第四阶段
+/// 才有的在 `replies_r4.rs` 里。
 fn documents() -> Vec<DocumentSummary> {
-    let mut all: Vec<_> = DocumentKind::ALL
-        .into_iter()
+    let mut all: Vec<_> = DocumentKind::ALL[..8]
+        .iter()
+        .copied()
         .enumerate()
         .map(|(at, kind)| document(at, kind))
         .collect();
@@ -1162,6 +1189,7 @@ fn body() -> DocumentBody {
         title: Some(title.into()),
         set_by,
         blocks,
+        entry: None,
     };
     let paragraph = |text: &str| Block::Paragraph { text: text.into() };
     let quote = |verified: bool| Block::Quote {
@@ -1209,9 +1237,9 @@ fn score() -> ScoreSheet {
     let item = |key: &str, name: &str, grade| ScoreItem {
         key: key.into(),
         name: name.into(),
-        full: 20,
+        full: 200,
         grade: Some(grade),
-        computed: Some(14),
+        computed: Some(140),
         edited: None,
         comment: "写得扎实，后半松了一些。".into(),
         evidence: vec![],
@@ -1236,7 +1264,7 @@ fn score() -> ScoreSheet {
                 ..item("theme", "主题", Grade::Good)
             },
             ScoreItem {
-                edited: Some(17),
+                edited: Some(170),
                 ..item("structure", "结构", Grade::Adequate)
             },
             item("language", "语言", Grade::Outstanding),
@@ -1254,7 +1282,7 @@ fn score() -> ScoreSheet {
                 reviewed: false,
             })
             .collect(),
-        total: Some(73),
+        total: Some(730),
         grade: Some(Grade::Adequate),
         conclusion: Some(Conclusion::ReviseFirst),
         concluded_by: SetBy::Ai7,
@@ -1316,6 +1344,7 @@ fn document_details() -> Vec<(&'static str, DocumentDetail)> {
                                 text: "同一页里又写作“30里”。".into(),
                             })
                             .to_vec(),
+                        entry: None,
                     }],
                 },
                 None,
@@ -1489,7 +1518,7 @@ fn briefs() -> Vec<(&'static str, BriefNow)> {
 }
 
 /// 每一种规则、每一种条件。
-fn book_rules() -> Vec<BookRule> {
+pub fn book_rules() -> Vec<BookRule> {
     let rule = |number, kind| BookRule {
         id: n(0x8000 + number),
         kind,
@@ -1596,6 +1625,8 @@ fn providers() -> Providers {
         tool_loop: true,
         web_search: true,
         legacy,
+        min_client_version: None,
+        upgrade_hint: None,
     };
     let provider = Provider {
         id: "sample-metered".into(),
@@ -1637,6 +1668,8 @@ fn providers() -> Providers {
                     efforts: vec![],
                     tool_loop: false,
                     web_search: false,
+                    min_client_version: Some("2.2.0".into()),
+                    upgrade_hint: Some("请先把客户端升级到 2.2.0。".into()),
                     ..model("sample-large", false)
                 }],
                 ..provider.clone()
@@ -1911,6 +1944,8 @@ pub fn calls() -> Vec<(&'static str, Call)> {
         range,
         scheme: Some(n(60)),
         reread,
+        necessity: None,
+        skills: vec![],
     };
     let revise = |how| TaskRequest::Revise {
         document,
@@ -1972,6 +2007,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
                 audience: Some("读书版的编辑".into()),
                 channel: Channel::External,
                 asked: None,
+                with: None,
             },
         ),
         (
@@ -2123,6 +2159,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
             "read_documents",
             R::Documents(ReadDocuments {
                 manuscript,
+                shelf: None,
                 after: None,
             }),
         ),
@@ -2222,7 +2259,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
                 changes: vec![
                     ScoreChange::Score {
                         item: "structure".into(),
-                        score: Some(17),
+                        score: Some(170),
                     },
                     ScoreChange::Evidence {
                         item: "theme".into(),
@@ -2339,6 +2376,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
                 format: ExportFormat::Text,
                 to: n(14),
                 utc_offset: 28_800,
+                evidence: false,
             }),
         ),
         (

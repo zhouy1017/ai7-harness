@@ -320,7 +320,7 @@ impl<'a> Book<'a> {
                         format!("n:{kind}:{id}")
                     }
                     Anchored::Image { source, .. } => format!("i:{source}"),
-                    Anchored::Other { source } => format!("o:{source}"),
+                    Anchored::Other { source, .. } => format!("o:{source}"),
                     _ => continue,
                 };
                 placed.push((anchor.at.min(end), key));

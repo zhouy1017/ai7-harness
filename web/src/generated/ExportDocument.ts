@@ -21,4 +21,8 @@ at: DocumentAt, format: ExportFormat, to: FileToken,
 /**
  * 编辑所在的地方比世界时早几秒，国内是 28800。
  */
-utc_offset: number, };
+utc_offset: number, 
+/**
+ * 后面附上核查过的断言和证据。
+ */
+evidence?: boolean, };

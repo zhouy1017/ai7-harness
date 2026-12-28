@@ -174,6 +174,87 @@ fn what_is_under_way_does_not_run_on_in_the_copy() {
     );
 }
 
+/// 停下了、计划却还排着的任务（探路做到一半断了就是这样）：到了那边计划不再算数，不会自己继续，停着的原因也跟着
+/// 改成从备份恢复。计划早就停了的、没有计划的，说的还是原来的原因。
+#[test]
+fn a_stopped_task_whose_plan_was_still_on_says_it_was_restored() {
+    let here = at_work();
+    let why = r#"{"kind":"service_down"}"#;
+    here.edit(
+        0,
+        &format!(
+            "UPDATE tasks SET state = 'interrupted', page = 'needs_editor', why = '{why}' WHERE id = '等额度0';
+             INSERT INTO tasks (id, kind, title, state, why, page, frozen) VALUES
+                 ('计划停了0', 'review', '全面审阅', 'interrupted', '{why}', 'needs_editor', '{{}}'),
+                 ('没有计划0', 'review', '全面审阅', 'interrupted', '{why}', 'needs_editor', '{{}}');
+             INSERT INTO recovery_plans (id, task, attempt, pool, window, resets_at, continue_at, grace_until,
+                     frozen, state, why)
+                 VALUES ('停了的', '计划停了0', '拒单0', '池', 'weekly', 1000, 1060, 90000, '{{}}', 'stopped',
+                     '\"too_late\"');"
+        ),
+    );
+    here.catalog(&format!(
+        "UPDATE task_list SET state = 'interrupted', page = 'needs_editor', why = '{why}' WHERE task = '等额度0';
+         INSERT INTO task_list (task, book, kind, title, state, why, page, started_at, changed_at) VALUES
+             ('计划停了0', '{id}', 'review', '自拟', 'interrupted', '{why}', 'needs_editor', 1, 2),
+             ('没有计划0', '{id}', 'review', '自拟', 'interrupted', '{why}', 'needs_editor', 1, 2)",
+        id = BOOKS[0]
+    ));
+    let one = here.backup(Scope::Book { book: book(0) });
+    let mut single = Machine::empty();
+    single
+        .restore(&one, BackupScope::Book { book: book(0) })
+        .unwrap();
+    for copy in [&here.copy(), &single] {
+        let stopped = [
+            "任务0 interrupted needs_editor restored",
+            "做完0 done finished ",
+            "没有计划0 interrupted needs_editor service_down",
+            "等额度0 interrupted needs_editor restored",
+            "计划停了0 interrupted needs_editor service_down",
+        ];
+        assert_eq!(copy.in_book(0, TASKS), stopped);
+        let list =
+            "SELECT task || ' ' || state || ' ' || page || ' ' || coalesce(why ->> 'kind', '')
+                        || coalesce(continue_at, '') FROM task_list ORDER BY task";
+        assert_eq!(copy.in_library(list), stopped);
+        assert_eq!(
+            copy.in_book(0, "SELECT state || why FROM recovery_plans ORDER BY id"),
+            [r#"stopped"too_late""#, r#"stopped"restored""#]
+        );
+    }
+    assert_eq!(
+        here.in_book(0, TASKS)[3],
+        "等额度0 interrupted needs_editor service_down",
+        "原来那台不受影响"
+    );
+}
+
+/// 工单照计划的先后读。单是乱着写进去的，行号到哪里都不是计划的先后，编号也不是；恢复、合并以后两台读到的一样。
+#[test]
+fn orders_are_read_as_planned_on_every_machine() {
+    let mut here = at_work().copy();
+    let there = here.copy();
+    let add = |number: u32| {
+        format!(
+            "INSERT INTO work_orders (task, key, place, kind, target, body)
+                 VALUES ('任务0', 'check-{number}', {}, 'close_check', '章{number}', '{{}}');",
+            number - 1
+        )
+    };
+    there.edit(0, &[11, 3, 10, 2, 12].map(add).concat());
+    let package = there.backup(Scope::Library);
+    here.merge(&package, None);
+    let planned = "SELECT key FROM work_orders WHERE task = '任务0' ORDER BY place, key";
+    let expected = [
+        "check-1", "check-2", "check-3", "check-10", "check-11", "check-12",
+    ];
+    for machine in [&here, &there, &there.copy()] {
+        assert_eq!(machine.in_book(0, planned), expected);
+    }
+    assert!(!here.preview(&package).changes);
+}
+
 /// 恢复过一次、后来做完了的，再备份一次不会又变回停下的。
 #[test]
 fn a_task_finished_after_a_restore_stays_finished() {
@@ -370,8 +451,8 @@ fn two_orders_with_one_number_are_not_mixed() {
     let mut there = here.copy();
     here.edit(
         0,
-        r#"INSERT INTO work_orders (task, key, kind, target, state, body) VALUES
-               ('任务0', 'check-2', 'close_check', '章五', 'running', '{"查":"第五章"}');
+        r#"INSERT INTO work_orders (task, key, place, kind, target, state, body) VALUES
+               ('任务0', 'check-2', 1, 'close_check', '章五', 'running', '{"查":"第五章"}');
            INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
                ('任务0/check-2/judge/0', '任务0', 'check-2', 'judge', 0, 'llm.map_windows', 'ready');
            INSERT INTO checkpoints (id, task, kind, body) VALUES ('这边存的', '任务0', 'plan', '第五章没查');"#,
@@ -380,8 +461,8 @@ fn two_orders_with_one_number_are_not_mixed() {
         0,
         &format!(
             r#"{} {}
-           INSERT INTO work_orders (task, key, kind, target, state, body, receipt) VALUES
-               ('任务0', 'check-2', 'close_check', '章七', 'done', '{{"查":"第七章"}}', '{{"查完":"第七章"}}');
+           INSERT INTO work_orders (task, key, place, kind, target, state, body, receipt) VALUES
+               ('任务0', 'check-2', 1, 'close_check', '章七', 'done', '{{"查":"第七章"}}', '{{"查完":"第七章"}}');
            INSERT INTO artifacts (id, task, step, kind, version, tags, digest, body) VALUES
                ('第七章的结果', '任务0', '任务0/check-2/judge/0', 'finding_list', '版0', '[]', x'09', '自拟');
            INSERT INTO run_steps (id, task, order_key, step, place, op, state, result) VALUES
@@ -677,8 +758,8 @@ fn any_progress_on_either_side_is_something_new() {
         ),
         (
             "多一张单",
-            "INSERT INTO work_orders (task, key, kind, target, body)
-                 VALUES ('任务0', 'check-2', 'close_check', '章0', '{}')",
+            "INSERT INTO work_orders (task, key, place, kind, target, body)
+                 VALUES ('任务0', 'check-2', 1, 'close_check', '章0', '{}')",
         ),
         (
             "单做完了",
@@ -767,6 +848,27 @@ fn a_rewrite_is_there_after_reopening_until_it_is_discarded() {
         &here,
         "UPDATE asides SET adopted = '标0-1' WHERE id = '二稿'"
     ));
+}
+
+/// 采用以后又撤销的，又是一份能用的草稿：重开、恢复以后也一样，拿撤销以前的旧包来合，不会又变回采用了的。
+#[test]
+fn a_rewrite_freed_by_undoing_its_adoption_stays_free() {
+    let mut here = at_work();
+    here.edit(0, "UPDATE asides SET adopted = '标0-1'");
+    assert!(here.in_book(0, DRAFTS).is_empty());
+    let old = here.backup(Scope::Library);
+    here.edit(0, "UPDATE asides SET adopted = NULL");
+    let free = ["改写0 甲书的字"];
+    here.restart();
+    assert_eq!(here.in_book(0, DRAFTS), free);
+    assert_eq!(here.copy().in_book(0, DRAFTS), free);
+    here.merge(&old, None);
+    assert_eq!(here.in_book(0, DRAFTS), free);
+    let whole = here.backup(Scope::Library);
+    here.edit(0, "UPDATE asides SET adopted = '标0-2'");
+    here.restore(&whole, BackupScope::Library).unwrap();
+    assert_eq!(here.in_book(0, DRAFTS), free);
+    assert!(try_edit(&here, "UPDATE asides SET adopted = '标0-2'"));
 }
 
 /// 改稿在两台电脑上各走各的：了结了的算了结，手改过的字一处不丢，两边都改过的两份都留。

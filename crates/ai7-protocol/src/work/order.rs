@@ -17,9 +17,10 @@ use super::{
 use crate::{
     fixed::{named, tagged},
     ids::{
-        AsideId, BookId, ChapterId, DocumentId, ManuscriptId, MarkId, ParagraphId, RoundId, TaskId,
-        VersionId,
+        AsideId, BookId, ChapterId, ComparisonId, ConversationId, DocumentId, ManuscriptId, MarkId,
+        MaterialId, ParagraphId, RoundId, SeriesId, SkillDraftId, TaskId, VersionId, WordListId,
     },
+    ops::layers::LayerOf,
 };
 
 /// 工单和回执现在是第几版写法。
@@ -54,7 +55,7 @@ macro_rules! works {
     ) => {
         /// 工作类别。工单按它分派，防重键按它认是不是同一件事，所以是定死的几种，换个说法造不出新的。
         ///
-        /// 这里是 R3 要做的几种，后面的随做随加。
+        /// R3、R4 要做的都在这里。
         #[derive(
             Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
         )]
@@ -146,6 +147,14 @@ works! {
         RewriteSelection,
         /// 提问。
         Ask,
+        /// 联网核查：依据取回的摘录判断一条断言。
+        FactCheck,
+        /// 文档里的一条条和稿件核对。
+        CompareDocument,
+        /// 跨卷核对：两卷说法对不上的，判是不是真矛盾。
+        CompareVolumes,
+        /// 抽样复核：不看原来的结论，重新独立判断一次，只用来估计准确率。
+        SampleReview,
     }
     other {
         /// 定审阅标准。先于上面的每一种。
@@ -158,6 +167,18 @@ works! {
         DerivedDocument,
         /// 总管排计划。
         Plan,
+        /// 把这一卷的事实并入书系档案。不读任何一卷的正文。
+        SeriesArchive,
+        /// 把外文资料译成中文。发的是资料，不是书稿。
+        Translate,
+        /// 把不规整的字表整理成一条一条。发的是字表，不是书稿。
+        ArrangeWords,
+        /// 把外来的说明转成技能草稿。
+        DraftSkill,
+        /// 从处置和修改里归纳规则建议和习惯。只发短片段和理由。
+        Learn,
+        /// Agent 工作区里的一轮对话。
+        Converse,
     }
 }
 
@@ -169,14 +190,24 @@ impl WorkKind {
             | Self::Recheck
             | Self::CloseCheck
             | Self::Scan
+            | Self::SampleReview
             | Self::SetStandard => Mount::MechanicalPass,
             Self::DeepRead | Self::BuildArchive => Mount::ReadingPass,
-            Self::Reconcile => Mount::Reconcile,
+            Self::Reconcile
+            | Self::FactCheck
+            | Self::CompareDocument
+            | Self::CompareVolumes
+            | Self::SeriesArchive => Mount::Reconcile,
             Self::Report | Self::RewriteComments => Mount::ReviewReport,
             Self::DerivedDocument => Mount::DerivedDoc,
             Self::RewriteSelection => Mount::RewriteSelection,
             Self::Ask => Mount::Ask,
-            Self::Plan => Mount::AgentWorkspace,
+            Self::Plan
+            | Self::Translate
+            | Self::ArrangeWords
+            | Self::DraftSkill
+            | Self::Learn
+            | Self::Converse => Mount::AgentWorkspace,
         }
     }
 }
@@ -468,6 +499,20 @@ tagged! {
         DraftReplaced {}
         /// 从备份恢复的，那边做到了哪里不知道。
         Restored {}
+        /// 读了外来的材料，这一步不许做。
+        ForeignText {}
+        /// 个人口味不能用在找错和判断对错上。
+        PersonalTaste {}
+        /// 旧结论该更新还没有更新，不能当成查过的用。
+        OldNotUpdated {}
+        /// 依据的来源过期了。
+        SourceStale {}
+        /// 前面的结果作废了，这一部分要重做。
+        MustRedo {}
+        /// 新旧还没有比过，不能换过去。
+        NotCompared {}
+        /// 这家官方客户端没有证明过工具全关，稿件不能发给它。
+        ToolsNotProvenOff {}
     }
 }
 
@@ -478,7 +523,10 @@ impl GapWhy {
             Self::OpNotAllowed { .. }
             | Self::OutsideGrant {}
             | Self::ToolMissing { .. }
-            | Self::NoModel {} => Some(Pause::OutOfBounds),
+            | Self::NoModel {}
+            | Self::ForeignText {}
+            | Self::PersonalTaste {}
+            | Self::ToolsNotProvenOff {} => Some(Pause::OutOfBounds),
             Self::SameError {} | Self::NoProgress {} => Some(Pause::SentinelStop),
             Self::Refused { .. }
             | Self::ServiceDown {}
@@ -498,7 +546,11 @@ impl GapWhy {
             | Self::Withdrawn {}
             | Self::RolledBack {}
             | Self::DraftReplaced {}
-            | Self::Restored {} => None,
+            | Self::Restored {}
+            | Self::OldNotUpdated {}
+            | Self::SourceStale {}
+            | Self::MustRedo {}
+            | Self::NotCompared {} => None,
         }
     }
 }
@@ -523,4 +575,35 @@ pub enum Product {
     Score { document: DocumentId, version: u32 },
     /// 改这段的草稿，或者提问的答复。
     Aside { aside: AsideId },
+    /// 把一份文档的第几版和稿件核对过：几条不一样，几条在稿件里找不到。
+    Checked {
+        document: DocumentId,
+        version: u32,
+        differs: u32,
+        not_found: u32,
+    },
+    /// 联网核查了几条断言，其中几条有误、几条没有定论。
+    Claims {
+        checked: u32,
+        wrong: u32,
+        undecided: u32,
+    },
+    /// 一份资料的译文。
+    Translation { of: LayerOf, material: MaterialId },
+    /// 转成、改成的技能草稿。还没有存，也没有启用。
+    SkillDraft { draft: SkillDraftId },
+    /// 整理好的字表草稿，等编辑确认。
+    WordDraft { list: WordListId },
+    /// 抽样复核了几条。
+    SampleReview { reviewed: u32 },
+    /// 工作区里的一段对话。
+    Conversation { conversation: ConversationId },
+    /// 新旧对照的对照单。
+    Comparison { comparison: ComparisonId },
+    /// 这一卷并进了书系资料。
+    SeriesArchive { series: SeriesId },
+    /// 和书系里别的卷核对过，新找出几处对不上的。
+    SeriesConflicts { series: SeriesId, found: u32 },
+    /// 归纳出几条规则建议、几条习惯。
+    Learned { suggestions: u32, habits: u32 },
 }
