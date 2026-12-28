@@ -1,0 +1,110 @@
+import { useState } from "preact/hooks";
+import type { FindingFilter } from "../../generated/FindingFilter";
+import { useStore } from "../../shell/store";
+import type { Session } from "../manuscript/session";
+import { useAct } from "./act";
+import { CoverageTab } from "./coverage";
+import { Head } from "./head";
+import { Overview } from "./overview";
+import { useGot, useList, useReviews } from "./reads";
+import { type Preset, StartBox } from "./start";
+import "./review.css";
+
+type Tab = "overview" | "coverage";
+
+const TABS: [Tab, string][] = [
+  ["overview", "批注总览"],
+  ["coverage", "覆盖与缺口"],
+];
+
+/** 三种看法是在手里这一份上挑，所以一次读全部，不筛。 */
+const EVERYTHING: FindingFilter = {
+  ids: [],
+  chapters: [],
+  categories: [],
+  sureness: [],
+  fates: [],
+  states: [],
+  origins: [],
+  task: null,
+  low: null,
+};
+
+/** 审阅：发起、进度、批注总览、覆盖与缺口。 */
+export function Page({ session }: { session: Session }) {
+  const { id: book, manuscript } = useStore(session.book);
+  const act = useAct();
+  const [tab, setTab] = useState<Tab>("overview");
+  const [start, setStart] = useState<Preset>();
+
+  const reviews = useReviews(book, manuscript);
+  const brief = useGot({ name: "brief.read", params: { manuscript } });
+  const chapters = useList({
+    name: "coverage.chapters",
+    params: { manuscript, after: null },
+  });
+  const findings = useList({
+    name: "findings.page",
+    params: { manuscript, view: null, filter: EVERYTHING, after: null },
+  });
+
+  return (
+    <div class="ai7-sheet ai7-review">
+      <Head
+        session={session}
+        reviews={reviews}
+        chapters={chapters}
+        brief={brief}
+        act={act}
+        open={(preset) => setStart(preset)}
+        see={() => setTab("overview")}
+      />
+      {act.state === "unsure" && (
+        <p role="alert">
+          刚才那一步还不知道办成没有。上面的提示里可以查一下结果。
+          <button type="button" onClick={() => act.drop()}>
+            不查了
+          </button>
+        </p>
+      )}
+      {start && (
+        <StartBox
+          key={JSON.stringify(start)}
+          session={session}
+          preset={start}
+          chapters={chapters}
+          reviews={reviews}
+          brief={brief}
+          act={act}
+          close={() => {
+            if (act.state === "unsure") act.drop();
+            setStart(undefined);
+          }}
+        />
+      )}
+      <nav class="ai7-tabs" aria-label="审阅">
+        {TABS.map(([name, title]) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={tab === name}
+            onClick={() => setTab(name)}
+          >
+            {title}
+          </button>
+        ))}
+      </nav>
+      {tab === "overview" ? (
+        <Overview session={session} findings={findings} chapters={chapters} />
+      ) : (
+        <CoverageTab
+          session={session}
+          chapters={chapters}
+          findings={findings}
+          act={act}
+          open={(preset) => setStart(preset)}
+        />
+      )}
+    </div>
+  );
+}
