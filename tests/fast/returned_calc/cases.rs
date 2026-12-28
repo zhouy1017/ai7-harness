@@ -1087,3 +1087,108 @@ fn two_disjoint_insertions_at_one_point_can_be_spelled_together() {
         report.responses[1].at.unwrap().range.start
     );
 }
+
+#[test]
+fn local_insertion_must_not_borrow_another_sites_spelling() {
+    for (prior, returned) in [
+        ("abcpqXYZ", "abcpqXYZ"),
+        ("abcXYZ", "abcXYZ"),
+        ("abcXYZ", "abcpqXYZ"),
+        ("abcMNXYZ", "abcpqXYZ"),
+        ("abcXYZ", "abcXYZ别"),
+    ] {
+        let old = format!("前文abcXYZ，另{prior}后文");
+        let new = format!("前文abc别XYZ，另{returned}后文");
+        let mut case = Case::new(&[&old]);
+        let mark = MarkId::random();
+        let sent = comment(906, EDITOR, "补充〔105〕");
+        let mut row = suggested(mark, case.ids[0], &old, 5, "", "pq");
+        row.comment = noted(mark, case.ids[0], &sent).comment;
+        case.ledger.push(row);
+        // 原批注丢失、同号异文、原批注被移到另一处，都不能证明原处照改或没改。
+        let other = if returned.contains("pq") { "pq" } else { "" };
+        let parts = vec![
+            t("前文abc别XYZ，另abc"),
+            Piece::Start(0),
+            t(other),
+            Piece::End(0),
+            t(&format!("{}后文", &returned[3 + other.len()..])),
+        ];
+        for doc in [
+            document(&[vec![t(&new)]], vec![]),
+            document(
+                std::slice::from_ref(&parts),
+                vec![comment(906, EDITOR, "异文〔105〕")],
+            ),
+            document(std::slice::from_ref(&parts), vec![sent.clone()]),
+        ] {
+            let (report, body) = case.run(&doc);
+            assert_eq!(body, [new.as_str()]);
+            assert!(
+                matches!(report.responses.as_slice(),[r] if r.mark==mark && r.answer==Answer::Unsure && r.at.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn local_insertion_checks_a_repeated_neighbour_in_both_directions() {
+    for (old, new) in [
+        ("一二abcXYZabcXYZ结尾", "一二abc别XYZabcXYZ结尾"),
+        ("一二abcpqXYZabcXYZ结尾", "一二abcpqXYZabc别XYZ结尾"),
+        ("一二abcXYZabcXYZ结尾", "一二abcpqXYZabc别XYZ结尾"),
+    ] {
+        let from = if new.starts_with("一二abc别") {
+            5
+        } else {
+            old.rfind("XYZ").map(|i| old[..i].chars().count()).unwrap()
+        };
+        let mut case = Case::new(&[old]);
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            old,
+            from,
+            "",
+            "pq",
+        ));
+        let (report, body) = case.run(&document(&[vec![t(new)]], vec![]));
+        assert_eq!(body, [new]);
+        assert_eq!(report.responses[0].answer, Answer::Unsure);
+        assert_eq!(report.responses[0].at, None);
+    }
+}
+
+#[test]
+fn local_insertion_keeps_edges_when_only_distant_words_change() {
+    let old = format!("{BRIDGE}{HARBOR}{SCHOOL}");
+    for (left, right) in [
+        ("", old.as_str()),
+        (BRIDGE, &old[BRIDGE.len()..]),
+        (old.as_str(), ""),
+    ] {
+        let mut case = Case::new(&[&old]);
+        let from = left.chars().count();
+        case.ledger.push(suggested(
+            MarkId::random(),
+            case.ids[0],
+            &old,
+            from,
+            "",
+            "𠀀",
+        ));
+        for (word, answer) in [("𠀀", Answer::Done), ("", Answer::Kept)] {
+            let prefix = left.replace("起来修补", "赶去修补");
+            let suffix = right.replace("起来修补", "赶去修补");
+            let new = format!("{prefix}{word}{suffix}");
+            let (report, body) = case.run(&document(&[vec![t(&new)]], vec![]));
+            assert_eq!(body, [new]);
+            assert_eq!(report.responses[0].answer, answer);
+            let start = ai7_text::utf16_len(&prefix);
+            assert_eq!(
+                report.responses[0].at.unwrap().range,
+                TextRange::new(start, start + ai7_text::utf16_len(word))
+            );
+        }
+    }
+}

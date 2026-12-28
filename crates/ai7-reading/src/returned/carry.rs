@@ -236,6 +236,61 @@ fn parse(old: &str, new: &str, sites: &[(TextRange, &str)], whole: bool) -> Opti
     Some(out)
 }
 
+fn common_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b)
+        .take(12)
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum()
+}
+
+/// 两三字只能找候选。把这批一起拼出的相邻建议看成一个整体，在两稿向外
+/// 各取至多十二个连续相同的字。两端必须对应，不能借用另一处原有的拼法。
+fn same_local_site(joined: &Joined, old: TextRange, new: TextRange) -> bool {
+    let head =
+        |text: &str, at: TextRange| TextRange::new(0, at.start).slice(text).ok().map(str::len);
+    let (Some(a), Some(b)) = (head(&joined.old, old), head(&joined.new, new)) else {
+        return false;
+    };
+    let x = a + cut(&joined.old, old).len();
+    let y = b + cut(&joined.new, new).len();
+    let left = common_bytes(joined.old[..a].chars().rev(), joined.new[..b].chars().rev());
+    let right = common_bytes(joined.old[x..].chars(), joined.new[y..].chars());
+    if left == 0 && (a != 0 || b != 0)
+        || right == 0 && (x != joined.old.len() || y != joined.new.len())
+    {
+        return false;
+    }
+    let source = &joined.old[a - left..x + right];
+    let target = &joined.new[b - left..y + right];
+    if joined.old.find(source) != joined.old.rfind(source)
+        || joined.new.find(target) != joined.new.rfind(target)
+        || source != target && joined.old.contains(target)
+    {
+        return false;
+    }
+    // 差异只用来排除冲突。重复字可在窗口内滑动，但不能把原处两端
+    // 指向的区间换成另一处同文。左右边界分别跟随内侧的字。
+    let l = utf16_len(&joined.old[a - left..a]);
+    let r = utf16_len(&joined.old[x..x + right]);
+    let aligned = |from: u32, to: u32, start: bool| {
+        let i = joined.edits.partition_point(|e| {
+            e.old.end < from || e.old.end == from && (start || e.old.start < from)
+        });
+        if joined.edits.get(i).is_some_and(|e| e.old.start < from) {
+            return false;
+        }
+        match joined.edits[..i].last() {
+            Some(e) => from - e.old.end + e.new.end == to,
+            None => from == to,
+        }
+    };
+    // 没有外侧文字时上面已核实两稿都在段界。边界上新增的字本身
+    // 属于当前建议，不能再拿它的长度移动边界。
+    (l == 0 || aligned(old.start - l, new.start - l, true))
+        && (r == 0 || aligned(old.end + r, new.end + r, false))
+}
+
 /// 局部拼法只查附近。整段还有另一处能用导出时的完整前后文拼出
 /// 没改或照改，即使离得很远，也不能只认近处。这里仅作反证。
 fn rival_insertion(row: &Row, new: &str, at: TextRange) -> bool {
@@ -1046,6 +1101,25 @@ impl<'a> Carry<'a> {
                 }
                 continue;
             }
+            let mut disputed = HashSet::new();
+            let mut record = |start: usize, found: Vec<Parsed>| {
+                let batch = &sites[start..start + found.len()];
+                let valid = !batch.iter().any(|(r, _)| r.start == r.end)
+                    || match (found[0].at, found[found.len() - 1].at) {
+                        (Some(first), Some(last)) if first.start <= last.end => same_local_site(
+                            &joined,
+                            TextRange::new(batch[0].0.start, batch[batch.len() - 1].0.end),
+                            TextRange::new(first.start, last.end),
+                        ),
+                        _ => false,
+                    };
+                for (&(range, i), one) in batch.iter().zip(found) {
+                    if range.start == range.end && !valid {
+                        disputed.insert(i);
+                    }
+                    out[i] = Some(one);
+                }
+            };
             let mut start = 0;
             while start < each.len() {
                 let mut end = start + 1;
@@ -1057,29 +1131,33 @@ impl<'a> Carry<'a> {
                 let added = cut(&joined.old, each[start].0).is_empty();
                 if end - start > 1 || added {
                     if let Some(found) = parse_near(&joined.old, &joined.new, &each[start..end]) {
-                        for ((_, at), one) in sites[start..end].iter().zip(found) {
-                            out[*at] = Some(one);
-                        }
+                        record(start, found);
                     } else {
                         // 旁边那一处被作者另改了：加字的这一处两头原样的，单独拼。
                         for nth in start..end {
                             if cut(&joined.old, each[nth].0).is_empty()
-                                && let Some(mut found) =
+                                && let Some(found) =
                                     parse_near(&joined.old, &joined.new, &each[nth..=nth])
                             {
-                                out[sites[nth].1] = found.pop();
+                                record(nth, found);
                             }
                         }
                     }
                 }
                 start = end;
             }
+            // 先保留所有争用关系，再撤销证据不足的位置。不能因为一个候选
+            // 定位失败，就把同一批新字交给与它重叠的另一个候选。
+            disputed.extend(overlapping(sites.iter().filter_map(|&(_, i)| {
+                let range = out[i].as_ref()?.at?;
+                Some((self.within(link, range)?, i))
+            })));
             for &(range, i) in sites {
                 if range.start == range.end
                     && let Some(one) = &mut out[i]
                     && let Some(at) = one.at
                     && let Some(row) = suggestions[i].1.last()
-                    && rival_insertion(row, &joined.new, at)
+                    && (disputed.contains(&i) || rival_insertion(row, &joined.new, at))
                 {
                     // 保留有歧义的拼法，不能退回单一批注再认一次。
                     one.at = None;
@@ -1141,15 +1219,8 @@ impl<'a> Carry<'a> {
             // 不同的字再找相似片段，段首段尾则须仍是同一边界。
             let head = cut(new, TextRange::new(0, at.range.start));
             let tail = &new[head.len() + now.len()..];
-            fn common(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
-                a.zip(b)
-                    .take(12)
-                    .take_while(|(a, b)| a == b)
-                    .map(|(c, _)| c.len_utf8())
-                    .sum()
-            }
-            let left = common(row.before.chars().rev(), head.chars().rev());
-            let right = common(row.after.chars(), tail.chars());
+            let left = common_bytes(row.before.chars().rev(), head.chars().rev());
+            let right = common_bytes(row.after.chars(), tail.chars());
             if left == 0 && !(row.before.is_empty() && head.is_empty())
                 || right == 0 && !(row.after.is_empty() && tail.is_empty())
             {
