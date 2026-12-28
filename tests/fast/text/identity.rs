@@ -1160,7 +1160,7 @@ fn an_abridged_passage_may_still_have_a_second_copy() {
 #[test]
 fn edits_and_insertions_do_not_prove_the_copy_is_the_original() {
     // 0 为无关新段，其余编号指向旧段；首尾各有一段稳定正文。
-    for (n, rows, prefix) in [
+    let mut cases = vec![
         (3, vec![1, 0, 3], 0),
         (3, vec![1, 0, 0, 3], 0),
         (4, vec![1, 2, 4], 2),
@@ -1169,9 +1169,25 @@ fn edits_and_insertions_do_not_prove_the_copy_is_the_original() {
         (35, (10..=26).collect(), 0),
         (2, vec![1], 0),
         (4, vec![3, 2], 0),
-    ] {
+    ]
+    .into_iter()
+    .map(|(n, rows, prefix)| (n, rows, prefix, None, 42))
+    .collect::<Vec<_>>();
+    // 仅靠连续的旧段逐行找会在被删段前停住。长段在任一侧，
+    // 或两侧都是短句，只要改写有独立证据就须保留两处去向。
+    for width in [3, 5, 6, 8, 9, 10, 11, 12, 15] {
+        for short in [1, 3, 0] {
+            cases.push((3, vec![1, 3], 0, Some(short), width));
+        }
+    }
+    for (n, rows, prefix, short, width) in cases {
         let line = |i: usize| {
-            (0..42)
+            let len = if (1..=n).contains(&i) && (short == Some(i) || short == Some(0)) {
+                width
+            } else {
+                42
+            };
+            (0..len)
                 .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
                 .collect::<String>()
         };
@@ -1230,6 +1246,54 @@ fn edits_and_insertions_do_not_prove_the_copy_is_the_original() {
                     } else {
                         l.kind == LinkKind::Added && l.new == [h + 1]
                     }));
+                }
+            }
+        }
+    }
+}
+
+/// 摘录标题与正文无关。扣除另插的一列后，原列和两边的正文
+/// 都逐段相同且仍连在一起。标题不应改变原件的段号或标记。
+#[test]
+fn an_excerpt_title_does_not_displace_a_surrounded_original() {
+    for n in [3, 35] {
+        let text = (0..n + 3)
+            .map(|i| {
+                (0..42)
+                    .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        let old = text.iter().map(String::as_str).collect::<Vec<_>>();
+        let excerpt = old[1..=n]
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .enumerate()
+                    .map(|(i, c)| if i % 3 == 0 { '改' } else { c })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        for at in [0, n + 2, n + 3] {
+            for (before, after) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut part = Vec::new();
+                if before {
+                    part.push("独立新标题");
+                }
+                part.extend(excerpt.iter().map(String::as_str));
+                if after {
+                    part.push("摘录结束");
+                }
+                let mut new = old.clone();
+                new.splice(at..at, part.iter().copied());
+                let p = pair(&old, &new);
+                let r = pair(&new, &old);
+                for i in 0..old.len() {
+                    let j = i + usize::from(i >= at) * part.len();
+                    assert_eq!(p.heir(i), Some(j), "{n} {at} {i} {before} {after}");
+                    assert_eq!(r.heir(j), Some(i));
+                    let q = TextRange::new(4, 7);
+                    assert_eq!(p.locate(i, q).unwrap(), Some((j, q)));
                 }
             }
         }

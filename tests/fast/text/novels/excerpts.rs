@@ -569,5 +569,39 @@ fn a_deletion_between_rewrites_does_not_confirm_the_copy() {
                 "{book} {part} {back}"
             );
         }
+
+        // 公版正文的首九个字另起为短对白。夹删一段后，两边的
+        // 改写仍可相互印证，不能因一侧不足十二字就改认书末抄本。
+        for short in [6, 8] {
+            let words = old[short]
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .take(9)
+                .collect::<String>();
+            let mut source = old.to_vec();
+            source[short] = &words;
+            let (left, right) = (edit(source[6]), edit(source[8]));
+            let mut changed = source.clone();
+            changed.splice(6..9, [left.as_str(), right.as_str()]);
+            changed.extend_from_slice(&source[6..9]);
+            for (p, back) in [
+                (pair(&source, &changed), false),
+                (pair(&changed, &source), true),
+            ] {
+                for (i, choices) in [(6, &[6, 23][..]), (7, &[24][..]), (8, &[7, 25][..])] {
+                    let one = &[i][..];
+                    let (from, to) = if back { (choices, one) } else { (one, choices) };
+                    assert!(
+                        p.links()
+                            .iter()
+                            .any(|l| l.kind == LinkKind::Unclear && l.old == from && l.new == to),
+                        "{book} {part} {short} {i} {back}"
+                    );
+                    for &k in from {
+                        assert_eq!(p.heir(k), None);
+                    }
+                }
+            }
+        }
     });
 }
