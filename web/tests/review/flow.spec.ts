@@ -1065,6 +1065,42 @@ for (const [name, stuck, says] of [
   });
 }
 
+test("审阅页刚隐藏就收到第二页：回来之前不追问第三页", async ({ page }) => {
+  await mount(page, {
+    trouble: { paged: ["findings.page"], stuck: ["findings.page+"] },
+  });
+  await button(page, "逐章要改的2").click();
+  await expect(page.getByText("批注还在往下读…")).toBeVisible();
+  await settle(page);
+  const cursors = async () =>
+    (await sent(page, "findings.page")).map(({ params }) => params.after);
+  expect(await cursors()).toEqual([null]);
+  // 刚收起就放行已在途的应答，不能等到下一帧才检查。
+  await page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>(
+      ".ai7-page:has(.ai7-review)",
+    )!;
+    const hidden = new MutationObserver(() => {
+      if (!sheet.hidden) return;
+      hidden.disconnect();
+      window.unstick();
+    });
+    hidden.observe(sheet, { attributes: true, attributeFilter: ["hidden"] });
+    window.app.go({ page: "manuscript", book: "first" as never });
+  });
+  await expect(page.locator(".ai7-editor:visible")).toBeVisible();
+  await settle(page);
+  expect(await cursors()).toEqual([null, "2"]);
+  await visitReview(page);
+  await page.getByRole("button", { name: /这一句 2 条/ }).click();
+  await expect(page.locator(".ai7-finding")).toHaveText([
+    /理由f1/,
+    /理由f2/,
+    /理由f3/,
+  ]);
+  expect(await cursors()).toEqual([null, "2", "2", "3"]);
+});
+
 test("往下读的途中变了：不把两份拼在一起", async ({ page }) => {
   await mount(page, {
     trouble: { paged: ["coverage.chapters"], stuck: ["coverage.chapters+"] },

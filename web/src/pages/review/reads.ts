@@ -6,7 +6,13 @@
 //
 // 每一份在每种情形下页面说什么、哪些按钮能点，见 `web/tests/review/reads.spec.ts` 的那张表。
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import type { BookId } from "../../generated/BookId";
 import type { Cursor } from "../../generated/Cursor";
 import type { DataVersion } from "../../generated/DataVersion";
@@ -132,7 +138,8 @@ export function useList<Name extends PagedOp["name"]>(
   const key = JSON.stringify(op);
   const last = useRef<{ key: string; list: List<Item> }>(undefined);
 
-  useEffect(() => {
+  // 收起页面时同步停下。等到绘制后才清理，刚回来的应答还会追问下一页。
+  useLayoutEffect(() => {
     // 后面没有了，或者已经读到底了。
     if (!shown || !(rest ? rest.next : page?.next)) return;
     let current = true;
