@@ -4,12 +4,15 @@ import re
 import sys
 
 import _gov as g
+from progress_issue import STAGES
 
 FIELDS = {"id", "title", "phase", "execution_mode", "model_tier", "depends_on",
           "allowed_write_paths", "read_only_refs", "acceptance_cmd", "card_path", "status"}
 MODES = {"serial_main", "serial_chain", "parallel_worktree", "serial_integration"}
 TIERS = {"T0_SCRIPT", "T1_FLAGSHIP", "T2_STANDARD", "T3_FAST"}
 STATUS = {"pending", "in_progress", "blocked", "done"}
+# 进度清单认不出的阶段会让整张清单停更
+PHASES = {phase for _, phases in STAGES for phase in phases}
 SECTIONS = ["目标与非目标", "写权限白名单", "只读引用", "硬契约与边界条件", "验收命令", "交付自检"]
 
 
@@ -24,7 +27,7 @@ def analyse(dag: dict) -> tuple[list[str], dict]:
         if tid in tasks:
             err.append(f"{tid}: 编号重复")
         tasks[tid] = t
-        for key, legal in (("execution_mode", MODES), ("model_tier", TIERS), ("status", STATUS)):
+        for key, legal in (("execution_mode", MODES), ("model_tier", TIERS), ("status", STATUS), ("phase", PHASES)):
             if t[key] not in legal:
                 err.append(f"{tid}: {key} 取值非法 {t[key]}")
         if not t["allowed_write_paths"] or not t["acceptance_cmd"].strip():

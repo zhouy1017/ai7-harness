@@ -115,6 +115,16 @@ const fn by_paragraph(work: WorkKind) -> bool {
         | WorkKind::BuildArchive
         | WorkKind::RewriteComments
         | WorkKind::DerivedDocument
-        | WorkKind::Plan => false,
+        | WorkKind::Plan
+        | WorkKind::FactCheck
+        | WorkKind::CompareDocument
+        | WorkKind::CompareVolumes
+        | WorkKind::SampleReview
+        | WorkKind::SeriesArchive
+        | WorkKind::Translate
+        | WorkKind::ArrangeWords
+        | WorkKind::DraftSkill
+        | WorkKind::Learn
+        | WorkKind::Converse => false,
     }
 }

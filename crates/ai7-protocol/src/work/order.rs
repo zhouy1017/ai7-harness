@@ -54,7 +54,7 @@ macro_rules! works {
     ) => {
         /// 工作类别。工单按它分派，防重键按它认是不是同一件事，所以是定死的几种，换个说法造不出新的。
         ///
-        /// 这里是 R3 要做的几种，后面的随做随加。
+        /// R3、R4 要做的都在这里。
         #[derive(
             Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
         )]
@@ -146,6 +146,14 @@ works! {
         RewriteSelection,
         /// 提问。
         Ask,
+        /// 联网核查：依据取回的摘录判断一条断言。
+        FactCheck,
+        /// 文档里的一条条和稿件核对。
+        CompareDocument,
+        /// 跨卷核对：两卷说法对不上的，判是不是真矛盾。
+        CompareVolumes,
+        /// 抽样复核：不看原来的结论，重新独立判断一次，只用来估计准确率。
+        SampleReview,
     }
     other {
         /// 定审阅标准。先于上面的每一种。
@@ -158,6 +166,18 @@ works! {
         DerivedDocument,
         /// 总管排计划。
         Plan,
+        /// 把这一卷的事实并入书系档案。不读任何一卷的正文。
+        SeriesArchive,
+        /// 把外文资料译成中文。发的是资料，不是书稿。
+        Translate,
+        /// 把不规整的字表整理成一条一条。发的是字表，不是书稿。
+        ArrangeWords,
+        /// 把外来的说明转成技能草稿。
+        DraftSkill,
+        /// 从处置和修改里归纳规则建议和习惯。只发短片段和理由。
+        Learn,
+        /// Agent 工作区里的一轮对话。
+        Converse,
     }
 }
 
@@ -169,14 +189,24 @@ impl WorkKind {
             | Self::Recheck
             | Self::CloseCheck
             | Self::Scan
+            | Self::SampleReview
             | Self::SetStandard => Mount::MechanicalPass,
             Self::DeepRead | Self::BuildArchive => Mount::ReadingPass,
-            Self::Reconcile => Mount::Reconcile,
+            Self::Reconcile
+            | Self::FactCheck
+            | Self::CompareDocument
+            | Self::CompareVolumes
+            | Self::SeriesArchive => Mount::Reconcile,
             Self::Report | Self::RewriteComments => Mount::ReviewReport,
             Self::DerivedDocument => Mount::DerivedDoc,
             Self::RewriteSelection => Mount::RewriteSelection,
             Self::Ask => Mount::Ask,
-            Self::Plan => Mount::AgentWorkspace,
+            Self::Plan
+            | Self::Translate
+            | Self::ArrangeWords
+            | Self::DraftSkill
+            | Self::Learn
+            | Self::Converse => Mount::AgentWorkspace,
         }
     }
 }

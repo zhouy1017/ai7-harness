@@ -36,8 +36,8 @@ fn book() -> Connection {
     book.execute_batch(
         "INSERT INTO tasks (id, kind, title, frozen) VALUES
              ('任务', 'review', '全面审阅', '{}'), ('别的', 'ask', '提问', '{}');
-         INSERT INTO work_orders (task, key, kind, target, body) VALUES
-             ('任务', 'check-1', 'close_check', '章', '{}');
+         INSERT INTO work_orders (task, key, place, kind, target, body) VALUES
+             ('任务', 'check-1', 0, 'close_check', '章', '{}');
          INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
              ('任务/check-1/read/0', '任务', 'check-1', 'read', 0, 'llm.map_windows', 'running');
          INSERT INTO repeat_guard_keys (key, result_key, body) VALUES
@@ -318,6 +318,61 @@ fn a_task_waits_on_one_plan_at_a_time() {
     done(&book, &set("一", "state = 'scheduled'"));
 }
 
+/// 哪一次外发是探路不另记，重启接手时照表里写着的找：同一个任务、计划记着的进程、比被拒的那一次更晚的最近一次。
+#[test]
+fn the_probe_of_a_plan_is_found_without_being_written_down() {
+    let book = book();
+    sent(&book, "拒单", "丙", 1, "window_exhausted");
+    let probe = || -> Option<String> {
+        one(
+            &book,
+            "SELECT (SELECT probe.id FROM recovery_plans AS plan
+                 JOIN attempts AS refused ON refused.id = plan.attempt
+                 JOIN run_steps AS step ON step.task = plan.task
+                 JOIN attempts AS probe ON probe.step = step.id AND probe.seq > refused.seq
+                     AND probe.process = plan.process
+             WHERE plan.id = '计' ORDER BY probe.seq DESC LIMIT 1)",
+        )
+    };
+    let send = |id: &str, key: &str, number: u32, process: &str| {
+        let row = register(id, key, number, None).replace("'进程'", &format!("'{process}'"));
+        done(&book, &format!("INSERT {row}"));
+    };
+    done(
+        &book,
+        &format!("{PLAN} ('计', '任务', '拒单', '池', 'weekly', 10, 70, 670, '{{}}')"),
+    );
+    assert_eq!(probe(), None, "还没有触发");
+    // 被拒的那一次就是这个进程发的，比它早，不算。
+    done(
+        &book,
+        "UPDATE recovery_plans SET state = 'triggering', process = '进程'",
+    );
+    assert_eq!(probe(), None, "抢到了，还没有登记");
+    // 别的任务的、别的进程的都不算。
+    done(
+        &book,
+        "INSERT INTO work_orders (task, key, place, kind, target, body) VALUES ('别的', 'ask-1', 0, 'ask', '章', '{}');
+         INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
+             ('别的/ask-1/read/0', '别的', 'ask-1', 'read', 0, 'llm.once', 'running');",
+    );
+    let other = register("别的任务的", "甲", 1, None).replace("任务/check-1", "别的/ask-1");
+    done(&book, &format!("INSERT {other}"));
+    done(
+        &book,
+        "UPDATE attempts SET stage = 'cancelled' WHERE id = '别的任务的'",
+    );
+    send("先前的进程", "甲", 2, "旧进程");
+    assert_eq!(probe(), None);
+    send("探路", "丙", 2, "进程");
+    assert_eq!(probe().as_deref(), Some("探路"));
+    // 又被拒、改期以后，从新被拒的那一次往后数。
+    done(&book, &depart("探路"));
+    done(&book, &receive("探路", "window_exhausted"));
+    done(&book, "UPDATE recovery_plans SET attempt = '探路'");
+    assert_eq!(probe(), None);
+}
+
 /// 拒单和恢复计划要么都写下，要么都没写。
 #[test]
 fn a_refusal_and_its_plan_are_written_together() {
@@ -326,8 +381,8 @@ fn a_refusal_and_its_plan_are_written_together() {
     fixture
         .sql(&format!(
             "INSERT INTO tasks (id, kind, title, frozen) VALUES ('任务', 'review', '审', '{{}}');
-             INSERT INTO work_orders (task, key, kind, target, body) VALUES
-                 ('任务', 'check-1', 'close_check', '章', '{{}}');
+             INSERT INTO work_orders (task, key, place, kind, target, body) VALUES
+                 ('任务', 'check-1', 0, 'close_check', '章', '{{}}');
              INSERT INTO run_steps (id, task, order_key, step, place, op, state) VALUES
                  ('{step}', '任务', 'check-1', 'read', 0, 'llm.map_windows', 'running');
              INSERT INTO repeat_guard_keys (key, result_key, body) VALUES ('甲', '事', '{{}}');
@@ -499,6 +554,86 @@ fn what_is_finished_stays_finished() {
     done(&book, &order("done_with_gaps"));
     done(&book, &order("done"));
     refused(&book, &order("done_with_gaps"));
+}
+
+/// 工单照计划的先后读，不照键：check-10 不会排到 check-3 前面。重排时没做完的跟着改，没说排第几的写不进来。
+#[test]
+fn orders_are_read_in_the_order_they_were_planned() {
+    let book = book();
+    let add = |number: u32, place: &str| {
+        format!(
+            "INSERT INTO work_orders (task, key, place, kind, target, body)
+             VALUES ('任务', 'check-{number}', {place}, 'close_check', '章', '{{}}')"
+        )
+    };
+    for number in [10, 3, 11, 2] {
+        done(&book, &add(number, &(number - 1).to_string()));
+    }
+    let planned = || -> String {
+        one(
+            &book,
+            "SELECT group_concat(key, ' ') FROM
+                 (SELECT key FROM work_orders WHERE task = '任务' ORDER BY place, key)",
+        )
+    };
+    assert_eq!(planned(), "check-1 check-2 check-3 check-10 check-11");
+    refused(&book, &add(12, "NULL"));
+    refused(&book, &add(12, "-1"));
+    refused(&book, &add(12, "'最后'"));
+    refused(
+        &book,
+        &add(12, "0").replace(" place,", "").replace(" 0,", ""),
+    );
+
+    done(
+        &book,
+        "UPDATE work_orders SET state = 'done', receipt = '{}' WHERE key = 'check-2'",
+    );
+    let first =
+        |number: u32| format!("UPDATE work_orders SET place = 0 WHERE key = 'check-{number}'");
+    done(&book, &first(11));
+    refused(&book, &first(2));
+    assert_eq!(planned(), "check-1 check-11 check-2 check-3 check-10");
+}
+
+/// 参照的那一头换了，还是这一条冲突：两边的说法跟着换，编辑的结论不用另找。键、规则、头一次的时刻和格式不动，
+/// 也不许删。
+#[test]
+fn only_the_sides_of_a_conflict_follow_the_facts() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let same = || -> String {
+        one(
+            &book,
+            "SELECT key || rule || at || format || (SELECT group_concat(id) FROM conflict_verdicts
+                 WHERE conflict = key) FROM conflicts",
+        )
+    };
+    let sides = || -> String { one(&book, "SELECT sides FROM conflicts") };
+    let before = same();
+    done(&book, "UPDATE conflicts SET sides = '参照的换了'");
+    assert_eq!(sides(), "参照的换了");
+    // 对账不用先问有没有这一条。
+    done(
+        &book,
+        "INSERT INTO conflicts (key, rule, sides, at) VALUES ('冲突0', 'age', '又添了一处', 9)
+             ON CONFLICT DO UPDATE SET sides = excluded.sides",
+    );
+    assert_eq!((sides().as_str(), same()), ("又添了一处", before.clone()));
+    for frozen in [
+        "key = '换了'",
+        "rule = 'timeline'",
+        "at = at + 1",
+        "format = 2",
+    ] {
+        refused(&book, &format!("UPDATE conflicts SET {frozen}"));
+        refused(
+            &book,
+            &format!("UPDATE conflicts SET sides = '捎带着换', {frozen}"),
+        );
+    }
+    refused(&book, "DELETE FROM conflicts");
+    assert_eq!((sides().as_str(), same()), ("又添了一处", before));
 }
 
 /// 去向看时间最晚的一条。合并时抄来一条早的，不会把现在的盖掉。
@@ -818,6 +953,44 @@ fn a_rewrite_is_settled_once() {
     // 来历一版不少，合并时靠它认出两边谁先谁后。
     let known = "SELECT count(*) FROM record_history WHERE kind = 'aside'";
     assert_eq!(one::<i64>(&book, known), 4);
+}
+
+/// 采用以后又撤销的，草稿还是那一份：能接着改、再采用、丢弃。采用着的时候不能改，也不能直接换成另一条标记；
+/// 撤销就只是撤销，不许捎带改别的。
+#[test]
+fn a_rewrite_can_be_used_again_once_its_adoption_is_undone() {
+    let book = open(&BOOK);
+    done(&book, &rows::book(0, "自拟"));
+    let set = |what: &str| format!("UPDATE asides SET {what}");
+    let now = "SELECT coalesce(edited, '') || ' ' || coalesce(adopted, '') FROM asides";
+    done(&book, &set("edited = '改好的', edits = edits + 1"));
+    done(&book, &set("adopted = '标一'"));
+    for refused_now in [
+        "adopted = '标二'",
+        "edited = '还想改', edits = edits + 1",
+        "discarded_at = 1",
+        "adopted = NULL, edited = '捎带改的', edits = edits + 1",
+        "adopted = NULL, edited = NULL",
+        "adopted = NULL, answer = '捎带换的'",
+        "adopted = NULL, discarded_at = 1",
+    ] {
+        refused(&book, &set(refused_now));
+    }
+    assert_eq!(one::<String>(&book, now), "改好的 标一");
+
+    done(&book, &set("adopted = NULL"));
+    assert_eq!(one::<String>(&book, now), "改好的 ");
+    done(&book, &set("edited = '撤销以后又改', edits = edits + 1"));
+    refused(&book, &set("answer = '换掉模型写的'"));
+    done(&book, &set("adopted = '标二'"));
+    assert_eq!(one::<String>(&book, now), "撤销以后又改 标二");
+    done(&book, &set("adopted = NULL"));
+    done(&book, &set("discarded_at = 1"));
+    refused(&book, &set("discarded_at = NULL"));
+    refused(&book, &set("adopted = '标三'"));
+    // 撤销也记一版，合并时才看得出它比采用的那一版晚。
+    let known = "SELECT count(*) FROM record_history WHERE kind = 'aside'";
+    assert_eq!(one::<i64>(&book, known), 8);
 }
 
 /// 任务页上“到点自动继续”只有一个说法：计划取消了，时刻就不能还排着；还排着，也不能没有时刻。

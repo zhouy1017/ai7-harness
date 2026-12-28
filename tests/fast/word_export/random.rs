@@ -437,7 +437,7 @@ fn wanted(book: &Book, part: Part, suggested: &HashSet<ai7_protocol::ids::MarkId
         Anchored::Note { note } => Some(format!("[{}]", numbers[note])),
         Anchored::Image { source, .. } => Some(format!("[{source}]")),
         // 和图是一个图形，认图就行。
-        Anchored::Other { source } if source == "textbox" => None,
+        Anchored::Other { source, .. } if source == "textbox" => None,
         other => panic!("没有拼过这种：{other:?}"),
     };
     let mut out = Vec::new();

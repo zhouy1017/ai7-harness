@@ -288,6 +288,7 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
     let mut needs = Vec::new();
     for one in list(declared.get("needs").unwrap_or_default()) {
         match named(&[Need::ToolLoop, Need::WebSearch], one) {
+            Some(need) if needs.contains(&need) => {}
             Some(need) => needs.push(need),
             None => report.add(
                 "E_CAPABILITY_MISMATCH",

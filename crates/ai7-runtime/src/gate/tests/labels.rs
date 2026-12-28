@@ -84,6 +84,11 @@ fn taste_stays_out_of_finding_and_judging() {
         WorkKind::DeepRead,
         WorkKind::BuildArchive,
         WorkKind::Reconcile,
+        WorkKind::FactCheck,
+        WorkKind::CompareDocument,
+        WorkKind::CompareVolumes,
+        WorkKind::SampleReview,
+        WorkKind::SeriesArchive,
     ];
     let judges = [
         Operator::LlmJudgeBatch,

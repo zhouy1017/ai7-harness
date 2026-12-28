@@ -5,6 +5,7 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader},
+    ops::ControlFlow,
     path::Path,
     process::{Command, Stdio},
     sync::Arc,
@@ -12,13 +13,15 @@ use std::{
 
 use ai7_protocol::{
     error::ServiceError,
-    ids::{BookId, WriteId},
+    ids::{BookId, PackageId, WriteId},
+    ops::backup::BackupScope,
 };
 use ai7_store::{
     migrate::{self, Format, LIBRARY, Stage, Target},
     not_written,
     queue::{self, DataDir, Request, Store, Write},
     relay,
+    restore::Package,
     shelf::Shelf,
 };
 use rusqlite::Connection;
@@ -53,6 +56,7 @@ fn child() {
             let book = shelf(dir).replace_book(BOOK.parse().unwrap(), on);
             book.opened().unwrap();
         }
+        "put back" => put_back(dir, at),
         other => panic!("不认得 {other}"),
     }
     panic!("没有停在 {at}");
@@ -68,7 +72,8 @@ fn stop_if(here: &str, at: &str) {
     }
 }
 
-fn kill_at(dir: &Path, at: &str) {
+/// 子进程在 `dir` 上做 `at` 冒号前面的那件事，走到后面的地方时被杀。
+pub fn kill_at(dir: &Path, at: &str) {
     let (_, module) = module_path!().split_once("::").unwrap();
     let mut child = Command::new(env::current_exe().unwrap())
         .args([&format!("{module}::child"), "--exact", "--nocapture"])
@@ -334,6 +339,21 @@ pub fn replacing_killed(what: &str, at: &str) {
         .query_row("SELECT text FROM paragraphs", [], |row| row.get(0))
         .unwrap();
     assert_eq!(old, "秋夜", "换下来的还在");
+}
+
+/// 把一本书退回数据目录里放着的那个备份包。
+fn put_back(dir: &Path, at: &str) {
+    let shelf = shelf(dir);
+    let go = &mut |_| ControlFlow::Continue(());
+    let package = Package::open(&shelf, &dir.join("包.zip"), PackageId::random(), go).unwrap();
+    let scope = BackupScope::Book {
+        book: BOOK.parse().unwrap(),
+    };
+    let on = &mut |step| {
+        stop_if(&format!("{step:?}"), at);
+        ControlFlow::Continue(())
+    };
+    package.restore(&shelf, scope, on).unwrap();
 }
 
 fn send_events(dir: &Path, at: &str) {
