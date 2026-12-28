@@ -12,16 +12,22 @@ export const inTable = (model: Model, mark: Mark): boolean =>
     .querySelector(`p[data-id="${mark.position.paragraph}"]`)
     ?.closest("table");
 
-/** 能接受的修改建议：还等着处置，位置认得准，写得进去。 */
+/** 只写进去了半组：恢复旧版以后，一组里有的已经写进稿件，有的又开着。 */
+export const half = ({ bundle }: Mark): boolean =>
+  !!bundle && bundle.written > 0 && bundle.written < bundle.size;
+
+/** 能接受的修改建议：还等着处置，位置认得准，写得进去。一组的要一起接受，看得到的有一条不行就都不行。 */
 export const acceptable = (model: Model, mark: Mark): boolean =>
   mark.kind === "suggestion" &&
   mark.state === "open" &&
   mark.placed &&
   !mark.conflict &&
+  !half(mark) &&
+  !grouped(model, mark).some((one) => one.hidden) &&
   !inTable(model, mark);
 
 /** 这一组现在手里有的几条。 */
-function grouped(model: Model, mark: Mark): Mark[] {
+export function grouped(model: Model, mark: Mark): Mark[] {
   if (!mark.bundle) return [mark];
   const { near, listed } = model.state.value;
   const all = new Map(
@@ -32,15 +38,21 @@ function grouped(model: Model, mark: Mark): Mark[] {
   return [...all.values()];
 }
 
-/** 这几条处置完了，选中接下来的那一张。 */
+/** 这几条处置完了，选中接下来的那一张。做完时才挑：连着点的，排在前面的几下已经办掉了几张。 */
 function onward(model: Model, gone: readonly Mark[]): () => void {
   const cards = model.listing().all;
   const ids = new Set(gone.map((one) => one.id));
   const at = cards.findIndex((one) => ids.has(one.id));
-  const next =
-    cards.slice(at + 1).find((one) => !ids.has(one.id)) ??
-    cards.slice(0, Math.max(0, at)).findLast((one) => !ids.has(one.id));
-  return () => model.select(next?.id);
+  const next = [
+    ...cards.slice(at + 1),
+    ...cards.slice(0, Math.max(0, at)).reverse(),
+  ];
+  return () => {
+    for (const id of ids) model.handled.add(id);
+    const left = new Set(model.listing().all.map((one) => one.id));
+    const to = next.find(({ id }) => left.has(id) && !model.handled.has(id));
+    model.select(to?.id);
+  };
 }
 
 /** 写成了返回 `true`。没写成的，包括转成先看一遍整组的，返回 `false`：写的字要留着。 */
@@ -74,7 +86,7 @@ export async function decide(
       },
     ],
     group,
-    { id },
+    { id, verb: state },
   );
   if (done) move?.();
   return done;
@@ -86,6 +98,7 @@ export async function remove(model: Model, mark: Mark): Promise<void> {
   const done = await model.change(
     () => [{ kind: "remove", mark: mark.id }],
     group,
+    { verb: "remove" },
   );
   if (done) move();
 }
@@ -119,6 +132,6 @@ export async function relocate(model: Model, mark: Mark): Promise<void> {
   await model.change(
     ([now]) => [{ kind: "place", mark: mark.id, position: now!.position }],
     [mark],
-    { places },
+    { places, verb: "place" },
   );
 }

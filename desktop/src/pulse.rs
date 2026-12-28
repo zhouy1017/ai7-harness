@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use crate::limits::Limits;
 
 pub(crate) struct Pulse {
+    /// 握手以前只等，不问：问了它也答不了，不能算没有回应。
+    greeted: bool,
     asked: u32,
     answered: u32,
     /// 上一次来看是什么时候。
@@ -17,13 +19,25 @@ pub(crate) struct Pulse {
 pub(crate) enum Beat {
     /// 用这个编号问一次。
     Ask(u32),
-    /// 挂死了，这么久没有回应。
+    /// 还没有握手，接着等。
+    Wait,
+    /// 起不来，或者挂死了，这么久没有回应。
     Lost(Duration),
 }
 
 impl Pulse {
+    /// 刚启动，还没有握手。
+    pub(crate) fn starting(now: Instant) -> Self {
+        Self {
+            greeted: false,
+            ..Self::new(now)
+        }
+    }
+
+    /// 刚握过手，从这里数起。
     pub(crate) fn new(now: Instant) -> Self {
         Self {
+            greeted: true,
             asked: 0,
             answered: 0,
             looked: now,
@@ -46,6 +60,13 @@ impl Pulse {
             self.heard = now;
         }
         self.looked = now;
+        if !self.greeted {
+            let waited = now.duration_since(self.heard);
+            return match waited >= limits.start_within {
+                true => Beat::Lost(waited),
+                false => Beat::Wait,
+            };
+        }
         if self.asked - self.answered >= limits.heartbeats_lost {
             return Beat::Lost(now.duration_since(self.heard));
         }
@@ -65,7 +86,7 @@ mod tests {
             let now = from + tick * limits.heartbeat_every;
             match pulse.tick(now, &limits) {
                 Beat::Ask(number) if answers => pulse.heard(number, now),
-                Beat::Ask(_) => {}
+                Beat::Ask(_) | Beat::Wait => {}
                 Beat::Lost(silent) => return Some(silent),
             }
         }
@@ -80,6 +101,20 @@ mod tests {
         let start = start + 1000 * Limits::default().heartbeat_every;
         let silent = lost_after(&mut pulse, start, 1000, false);
         assert_eq!(silent, Some(Duration::from_secs(12)));
+    }
+
+    /// 启动慢的不算挂死，有它自己的时限；一直不握手的照样结束。启动时电脑睡着了，醒来从头等。
+    #[test]
+    fn a_slow_start_has_a_limit_of_its_own() {
+        let limits = Limits::default();
+        assert!(limits.start_within < limits.restart_window);
+        let start = Instant::now();
+        let mut pulse = Pulse::starting(start);
+        assert_eq!(lost_after(&mut pulse, start, 14, false), None);
+        let woken = start + Duration::from_secs(8 * 60 * 60);
+        assert_eq!(pulse.tick(woken, &limits), Beat::Wait);
+        let silent = lost_after(&mut pulse, woken, 100, false);
+        assert_eq!(silent, Some(limits.start_within));
     }
 
     /// 睡下时可能正有几次没有回应，醒来时钟一下跳过八小时。

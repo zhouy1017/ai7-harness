@@ -1,0 +1,53 @@
+{
+  "format": "ai7.fault/1",
+  "id": "refusals/rf-02-rate-limited-without-wait",
+  "category": "五类服务端拒单",
+  "subcategory": "① 短时限流（明确未受理）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "接口直连对话格式收到 429，错误码 slow_down，没有 retry-after。",
+  "input": {
+    "protocol": "chat_completions",
+    "now": 1787184000,
+    "response": {
+      "status": 429,
+      "body": {
+        "error": {
+          "code": "slow_down"
+        }
+      }
+    }
+  },
+  "expected": {
+    "summary": "判为短时限流，未给等待秒数，走共用退避，自动重试至多 1 次，仍失败挂起。",
+    "outcome": {
+      "kind": "refused",
+      "class": "rate_limited",
+      "wait_seconds": null
+    },
+    "retry": {
+      "rule": "once_after",
+      "wait_seconds": null
+    },
+    "certainly_not_accepted": true,
+    "schedule_auto_continue": false,
+    "handling": [
+      "没给等待秒数时用共用的退避时间。",
+      "自动重试至多 1 次；仍失败挂起，重启不重置失败记录。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ①",
+      "point": "短时限流共用退避，按服务商提示自动重试至多 1 次，仍失败挂起。服务商没给提示时照样用共用退避重试一次：条文没写，来自代码（send/outcome.rs 的 Retry::OnceAfter）。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/http/refusal.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

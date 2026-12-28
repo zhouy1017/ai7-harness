@@ -1,0 +1,108 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-09-stale-triggering-old-process",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（遗留触发中）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "旧进程 p1 停在‘触发中’，关联尝试在盘上是‘可能已出站’；新进程 p2 重启时计划已到期。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "api",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": false,
+      "consecutive_no_progress": 0,
+      "process": "p1"
+    },
+    "associated_attempt": {
+      "attempt": {
+        "key": "合成-发送键-1",
+        "step": "合成-步骤-1",
+        "process": "p1",
+        "number": 3
+      },
+      "stage_on_disk": {
+        "stage": "maybe_sent"
+      },
+      "sender_is_gone": true
+    },
+    "pending_items": [
+      {
+        "id": "item-2",
+        "send_state": "未发"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "旧进程那次尝试按结果不明挂起、不重发；还有未发项，计划回到“已排程”，不能拿旧的“触发中”直接发探路。",
+    "after_restart": "hang_as_unknown",
+    "may_register": false,
+    "can_continue": false,
+    "probes_with_stale_claim": 0,
+    "handling": [
+      "重启先做在途尝试崩溃恢复，再核对遗留“触发中（旧进程代号）”关联的尝试。",
+      "关联尝试停在“可能已出站”，只挂起这一条为结果不明，永不自动盲重发。",
+      "还有未发或明确未受理的项，计划回到“已排程”，之后按到期计划重新抢锁；一项都没有则记“未能继续”。"
+    ],
+    "plan_transition": [
+      "触发中（p1）",
+      "已排程"
+    ],
+    "keep_hanging_items": [
+      "合成-步骤-1"
+    ],
+    "continue_items": [
+      "item-2"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 14 条",
+      "point": "重启先做在途尝试崩溃恢复并核对遗留“触发中（旧进程代号）”关联尝试，再处理到期计划。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "探路前先复查计划确由当前进程代号持有且为触发中。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 12 条 ⑤",
+      "point": "强杀且无法确认受理归结果不明挂起。"
+    },
+    {
+      "file": "tasks/cards/T-403.md",
+      "clause": "第 4 节",
+      "point": "遗留的“触发中”：那次尝试结果不明就只挂起那一条，还有未发或明确未受理的，计划回到“已排程”接着做，没有就“未能继续”。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。can_continue 只指这次尝试，不指整条计划。"
+}

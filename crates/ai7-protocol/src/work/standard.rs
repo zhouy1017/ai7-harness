@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ids::ChapterId, position::Position};
+use crate::{fixed::named, ids::ChapterId, position::Position};
 
 /// 本书简报。空的是没有写，不补造。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -69,16 +69,16 @@ pub struct Standard {
     pub set_by: SetBy,
 }
 
-/// 规范程度，从宽到严。把握不足时取较宽的，就是较小的那个。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum Level {
-    /// 原貌保留。
-    Original,
-    /// 轻度规范。
-    Light,
-    /// 当代标准。
-    Contemporary,
+named! {
+    /// 规范程度，从宽到严。把握不足时取较宽的，就是较小的那个。
+    Level {
+        /// 原貌保留。
+        Original,
+        /// 轻度规范。
+        Light,
+        /// 当代标准。
+        Contemporary,
+    }
 }
 
 /// 凭什么这样定。
@@ -99,11 +99,11 @@ pub struct Quoted {
     pub quote: String,
 }
 
-/// 由谁定的。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum SetBy {
-    Ai7,
-    /// 编辑写的，AI7 不再改。
-    Editor,
+named! {
+    /// 由谁定的。
+    SetBy {
+        Ai7,
+        /// 编辑写的，AI7 不再改。
+        Editor,
+    }
 }

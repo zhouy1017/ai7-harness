@@ -8,7 +8,8 @@ on:
     # 0.9 并入 dev 的那次合并也要跑，不然旧检查撤掉后它就没有检查了。
     branches: ["0.9", "dev"]
   push:
-    branches: ["0.9"]
+    # check/** 是合入 0.9 以前先跑一遍用的，跑完就删。
+    branches: ["0.9", "check/**"]
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15]
-        part: [后端, 网页]
+        part: [后端, 后端大件, 网页, 扩展]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -96,7 +97,24 @@ jobs:
 
       - name: 快集
         if: matrix.part == '后端'
-        run: cargo test --locked -p ai7-tests --lib --test fast -- --include-ignored
+        run: |
+          cargo test --locked -p ai7-tests --lib -- --include-ignored
+          cargo test --locked -p ai7-tests --test fast -- --include-ignored --skip legacy:: --skip restore:: --skip versions::
+
+      # 最费时的三组另用一台。和上面那一步用的是同样三个词，一边只跑、一边跳过，合起来正好是整个快集。
+      - name: 快集里的大件
+        if: matrix.part == '后端大件'
+        run: |
+          cargo test --locked -p ai7-tests --test fast -- --include-ignored legacy:: restore:: versions::
+
+      # 强杀、断电、磁盘写满这一类慢的。计时的两组要机器空着才准，不在这里跑。
+      - name: 扩展
+        if: matrix.part == '扩展'
+        run: |
+          cargo test --locked -p ai7-tests --test extended -- --include-ignored --skip r1::large --skip r1::marks
+          cargo run --locked -q -p ai7-docx --example word_wps -- self-test
+          python3 tools/perf/service.py self-test || python tools/perf/service.py self-test
+          python3 tools/desktop-driver/run.py self-test || python tools/desktop-driver/run.py self-test
 
       - name: 检查没有改动文件
         run: git diff --exit-code
@@ -108,7 +126,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: 四台都要成功；缺、跳过、取消都不算
+      - name: 每台都要成功；缺、跳过、取消都不算
         env:
           RESULT: ${{ needs.verify.result }}
         run: |

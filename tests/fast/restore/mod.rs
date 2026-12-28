@@ -3,6 +3,7 @@
 //! 强杀和随机改动在这里留几个代表，逐步的、多轮的和大库的计时在 `tests/extended/restore/`。
 
 mod bodies;
+mod held;
 mod kill;
 mod merging;
 mod random;

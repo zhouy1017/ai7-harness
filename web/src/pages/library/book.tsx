@@ -1,6 +1,6 @@
 // 一本书的书目：看和改书名、书号、书系、谁担任什么；删掉。新建一本书用的是同一张表。
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { BookDetail } from "../../generated/BookDetail";
 import type { BookId } from "../../generated/BookId";
 import type { BookInfo } from "../../generated/BookInfo";
@@ -12,8 +12,11 @@ import type { PersonRole } from "../../generated/PersonRole";
 import { useApp, useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { ServiceFailure } from "../../transport/frame";
+import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { Pages } from "./list";
+import { useSureWrite } from "./sureWrite";
+import { useTold } from "./told";
 import { ROLES, STAGES } from "./words";
 
 interface Draft {
@@ -47,15 +50,49 @@ export function NewBook({
   }));
   const [draft, setDraft] = useState(NOTHING);
   const [busy, setBusy] = useState(false);
+  /** 上一次没建成时说的话。建成了、不建了都要收走。 */
+  const told = useTold();
+
+  /** 说不准建成了没有的：只读一下有没有这本书，不替编辑建。 */
+  const check = async (unsure: unknown, title: string): Promise<void> => {
+    try {
+      const params = { book: ids.book };
+      await app.client.read({ name: "library.book", params });
+      if (told.gone) return;
+      app.cache.changed("catalog");
+      app.go({ page: "library" });
+      onDone(ids.book);
+    } catch (caught) {
+      if (told.gone) return;
+      if (toFailure(caught).error.code !== "NOT_FOUND") {
+        // 这次没查成，头一次的事还是不知道。
+        const again = () => check(unsure, title);
+        told.notice = app.fail(unsure, { check_status: again });
+        return;
+      }
+      told.notice = {
+        text: `《${title}》没有建成，可以再建一次。`,
+        buttons: [["知道了", () => app.notice.set(undefined)]],
+      };
+      app.notice.set(told.notice);
+    }
+  };
+
   const create = async (): Promise<void> => {
     setBusy(true);
+    const title = draft.info.title.trim();
     try {
       const params = { ...ids, ...draft };
       await app.client.act({ name: "library.create_book", params });
       app.cache.changed("catalog");
+      app.withdraw(told.notice);
       onDone(ids.book);
     } catch (caught) {
-      app.fail(caught, { retry: create });
+      if (told.gone) app.fail(caught);
+      else {
+        const check_status = () => check(caught, title);
+        told.notice = app.fail(caught, { retry: create, check_status });
+      }
     } finally {
       setBusy(false);
     }
@@ -100,6 +137,10 @@ export function Book({
   /** 存的时候发现别处改过的几栏。 */
   const [moved, setMoved] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const sure = useSureWrite();
+  /** “查一下结果”回来时，编辑可能又改过了。 */
+  const latest = useRef(edited);
+  latest.current = edited;
 
   if (!value) {
     return (
@@ -132,11 +173,36 @@ export function Book({
     if (found) session.book.set(found.value.summary);
   };
 
-  const write = async ({ base, info, people }: NonNullable<typeof edited>) => {
+  const write = async (mine: NonNullable<typeof edited>): Promise<void> => {
+    const { base, info, people } = mine;
     const params = { base, book, info, people };
-    await app.client.write({ name: "library.change_book", params }, randomId());
-    drop();
-    await refreshOpen();
+    await sure.write(
+      { name: "library.change_book", params },
+      {
+        done: async () => {
+          // 存的这一份以后又改过的留着，拿刚存的当底接着比。
+          const saved = JSON.stringify([info, people]);
+          setEdited((now) =>
+            now && JSON.stringify([now.info, now.people]) !== saved
+              ? { ...now, seen: { info, people } }
+              : undefined,
+          );
+          setMoved(undefined);
+          await refreshOpen();
+        },
+        failed: async (caught) => {
+          if (
+            caught instanceof ServiceFailure &&
+            caught.error.code === "EDIT_STALE"
+          ) {
+            const now = latest.current ?? mine;
+            await rebase(now).catch((again) => app.fail(again));
+          } else app.fail(caught);
+        },
+        unsure:
+          "离开以前存的那次修改，还不知道存上了没有。看看书目，没存上就再改一次。",
+      },
+    );
   };
 
   /**
@@ -188,29 +254,23 @@ export function Book({
     setMoved(undefined);
     try {
       await write(edited);
-    } catch (caught) {
-      if (
-        caught instanceof ServiceFailure &&
-        caught.error.code === "EDIT_STALE"
-      ) {
-        await rebase(edited).catch((again) => app.fail(again));
-      } else app.fail(caught);
     } finally {
       setBusy(false);
     }
   };
 
   const rename = async (person: PersonId, name: string): Promise<void> => {
-    try {
-      const params = { base: version!, person, name };
-      await app.client.write(
-        { name: "library.rename_person", params },
-        randomId(),
-      );
-      await refreshOpen();
-    } catch (caught) {
-      app.fail(caught, { refresh_compare: () => app.cache.check(op) });
-    }
+    const params = { base: version!, person, name };
+    await sure.write(
+      { name: "library.rename_person", params },
+      {
+        done: refreshOpen,
+        failed: (caught) =>
+          app.fail(caught, { refresh_compare: () => app.cache.check(op) }),
+        unsure:
+          "离开以前改的人名，还不知道改成了没有。看看书目，没改成就再改一次。",
+      },
+    );
   };
 
   const { paragraphs } = value.summary;
@@ -264,7 +324,13 @@ export function Book({
           存好修改
         </button>{" "}
         {edited && (
-          <button type="button" onClick={drop}>
+          <button
+            type="button"
+            onClick={() => {
+              sure.forget();
+              drop();
+            }}
+          >
             放弃修改
           </button>
         )}
@@ -541,25 +607,37 @@ function Remove({
   const op = { name: "library.removal", params: { book } } as const;
   const { value: impact, error } = useRead(asking ? op : undefined);
 
+  const sure = useSureWrite();
+
+  /** 打开着的那一页先放掉。还有没存好的字就不交。 */
+  const release = (again: boolean): boolean => {
+    if (app.release(book)) return true;
+    app.notice.set({
+      text: again
+        ? `《${title}》还有没存好的文字。先打开它，等存好了，再到书库看看它删掉了没有。`
+        : `《${title}》还有没存好的文字，没有删掉。先打开它，等存好了再删。`,
+      buttons: [["知道了", () => app.notice.set(undefined)]],
+    });
+    return false;
+  };
+
   const remove = async (): Promise<void> => {
-    if (!app.release(book)) {
-      app.notice.set({
-        text: `《${title}》还有没存好的文字，没有删掉。先打开它，等存好了再删。`,
-        buttons: [["知道了", () => app.notice.set(undefined)]],
-      });
-      return;
-    }
-    try {
-      const params = { base: version, book, shelf: "removed" } as const;
-      await app.client.write(
-        { name: "library.shelve_book", params },
-        randomId(),
-      );
-      app.cache.changed("catalog");
-      onRemoved();
-    } catch (caught) {
-      app.fail(caught, { refresh_compare: () => app.cache.changed("catalog") });
-    }
+    const params = { base: version, book, shelf: "removed" } as const;
+    await sure.write(
+      { name: "library.shelve_book", params },
+      {
+        may: release,
+        done: () => {
+          app.cache.changed("catalog");
+          if (!sure.gone) onRemoved();
+        },
+        failed: (caught) =>
+          app.fail(caught, {
+            refresh_compare: () => app.cache.changed("catalog"),
+          }),
+        unsure: `还不知道《${title}》删掉了没有。看看书库里还有没有它。`,
+      },
+    );
   };
 
   if (!asking) {
@@ -587,7 +665,13 @@ function Remove({
           </button>{" "}
         </>
       )}
-      <button type="button" onClick={() => setAsking(false)}>
+      <button
+        type="button"
+        onClick={() => {
+          sure.forget();
+          setAsking(false);
+        }}
+      >
         不删了
       </button>
     </div>

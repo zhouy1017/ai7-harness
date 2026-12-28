@@ -3,6 +3,7 @@ import type { ActOp } from "../generated/ActOp";
 import type { Call } from "../generated/Call";
 import type { CancelTarget } from "../generated/CancelTarget";
 import type { DataVersion } from "../generated/DataVersion";
+import type { EventBody } from "../generated/EventBody";
 import type { Operation } from "../generated/Operation";
 import type { Outcome } from "../generated/Outcome";
 import type { PartitionVersion } from "../generated/PartitionVersion";
@@ -12,6 +13,7 @@ import type { RequestId } from "../generated/RequestId";
 import type { ServerMessage } from "../generated/ServerMessage";
 import type { ServiceEpoch } from "../generated/ServiceEpoch";
 import type { ServiceError } from "../generated/ServiceError";
+import type { TaskSummary } from "../generated/TaskSummary";
 import type { WriteId } from "../generated/WriteId";
 import type { WriteOp } from "../generated/WriteOp";
 import type { WriteReceipt } from "../generated/WriteReceipt";
@@ -41,6 +43,8 @@ export interface ClientEvents {
   onMissed(): void;
   /** 服务里的长操作有了进展或者结束了，比如换新格式、异常退出后的核对。 */
   onOperation(operation: Operation): void;
+  /** 一个任务走到了这一步。做得快的时候一秒几条。 */
+  onTask(task: TaskSummary): void;
   onCloseAsked(): void;
   /** 服务收下了一次写。 */
   onWritten(op: WriteOp): void;
@@ -202,15 +206,22 @@ export class ServiceClient {
           this.#lastSeq !== undefined && message.seq !== this.#lastSeq + 1;
         this.#lastSeq = message.seq;
         if (missed) this.#events.onMissed();
-        if (message.body.kind === "data_changed") {
-          this.#events.onChanged(message.body.value);
-        } else {
-          this.#events.onOperation(message.body.value);
-        }
+        this.#told(message.body);
         break;
       }
       case "pong":
         break;
+    }
+  }
+
+  #told(body: EventBody): void {
+    switch (body.kind) {
+      case "data_changed":
+        return this.#events.onChanged(body.value);
+      case "operation":
+        return this.#events.onOperation(body.value);
+      case "task":
+        return this.#events.onTask(body.value);
     }
   }
 

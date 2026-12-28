@@ -4,12 +4,38 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::Path,
+    thread,
+    time::Duration,
 };
 
 use ai7_protocol::error::{ErrorKind, PackageRefused, ServiceError, StorageFailed};
 use sha2::{Digest, Sha256};
 
 use crate::digest::Hash;
+
+/// 别的程序（杀毒、索引、同步）正好占着，多半一会儿就放开：隔这么久再试一次，最多再试这么多次，约一秒半。
+const PAUSE: Duration = Duration::from_millis(50);
+const TRIES: u32 = 30;
+
+/// 做 `how`，被占着就等一会儿再做，一直占着就照最后一次的错误报。`how` 要小，只包住会碰上占用的那一下。
+pub(crate) fn patiently<T, E>(
+    held: impl Fn(&E) -> bool,
+    how: impl Fn() -> Result<T, E>,
+) -> Result<T, E> {
+    for _ in 0..TRIES {
+        match how() {
+            Err(error) if held(&error) => thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+    how()
+}
+
+/// Windows 上别的程序开着文件时，改名、删除报的几个错误：5 拒绝访问，32 正被使用，33 有一段加了锁。
+/// 别的系统上开着也能改名、删除，没有这回事。
+pub(crate) fn held(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
 
 /// 没有写成。
 pub(crate) fn failed(error: io::Error) -> ServiceError {
@@ -108,7 +134,7 @@ pub(crate) fn sync(path: &Path) -> io::Result<()> {
 
 /// 换成正式的名字，原来有就替换掉。只把新名字所在的目录写稳。
 pub(crate) fn put_in_place(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)?;
+    patiently(held, || fs::rename(from, to))?;
     sync_dir(to.parent().expect("正式的名字一定在某个目录里"))
 }
 
@@ -123,7 +149,16 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// 删掉，本来就没有也算删好了。
 pub(crate) fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+    gone(patiently(held, || fs::remove_file(path)))
+}
+
+/// 连同里面的一起删掉，本来就没有也算删好了。
+pub(crate) fn remove_folder(path: &Path) -> io::Result<()> {
+    gone(patiently(held, || fs::remove_dir_all(path)))
+}
+
+fn gone(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
     }

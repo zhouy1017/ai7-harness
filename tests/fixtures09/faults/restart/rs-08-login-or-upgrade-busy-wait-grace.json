@@ -1,0 +1,71 @@
+{
+  "format": "ai7.fault/1",
+  "id": "restart/rs-08-login-or-upgrade-busy-wait-grace",
+  "category": "跨重启接管",
+  "subcategory": "到期恢复计划（登录或升级占用）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "计划已到期并抢到锁，但本机复查时客户端正在升级或登录占用中。",
+  "input": {
+    "process_now": "p2",
+    "now": 1787191300,
+    "plan": {
+      "state": "触发中",
+      "resets_at": 1787191200,
+      "continue_at": 1787191260,
+      "grace_until": 1787191860,
+      "rescheduled": false,
+      "frozen": {
+        "authorization_generation": 7,
+        "revocation_generation": 2,
+        "draft_generation": 11,
+        "account_generation": 3,
+        "binding": {
+          "provider": "合成服务商",
+          "site_or_track": "official_client",
+          "account_or_pool": "合成额度池-1",
+          "model_or_deployment": "m-1",
+          "effort": "high"
+        }
+      },
+      "task": {
+        "cancelled": false,
+        "paused": false
+      },
+      "login_or_upgrade_busy": true,
+      "consecutive_no_progress": 0,
+      "process": "p2"
+    },
+    "occupation": {
+      "kind": "upgrade",
+      "client": "claude",
+      "started_at": 1787191270
+    },
+    "pending_items": [
+      {
+        "id": "item-1",
+        "send_state": "未发"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "先等：登录或升级占用中，在 10 分钟宽限内等待占用结束再复查，不立即发探路。",
+    "wait_until": 1787191860,
+    "probes": 0,
+    "handling": [
+      "无登录或升级占用是复查条件之一；占用则在 10 分钟宽限内等待。",
+      "宽限内占用结束后重新复查；客户端变版还须先过静态检查和无稿自测。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 15 条",
+      "point": "复查发现登录或升级占用则在 10 分钟宽限内等待。"
+    }
+  ],
+  "implementation": [],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。登录和升级只发生在官方客户端一轨，所以绑定写 official_client。"
+}

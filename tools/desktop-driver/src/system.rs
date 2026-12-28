@@ -16,13 +16,19 @@ use crate::{
 };
 
 const BOOK: &str = "luxun-nahan";
+/// 光标在查找框里。
+pub const FIND: &str = "document.activeElement?.getAttribute('aria-label') === '查找内容'";
+/// 查找栏开着。
+pub const FINDING: &str = "!!document.querySelector('input[aria-label=\"查找内容\"]')";
 
 pub fn run(bench: &mut Bench) {
     printing(bench);
 
     bench.check(3, "浏览器自带的快捷键都不起作用，编辑用的都在", |bench| {
         let (portable, mut wanted) = bench.portable(BOOK)?;
-        let place = pick(&wanted, 1)[0];
+        let [place, other] = pick(&wanted, 2)[..] else {
+            unreachable!()
+        };
         let (app, mut page) = App::open_watched(&portable)?;
         let to = app.window;
         app.put_cursor(&mut page, place, 5)?;
@@ -48,11 +54,31 @@ pub fn run(bench: &mut Bench) {
             return Err("按过这些键以后，文字不对".into());
         }
 
-        // 撤销还没有做，要照实说，不能让浏览器自己撤。
+        // 查找是软件自己的快捷键：打开查找栏，Esc 收起来。
+        press(to, &[Key::Main], Key::Char('f'))?;
+        wait("打开查找栏", 5, || {
+            (page.eval(FIND).ok()? == true).then_some(())
+        })?;
+        press(to, &[], Key::Escape)?;
+        wait("收起查找栏", 5, || {
+            (page.eval(FINDING).ok()? == false).then_some(())
+        })?;
+
+        // 撤销由软件自己做：只退掉刚打的这一个字，不能让浏览器自己撤。
+        app.put_cursor(&mut page, other, 5)?;
+        characters(to, "撤")?;
+        page.wait_saved()?;
         press(to, &[Key::Main], Key::Char('z'))?;
-        page.wait_notice("还不能撤销", 3)?;
-        app.click_button(&mut page, "知道了")?;
-        let stays = page.in_manuscript()?;
+        wait("撤销退掉刚打的字", 10, || {
+            (page.paragraph(other).ok()? == wanted[other]).then_some(())
+        })?;
+        page.wait_saved()?;
+        if page.paragraphs()? != wanted {
+            return Err("撤销以后，别处的文字变了".into());
+        }
+        if !page.in_manuscript()? {
+            return Err("撤销以后光标不在稿件里".into());
+        }
         app.put_cursor(&mut page, place, 5)?;
 
         desk::to_start(to)?;
@@ -70,7 +96,7 @@ pub fn run(bench: &mut Bench) {
         }
         app.close()?;
         bench.library_is(&portable.data(), &wanted)?;
-        Ok(format!("{} 个键都没有反应，刚打还没存的字都在；全选、复制、到开头、到末尾正常；撤销照实说还没有，点“知道了”以后光标{}在稿件里", dead.len(), if stays { "还" } else { "不" }))
+        Ok(format!("{} 个键都没有反应，刚打还没存的字都在；查找打开又收起；撤销只退掉刚打的字，光标还在稿件里；全选、复制、到开头、到末尾正常", dead.len()))
     });
 
     bench.check(3, "右键菜单", |bench| {
@@ -408,7 +434,6 @@ fn dead_keys() -> &'static [(&'static [Key], Key, &'static str)] {
         (&[], F(5), "F5"),
         (&[Main], Char('r'), "Ctrl+R"),
         (&[Main, Shift], Char('r'), "Ctrl+Shift+R"),
-        (&[Main], Char('f'), "Ctrl+F"),
         (&[], F(3), "F3"),
         (&[Main], Char('g'), "Ctrl+G"),
         (&[], F(7), "F7"),
@@ -433,7 +458,6 @@ fn dead_keys() -> &'static [(&'static [Key], Key, &'static str)] {
         (&[Main], Char('r'), "⌘R"),
         (&[Main, Shift], Char('r'), "⇧⌘R"),
         (&[Main, Alt], Char('r'), "⌥⌘R"),
-        (&[Main], Char('f'), "⌘F"),
         (&[Main], Char('g'), "⌘G"),
         (&[Main, Alt], Char('i'), "⌥⌘I"),
         (&[Main], Char('u'), "⌘U"),

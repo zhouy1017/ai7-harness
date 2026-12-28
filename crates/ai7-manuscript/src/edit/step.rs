@@ -489,11 +489,6 @@ fn merge(
     ) else {
         return Ok(false);
     };
-    let whole = if front.id == joint.whole {
-        &front
-    } else {
-        &rear
-    };
     let other = if front.id == joint.whole {
         &rear
     } else {
@@ -503,11 +498,7 @@ fn merge(
     if !beside || utf16_len(&front.text) != joint.at || other.chapter.is_some() {
         return Ok(false);
     }
-    let mut all = front.anchors()?;
-    all.extend(shifted(rear.anchors()?, |at| at + joint.at));
-    let mut merged = whole.clone();
-    merged.text = [front.text.as_str(), &rear.text].concat();
-    set_anchors(&mut merged, all)?;
+    let merged = merged(&front, &rear, joint)?;
     paragraphs::replace(write, manuscript, &merged)?;
     paragraphs::retire(write, joint.other)?;
     write
@@ -520,6 +511,20 @@ fn merge(
         .map_err(not_written)?;
     undone(write, "split", joint)?;
     Ok(true)
+}
+
+/// 两半并起来的样子。前半的锚点都排在后半的前面。
+pub(super) fn merged(
+    front: &Paragraph,
+    rear: &Paragraph,
+    joint: Joint,
+) -> Result<Paragraph, ServiceError> {
+    let mut all = front.anchors()?;
+    all.extend(shifted(rear.anchors()?, |at| at + joint.at));
+    let mut merged = if front.id == joint.whole { front } else { rear }.clone();
+    merged.text = [front.text.as_str(), &rear.text].concat();
+    set_anchors(&mut merged, all)?;
+    Ok(merged)
 }
 
 fn seam_row(manuscript: ManuscriptId, joint: Joint) -> impl rusqlite::Params {
@@ -555,7 +560,8 @@ fn undone(write: &Write<'_>, kind: &str, joint: Joint) -> Result<(), ServiceErro
         .map_err(not_written)
 }
 
-/// 盖着一截字的锚点，盖到哪里为止：域和看不见的字，两种跟着编辑走的规矩一样。别的只停在一处，没有。
+/// 盖着一截字的锚点，盖到哪里为止：域和看不见的字。改字时两种的规矩一样，从中间拆开时不一样，见 `plan`。
+/// 别的只停在一处，没有。
 pub(crate) fn end_of(what: &mut Anchored) -> Option<&mut u32> {
     match what {
         Anchored::Field { end } | Anchored::Hidden { end, .. } => Some(end),

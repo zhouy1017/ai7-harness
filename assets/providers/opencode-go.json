@@ -1,0 +1,1795 @@
+{
+  "id": "opencode-go",
+  "display_name": "OpenCode Go 套餐",
+  "site": "不分站",
+  "credential": "opencode-go",
+  "billing": {
+    "mode": "套餐",
+    "src": [
+      "plan"
+    ]
+  },
+  "terms": {
+    "url": "https://opencode.ai/legal/terms-of-service",
+    "src": [
+      "terms"
+    ]
+  },
+  "note": "按月订阅的套餐，是给 OpenCode 这类编程代理用的：官方要求发的是编程代理那样的请求，并监控滥用。有 5 小时、每周、每月三层额度。只填工作区里生成的接口密钥，不能填网页登录信息。",
+  "verified": "未验证",
+  "endpoints": [
+    {
+      "format": "ChatCompletions",
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [
+        {
+          "name": "x-opencode-session",
+          "value": "{session}"
+        },
+        {
+          "name": "user-agent",
+          "value": "{program}"
+        }
+      ],
+      "output_limit_field": "max_completion_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "opencode.tokens.input",
+          "opencode.tokens.cache_write_5m",
+          "opencode.tokens.cache_write_1h"
+        ],
+        "cache_read": [
+          "opencode.tokens.cache_read"
+        ],
+        "output": [
+          "opencode.tokens.output"
+        ],
+        "thinking": [
+          "opencode.tokens.reasoning"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": [
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Policy budget exceeded"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Account budget exceeded"
+          }
+        ],
+        "context_too_long": "未知"
+      },
+      "src": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "rec_chat",
+        "code_errors",
+        "code_limits",
+        "code_refusal"
+      ]
+    },
+    {
+      "format": "AnthropicMessages",
+      "base_url": "https://opencode.ai/inference/go/anthropic",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [
+        {
+          "name": "x-opencode-session",
+          "value": "{session}"
+        },
+        {
+          "name": "user-agent",
+          "value": "{program}"
+        }
+      ],
+      "output_limit_field": "max_tokens",
+      "cache": {
+        "mode": "两者",
+        "marker": "cache_control"
+      },
+      "usage": {
+        "fresh": [
+          "opencode.tokens.input",
+          "opencode.tokens.cache_write_5m",
+          "opencode.tokens.cache_write_1h"
+        ],
+        "cache_read": [
+          "opencode.tokens.cache_read"
+        ],
+        "output": [
+          "opencode.tokens.output"
+        ],
+        "thinking": [
+          "opencode.tokens.reasoning"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": [
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Policy budget exceeded"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Account budget exceeded"
+          }
+        ],
+        "context_too_long": "未知"
+      },
+      "src": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "rec_messages",
+        "code_errors",
+        "code_limits",
+        "code_refusal"
+      ]
+    },
+    {
+      "format": "Responses",
+      "base_url": "https://opencode.ai/inference/go/openai/v1",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [
+        {
+          "name": "x-opencode-session",
+          "value": "{session}"
+        },
+        {
+          "name": "user-agent",
+          "value": "{program}"
+        }
+      ],
+      "output_limit_field": "max_output_tokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "opencode.tokens.input",
+          "opencode.tokens.cache_write_5m",
+          "opencode.tokens.cache_write_1h"
+        ],
+        "cache_read": [
+          "opencode.tokens.cache_read"
+        ],
+        "output": [
+          "opencode.tokens.output"
+        ],
+        "thinking": [
+          "opencode.tokens.reasoning"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": [
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.type",
+            "equals": "FreeLimitGoActiveError"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Policy budget exceeded"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Account budget exceeded"
+          }
+        ],
+        "context_too_long": "未知"
+      },
+      "src": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "rec_responses",
+        "code_errors",
+        "code_limits",
+        "code_refusal"
+      ]
+    },
+    {
+      "format": "Gemini",
+      "base_url": "https://opencode.ai/inference/go/google",
+      "auth": {
+        "header": "authorization",
+        "prefix": "Bearer "
+      },
+      "headers": [
+        {
+          "name": "x-opencode-session",
+          "value": "{session}"
+        },
+        {
+          "name": "user-agent",
+          "value": "{program}"
+        }
+      ],
+      "output_limit_field": "generationConfig.maxOutputTokens",
+      "cache": {
+        "mode": "自动",
+        "marker": "无"
+      },
+      "usage": {
+        "fresh": [
+          "opencode.tokens.input",
+          "opencode.tokens.cache_write_5m",
+          "opencode.tokens.cache_write_1h"
+        ],
+        "cache_read": [
+          "opencode.tokens.cache_read"
+        ],
+        "output": [
+          "opencode.tokens.output"
+        ],
+        "thinking": [
+          "opencode.tokens.reasoning"
+        ]
+      },
+      "errors": {
+        "order": ["window", "balance", "context_too_long", "rate_limit"],
+        "rate_limit": [
+          {
+            "status": 429
+          }
+        ],
+        "balance": [
+          {
+            "status": 402
+          }
+        ],
+        "window": [
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "GoUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "BudgetLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "FreeUsageLimitError"
+          },
+          {
+            "status": 429,
+            "field": "error.details[].reason",
+            "equals": "FreeLimitGoActiveError"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Policy budget exceeded"
+          },
+          {
+            "status": 429,
+            "field": "error.message",
+            "starts_with": "Upstream request failed: Account budget exceeded"
+          }
+        ],
+        "context_too_long": "未知"
+      },
+      "src": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "rec_gemini",
+        "code_errors",
+        "code_limits",
+        "code_refusal"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "glm-5.3",
+      "display_name": "GLM-5.3",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "glm-5.3-flash",
+      "display_name": "GLM-5.3-Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "display_name": "Kimi K3.2 Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "kimi-k3",
+      "display_name": "Kimi K3",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 1048576,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "qwen4-max",
+      "display_name": "千问4 Max",
+      "formats": [
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 262144,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_messages"
+      ]
+    },
+    {
+      "id": "qwen3.8-max",
+      "display_name": "Qwen3.8 Max",
+      "formats": [
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "xhigh"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_messages"
+      ]
+    },
+    {
+      "id": "qwen3.8-flash",
+      "display_name": "千问3.8 Flash",
+      "formats": [
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "xhigh"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_messages"
+      ]
+    },
+    {
+      "id": "deepseek-v4-pro",
+      "display_name": "DeepSeek V4 Pro",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 384000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "high",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "display_name": "DeepSeek V4.1 Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 384000,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "minimax-m4",
+      "display_name": "MiniMax M4",
+      "formats": [
+        "ChatCompletions",
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 262144,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        },
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": 512,
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat",
+        "code_messages"
+      ]
+    },
+    {
+      "id": "minimax-m3.1-flash",
+      "display_name": "MiniMax M3.1 Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 524288,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "minimax-m3",
+      "display_name": "MiniMax M3",
+      "formats": [
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 131072,
+      "effort": [],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-pro",
+      "display_name": "MiMo V2.6 Pro",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 131072,
+      "effort": [],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search"
+      ]
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "display_name": "MiMo V2.6 Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 131072,
+      "effort": [],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search"
+      ]
+    },
+    {
+      "id": "hy4",
+      "display_name": "混元 Hy4",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "none",
+            "high"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "hy4-flash",
+      "display_name": "混元 Hy4.1 Flash",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "none",
+            "high"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "step-5",
+      "display_name": "Step 5",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "ChatCompletions",
+          "field": "reasoning_effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_chat"
+      ]
+    },
+    {
+      "id": "longcat-2.5",
+      "display_name": "LongCat-2.5",
+      "formats": [
+        "ChatCompletions"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 262144,
+      "effort": [],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search"
+      ]
+    },
+    {
+      "id": "grok-4.7",
+      "display_name": "Grok 4.7",
+      "formats": [
+        "Responses"
+      ],
+      "context_tokens": 500000,
+      "max_output_tokens": 500000,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "rec_responses"
+      ]
+    },
+    {
+      "id": "gpt-6-luna",
+      "display_name": "GPT-6 Luna",
+      "formats": [
+        "Responses"
+      ],
+      "context_tokens": 1050000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "rec_responses"
+      ]
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "display_name": "Claude Haiku 5.5",
+      "formats": [
+        "AnthropicMessages"
+      ],
+      "context_tokens": 1000000,
+      "max_output_tokens": 128000,
+      "effort": [
+        {
+          "format": "AnthropicMessages",
+          "field": "output_config.effort",
+          "values": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_messages"
+      ]
+    },
+    {
+      "id": "gemini-4-argon",
+      "display_name": "Gemini 4 Argon",
+      "formats": [
+        "Gemini"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 65536,
+      "effort": [
+        {
+          "format": "Gemini",
+          "field": "generationConfig.thinkingConfig.thinkingLevel",
+          "values": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "code_gemini"
+      ]
+    },
+    {
+      "id": "muse-ember-1.1",
+      "display_name": "Muse Ember 1.1",
+      "formats": [
+        "Responses"
+      ],
+      "context_tokens": 1048576,
+      "max_output_tokens": 270000,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "未知"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "rec_responses"
+      ]
+    },
+    {
+      "id": "subq-savant-1.5",
+      "display_name": "SubQ Savant 1.5",
+      "formats": [
+        "Responses"
+      ],
+      "context_tokens": 4194304,
+      "max_output_tokens": 4194304,
+      "effort": [
+        {
+          "format": "Responses",
+          "field": "reasoning.effort",
+          "values": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "high"
+        }
+      ],
+      "tools": true,
+      "web_search": "未知",
+      "cache_min_tokens": "未知",
+      "legacy": false,
+      "src": [
+        "catalog",
+        "search",
+        "rec_responses"
+      ]
+    }
+  ],
+  "model_list": {
+    "url": "https://opencode.ai/inference/go/v1/models",
+    "format": "ChatCompletions",
+    "src": [
+      "api",
+      "catalog"
+    ]
+  },
+  "balance": {
+    "url": "https://opencode.ai/inference/go/v1/usage",
+    "kind": "opencode-go-balance",
+    "windows": [
+      {
+        "span": "5小时",
+        "available": "usage.rolling.status",
+        "used": "usage.rolling.percent",
+        "resets_at": "usage.rolling.resetsAt"
+      },
+      {
+        "span": "每周",
+        "available": "usage.weekly.status",
+        "used": "usage.weekly.percent",
+        "resets_at": "usage.weekly.resetsAt"
+      },
+      {
+        "span": "每月",
+        "available": "usage.monthly.status",
+        "used": "usage.monthly.percent",
+        "resets_at": "usage.monthly.resetsAt"
+      }
+    ],
+    "src": [
+      "plan"
+    ]
+  },
+  "sources": {
+    "inference": {
+      "url": "https://opencode.ai/docs/console/api/inference.md",
+      "read": "2026-12-27"
+    },
+    "batches": {
+      "url": "https://opencode.ai/docs/console/api/batches.md",
+      "read": "2026-12-27"
+    },
+    "search": {
+      "url": "https://opencode.ai/docs/console/websearch.md",
+      "read": "2026-12-27"
+    },
+    "api": {
+      "url": "https://opencode.ai/docs/console/api/models.md",
+      "read": "2026-12-27"
+    },
+    "budgets": {
+      "url": "https://opencode.ai/docs/console/budgets.md",
+      "read": "2026-12-27"
+    },
+    "terms": {
+      "url": "https://opencode.ai/legal/terms-of-service",
+      "read": "2026-12-27"
+    },
+    "plan": {
+      "url": "https://opencode.ai/docs/console/go.md",
+      "read": "2026-12-27"
+    },
+    "catalog": {
+      "url": "https://opencode.ai/inference/go/v1/models",
+      "read": "2026-12-27"
+    },
+    "rec_chat": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/test/fixtures/recordings/opencode/answers-over-chat-completions.json",
+      "read": "2026-12-27"
+    },
+    "rec_messages": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/test/fixtures/recordings/opencode/answers-over-messages.json",
+      "read": "2026-12-27"
+    },
+    "rec_responses": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/test/fixtures/recordings/opencode/answers-over-responses.json",
+      "read": "2026-12-27"
+    },
+    "rec_gemini": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/test/fixtures/recordings/opencode/answers-over-generate-content.json",
+      "read": "2026-12-27"
+    },
+    "code_chat": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/src/protocols/openai-chat.ts",
+      "read": "2026-12-27"
+    },
+    "code_messages": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/src/protocols/anthropic-messages.ts",
+      "read": "2026-12-27"
+    },
+    "code_gemini": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/src/protocols/gemini.ts",
+      "read": "2026-12-27"
+    },
+    "code_errors": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/ai/test/provider-error.test.ts",
+      "read": "2026-12-27"
+    },
+    "code_limits": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/core/test/session-error.test.ts",
+      "read": "2026-12-27"
+    },
+    "code_refusal": {
+      "url": "https://github.com/anomalyco/opencode/blob/ad0fb3385e79/packages/schema/src/go-refusal.ts",
+      "read": "2026-12-27"
+    }
+  },
+  "unknown": {
+    "/endpoints/0/errors/context_too_long": {
+      "pages": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "code_errors"
+      ],
+      "note": "网关把原厂的报错原话转出来，每家措辞不同；官方仓库的测试里只有一例：400，error.message 是 “Upstream request failed: [400003] Input tokens exceed the model context limit.”"
+    },
+    "/endpoints/1/errors/context_too_long": {
+      "pages": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "code_errors"
+      ],
+      "note": "网关把原厂的报错原话转出来，每家措辞不同；官方仓库的测试里只有一例：400，error.message 是 “Upstream request failed: [400003] Input tokens exceed the model context limit.”"
+    },
+    "/endpoints/2/errors/context_too_long": {
+      "pages": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "code_errors"
+      ],
+      "note": "网关把原厂的报错原话转出来，每家措辞不同；官方仓库的测试里只有一例：400，error.message 是 “Upstream request failed: [400003] Input tokens exceed the model context limit.”"
+    },
+    "/endpoints/3/errors/context_too_long": {
+      "pages": [
+        "inference",
+        "catalog",
+        "batches",
+        "plan",
+        "budgets",
+        "code_errors"
+      ],
+      "note": "网关把原厂的报错原话转出来，每家措辞不同；官方仓库的测试里只有一例：400，error.message 是 “Upstream request failed: [400003] Input tokens exceed the model context limit.”"
+    },
+    "/models/0/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/0/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/0/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/1/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/1/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/1/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/2/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/2/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/2/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/3/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/3/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/4/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/4/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/5/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/5/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/5/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/6/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/6/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/6/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/7/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/7/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/7/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/8/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/8/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/8/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/9/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/9/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/9/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/10/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/10/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/10/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/11/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/12/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/12/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/12/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/13/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/13/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/14/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/14/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/15/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/15/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/16/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/16/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/16/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/17/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/17/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/17/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/18/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/18/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/18/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/19/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/19/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/20/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/20/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/20/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/21/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/21/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/21/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/22/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/22/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/23/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/23/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/23/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/24/effort/0/default": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给默认档"
+    },
+    "/models/24/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/24/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    },
+    "/models/25/web_search": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "联网搜索页只说可以自己定义函数工具调它的搜索接口，没说模型自带不带"
+    },
+    "/models/25/cache_min_tokens": {
+      "pages": [
+        "catalog",
+        "search"
+      ],
+      "note": "公开清单没给这个模型的下限"
+    }
+  }
+}

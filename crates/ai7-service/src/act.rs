@@ -39,6 +39,7 @@ use crate::{
     legacy, library,
     machine::{Machine, vault_failed},
     packages::{self, Packages},
+    r3::{documents, settings},
     reads::{Ready, opened, refused},
     trial::Trial,
 };
@@ -271,6 +272,34 @@ impl Acts {
                 };
                 let kind = OperationKind::MergeApply;
                 return self.long(id, stop, kind, work).await;
+            }
+
+            ActOp::ExportDocument(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                let (files, to) = (self.files.clone(), request.to);
+                let work = move || {
+                    let export = |to: &Path| documents::export(&books, &request, to);
+                    files.with(to, FileAccess::Write, export)?;
+                    Ok(ActData::ExportDocument)
+                };
+                return self.short(id, work).await;
+            }
+            ActOp::TestConnection(request) => {
+                let books = match self.books(&mut stop).await {
+                    Ok(books) => books,
+                    Err(error) => return self.answer(id, Err(error)),
+                };
+                // 只问不写，什么时候都停得下来。
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => Err(cancelled()),
+                    done = settings::test(&books, &self.machine, &request) => {
+                        done.map(ActData::TestConnection)
+                    }
+                }
             }
         };
         self.answer(id, done);

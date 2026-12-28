@@ -1,0 +1,56 @@
+{
+  "format": "ai7.fault/1",
+  "id": "crash/cr-03-receipt-completed",
+  "category": "三步发送态崩溃",
+  "subcategory": "回执已落盘（已完成，通知前崩溃）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "完整成功的回执已经写稳，进程在通知订阅方之前崩溃。",
+  "input": {
+    "attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p1",
+      "number": 1
+    },
+    "stage_on_disk": {
+      "stage": "received",
+      "outcome": {
+        "kind": "completed",
+        "text": "合成样例文字。",
+        "model": "m-1"
+      }
+    },
+    "sender_is_gone": true,
+    "notified": false
+  },
+  "expected": {
+    "summary": "只本机补投：回执已落盘，重启只对未收活跃订阅补投，绝不重发模型请求。",
+    "after_restart": "deliver_only",
+    "may_register": false,
+    "can_continue": false,
+    "local_redelivery_only": true,
+    "handling": [
+      "回执已在盘上，重启后只在本机逐订阅复核并补写‘已收’。",
+      "绝不重发模型请求；已取消的订阅不会因补投复活。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "回执落盘是第三步，落盘后结果可用。"
+    },
+    {
+      "file": "docs/0.9/plan.md",
+      "clause": "E-1 共用轨迹",
+      "point": "回执先落盘，逐订阅复核，强杀后只补投。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

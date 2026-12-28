@@ -8,6 +8,7 @@ use crate::{
     desk::{self, Button, Done, Key, Window, characters, pause, press, wait},
     files::click_when_there,
     page::Page,
+    system::{FIND, FINDING},
     trouble::{save_to, where_to},
 };
 
@@ -86,8 +87,6 @@ fn page_count(pdf: &[u8]) -> usize {
 }
 
 fn shortcuts(bench: &Bench) -> Done<String> {
-    const FIND: &str = "document.activeElement?.getAttribute('aria-label') === '查找内容'";
-    const FINDING: &str = "!!document.querySelector('input[aria-label=\"查找内容\"]')";
     let (portable, mut wanted) = bench.portable(BOOK)?;
     let place = pick(&wanted, 1)[0];
     let (app, mut page) = App::open_watched(&portable)?;

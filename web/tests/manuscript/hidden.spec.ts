@@ -83,13 +83,25 @@ test("全删掉就不标了，撤销又标回来", async ({ page }) => {
   expect(await covered(page)).toBe("藏起来");
 });
 
-test("从中间按回车：前一半还标着", async ({ page }) => {
-  await caret(page, 1, "start");
-  await right(page, 4);
-  await page.keyboard.press("Enter");
-  const texts = await same(page);
-  expect(texts.slice(1, 3)).toEqual(["看得见藏", "起来看得见"]);
-  expect((await marked(page, 1)).map(([words]) => words)).toEqual(["藏"]);
+test("从中间按回车：两半都还标着，撤销、退格并回去又是一截", async ({
+  page,
+}) => {
+  const words = async (nth: number) =>
+    (await marked(page, nth)).map(([words]) => words);
+  for (const back of ["撤销", "退格"]) {
+    await caret(page, 1, "start");
+    await right(page, 4);
+    await page.keyboard.press("Enter");
+    const texts = await same(page);
+    expect(texts.slice(1, 3)).toEqual(["看得见藏", "起来看得见"]);
+    expect(await words(1)).toEqual(["藏"]);
+    expect(await words(2)).toEqual(["起来"]);
+
+    if (back === "撤销") await undo(page);
+    else await page.keyboard.press("Backspace");
+    expect((await same(page))[1]).toBe("看得见藏起来看得见");
+    expect(await covered(page)).toBe("藏起来");
+  }
 });
 
 test("在里面组字，不打断", async ({ page }) => {

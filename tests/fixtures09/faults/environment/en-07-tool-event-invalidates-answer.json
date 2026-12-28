@@ -1,0 +1,66 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-07-tool-event-invalidates-answer",
+  "category": "环境净化反例",
+  "subcategory": "只读模式：已关工具却出现工具事件",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "启动参数已要求关掉工具，但客户端输出里仍出现工具事件（如执行命令或读文件）。",
+  "input": {
+    "client": "claude",
+    "tools_off_requested": true,
+    "model": "m-1",
+    "output_lines": [
+      {
+        "type": "assistant",
+        "parent_tool_use_id": null,
+        "message": {
+          "model": "m-1",
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Read"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "summary": "作废并提示：已要求关工具却出现工具事件，本次结果不算完成，不落稿。",
+    "verdict": "作废并提示",
+    "accept_answer": false,
+    "handling": [
+      "已关工具的客户端出现工具事件则作废并提示编辑，结果不落稿。"
+    ],
+    "outcome": {
+      "kind": "refused",
+      "class": "unknown",
+      "reason": {
+        "kind": "tool_used"
+      }
+    },
+    "retry": {
+      "rule": "never"
+    }
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "已关工具客户端出现工具事件则作废并提示。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条（验收）",
+      "point": "作废在发送结局里记成结果不明（tool_used）、不自动重发：条文没写，来自代码。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/claude.rs",
+    "crates/ai7-model/src/send/outcome.rs"
+  ],
+  "notes": "自拟反例，不是任何客户端的真实输出；不含密钥、账号或书稿。"
+}

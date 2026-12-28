@@ -7,7 +7,8 @@ import type { MarkChange } from "./MarkChange";
 /**
  * 处置和改动标记，一条或者一批：要么全成，要么全不成，算一步。
  *
- * 接受修改建议时，稿件里的字在同一次写入里换掉。一次处置几条的，服务先自动留一版。
+ * 接受修改建议时，稿件里的字在同一次写入里换掉。一次接受几条的，服务先自动留一版；已经有一模一样的一版，
+ * 就不另留。
  */
 export type ChangeMarks = { manuscript: ManuscriptId, 
 /**

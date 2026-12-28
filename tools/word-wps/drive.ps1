@@ -4,6 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App wps
 #   powershell -ExecutionPolicy Bypass -File drive.ps1 -TestMachine -App wps -File <补试文件> -To <新目录>
 #
+# 加 -Background：不露窗口。跑的时候有人打开了自己的文档，就把窗口露出来留给他，不退出。
+#
 # 光有 -TestMachine 不够：脚本所在目录里还要有标记文件 test-machine.txt，内容是这台机器的名字。
 # 这个文件只在测试机上手工建，出稿工具不会生成它。
 #
@@ -21,6 +23,7 @@ $Folder = $null
 $File = $null
 $To = $null
 $TestMachine = $false
+$Background = $false
 $script:failed = 0
 
 function Hide-Private([string]$text) {
@@ -55,9 +58,20 @@ function Start-Office {
         $office.Quit()
         throw 'Word.Application 叫起来的是 WPS。请照 steps.md 用 Word 手工做。'
     }
-    $office.Visible = $true
+    $office.Visible = -not $Background
     $office.DisplayAlerts = 0
     return $office
+}
+
+# 收尾。我们自己开的都已经关掉，这时还开着的是别人在这一个里打开的：留给他，不退出。
+function Stop-Office($office) {
+    if ($office.Documents.Count -gt 0) {
+        $office.DisplayAlerts = -1
+        $office.Visible = $true
+        Write-Output "$App 里有别人打开的文档，没有退出，留着。"
+        return
+    }
+    $office.Quit()
 }
 
 # 只打开、不存、关掉，记一行“文件、打得开还是打不开、原话”。打开的是拷贝，原件不动。
@@ -128,6 +142,7 @@ try {
     for ($i = 0; $i -lt $args.Count; $i++) {
         $key = "$($args[$i])"
         if ($key -ieq '-TestMachine') { $TestMachine = $true; continue }
+        if ($key -ieq '-Background') { $Background = $true; continue }
         if (@('-App', '-Folder', '-File', '-To') -notcontains $key) { throw '认不出的参数。用法见 steps.md。' }
         $i++
         if ($i -ge $args.Count) { throw "$key 后面少了值。" }
@@ -191,7 +206,7 @@ try {
             }
         }
     } finally {
-        try { $office.Quit() } catch { }
+        try { Stop-Office $office } catch { }
     }
 } catch {
     Write-Output (Hide-Private $_.Exception.GetBaseException().Message)

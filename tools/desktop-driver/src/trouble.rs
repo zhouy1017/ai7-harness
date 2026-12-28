@@ -188,10 +188,10 @@ pub fn run(bench: &mut Bench) {
             &[Path::new("--sample-book"), &bench.book(BOOK)],
             &env,
         )?;
-        wait("“还没有稿件”", 20, || {
+        wait("“还没有书”", 20, || {
             desk::words(app.window)
                 .ok()?
-                .contains("还没有稿件")
+                .contains("还没有书")
                 .then_some(())
         })?;
         app.close()?;

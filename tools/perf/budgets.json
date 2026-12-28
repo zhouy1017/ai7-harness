@@ -71,6 +71,11 @@
         "name": "33 万字，内存",
         "limit": 250,
         "unit": "MB"
+      },
+      "long.shown_growth": {
+        "name": "100 万字比 10 万字，打开到能编辑多用",
+        "limit": 300,
+        "unit": "毫秒"
       }
     }
   },
@@ -146,6 +151,11 @@
         "name": "33 万字，内存",
         "limit": 600,
         "unit": "MB"
+      },
+      "long.shown_growth": {
+        "name": "100 万字比 10 万字，打开到能编辑多用",
+        "limit": 300,
+        "unit": "毫秒"
       }
     }
   },

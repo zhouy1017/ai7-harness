@@ -1,0 +1,70 @@
+{
+  "format": "ai7.fault/1",
+  "id": "environment/en-03-suffix-case-variants",
+  "category": "环境净化反例",
+  "subcategory": "变量白名单：大小写混写的禁用变量",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "父进程用大小写混写方式给出密钥和地址变量；过滤若区分大小写会漏进子进程。",
+  "input": {
+    "parent_environment": [
+      {
+        "name": "PATH",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "CLAUDE_CONFIG_DIR",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "OpenAI_Api_Key",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "Anthropic_Base_Url",
+        "value": "合成-不是真的"
+      },
+      {
+        "name": "Some_Mixed_Base_Url",
+        "value": "合成-不是真的"
+      }
+    ]
+  },
+  "expected": {
+    "summary": "不分大小写清零：变量名混写但仍以 _API_KEY/_BASE_URL 结尾的，必须丢弃。",
+    "child_environment_kept": [
+      "CLAUDE_CONFIG_DIR",
+      "PATH"
+    ],
+    "child_environment_dropped": [
+      "Anthropic_Base_Url",
+      "OpenAI_Api_Key",
+      "Some_Mixed_Base_Url"
+    ],
+    "must_not_contain_suffixes": [
+      "_API_KEY",
+      "_BASE_URL"
+    ],
+    "handling": [
+      "变量名先转大写再判断后缀和比对白名单，大小写混写不能绕过。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "强制清零全部 *_API_KEY 与 *_BASE_URL。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 10 条",
+      "point": "变量名比较不分大小写：条文没写，来自代码（cli/environment.rs）。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/cli/environment.rs"
+  ],
+  "notes": "自拟环境净化反例；部分变量名是自拟的：Some_Mixed_Base_Url（另两个是把常见名称故意混写大小写）；所有环境变量值都是‘合成-不是真的’，不含真实密钥、账号或书稿。"
+}

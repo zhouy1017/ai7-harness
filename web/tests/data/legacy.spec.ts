@@ -364,3 +364,17 @@ test("没找到旧版时，那一块仍留一个入口", async ({ page }) => {
   await expect(page.getByText("用过旧版？")).toBeVisible();
   await expect(button(page, "从旧版导入")).toBeVisible();
 });
+
+test("导到一半碰上坏掉的链接：已经导进来的都在", async ({ page }) => {
+  await open(page);
+  await preview(page);
+  await expect(button(page, "开始导入")).toBeEnabled();
+  await stopped(
+    page,
+    "LEGACY_BROKEN_LINK",
+    "旧版里有一个链接指到了不存在的地方。",
+    "请修好那个链接再导一次。",
+  );
+  await button(page, "开始导入").click();
+  await expect(legacy(page)).toContainText("已经导进来的都在");
+});

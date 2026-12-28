@@ -50,6 +50,8 @@ impl App {
     pub fn open_watched_with(portable: &Portable, more: &str) -> Done<(Self, Page)> {
         let (app, mut page) = Self::open_page(portable, more)?;
         page.wait_status("已保存", 30)?;
+        // 接得早时，观察员装在了还没换成稿件的那一页上。
+        page.listen_again()?;
         app.window.bring_forward()?;
         wait("光标在稿件里", 5, || {
             page.in_manuscript().ok()?.then_some(())
@@ -58,36 +60,22 @@ impl App {
     }
 
     /// 只接上页面，不等稿件。
-    pub fn open_page(portable: &Portable, more: &str) -> Done<(Self, Page)> {
-        Self::open_page_with(portable, more, &[])
-    }
-
-    /// 同上，另给软件几个环境变量。
     #[cfg(windows)]
-    pub fn open_page_with(
-        portable: &Portable,
-        more: &str,
-        extra: &[(&'static str, String)],
-    ) -> Done<(Self, Page)> {
+    pub fn open_page(portable: &Portable, more: &str) -> Done<(Self, Page)> {
         let browser = portable.browser();
         // 上一次的端口还写在里面，会接错。
         let _ = fs::remove_file(browser.join("EBWebView/DevToolsActivePort"));
         let arguments = format!("--remote-debugging-port=0 {more}");
-        let env = page_env(portable, arguments, extra);
+        let env = page_env(portable, arguments);
         let app = Self::open(&portable.program, &env)?;
         let page = Page::open(&browser)?;
         Ok((app, page))
     }
 
     #[cfg(target_os = "macos")]
-    pub fn open_page_with(
-        portable: &Portable,
-        _: &str,
-        extra: &[(&'static str, String)],
-    ) -> Done<(Self, Page)> {
+    pub fn open_page(portable: &Portable, _: &str) -> Done<(Self, Page)> {
         let port = crate::page::free_port()?;
         let mut env = portable.env();
-        env.extend_from_slice(extra);
         env.push(("TAURI_WEBDRIVER_PORT", port.to_string()));
         let app = Self::open(&portable.program, &env)?;
         let page = Page::open(port)?;
@@ -143,7 +131,13 @@ impl App {
         let from = self.on_screen(page, point)?;
         let ratio = desk::screen_units(page.number("devicePixelRatio")?);
         let to = (from.0, from.1 + (f64::from(down) * ratio).round() as i32);
-        desk::drag(self.window, from, to)
+        desk::drag(self.window, from, to, || {
+            // 没拖起来由叫它的地方来说。
+            let _ = wait("拖起来", 5, || {
+                let started = "ai7Driver.log.some((one) => one.kind === 'dragstart')";
+                (page.eval(started).ok()? == true).then_some(())
+            });
+        })
     }
 
     /// 点页面里的一点，`point` 是算出 `[x, y]` 的表达式。
@@ -207,14 +201,9 @@ impl Drop for App {
 }
 
 #[cfg(windows)]
-fn page_env(
-    portable: &Portable,
-    arguments: String,
-    extra: &[(&'static str, String)],
-) -> Vec<(&'static str, String)> {
+fn page_env(portable: &Portable, arguments: String) -> Vec<(&'static str, String)> {
     let mut env = portable.env();
     env.push(("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments));
-    env.extend_from_slice(extra);
     env
 }
 
@@ -257,6 +246,11 @@ impl Portable {
 
     /// 旧版书库默认放在本机数据目录下，软件看到的是旁边一个空的假目录：打开“设置”就会去找旧版，
     /// 不能让它看见这台电脑上真的那一个。Mac 上家目录本来就换过。
+    ///
+    /// 换掉 `LOCALAPPDATA` 只改了读这个环境变量的地方（服务找旧版就是）。WebView2 的数据目录由
+    /// 软件明着指到 `data/webview`（`desktop/src/browser.rs`）；系统的“已知文件夹”接口不看这个
+    /// 变量（开发机上试过），软件自己找本机数据目录走的就是它。软件起的子进程（含浏览器内核）
+    /// 会继承假的值。输入法在这种环境下能不能照常组字，只能开真窗口看，还没有看过。
     pub fn env(&self) -> Vec<(&'static str, String)> {
         let pretend = self.pretend().to_string_lossy().into_owned();
         vec![("LOCALAPPDATA", pretend)]
@@ -337,7 +331,7 @@ pub mod tests {
         let portable = Portable::at(PathBuf::from(r"C:\work\便携 版\AI7"));
         let empty = ("LOCALAPPDATA", r"C:\work\便携 版\假的本机目录".to_owned());
         assert!(portable.env().contains(&empty));
-        assert!(page_env(&portable, String::new(), &[]).contains(&empty));
+        assert!(page_env(&portable, String::new()).contains(&empty));
     }
 
     #[test]

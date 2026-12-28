@@ -30,7 +30,11 @@ export type Seed = Partial<Mark> & {
   gone?: boolean;
 };
 
-type Held = Mark & { unreviewed: boolean };
+type Held = Mark & {
+  unreviewed: boolean;
+  /** 转成批注以前的改法，和里头原件看不见的几处。 */
+  aside?: Pick<Mark, "replacement" | "hidden">;
+};
 
 class Service extends FakeService {
   marks: Held[] = [];
@@ -154,7 +158,7 @@ class Service extends FakeService {
         const by = nth - here || one.position.start - from.start;
         return backwards ? by < 0 : by > 0;
       });
-      return past ? structuredClone(past) : null;
+      return past ? this.#counted(past) : null;
     });
     this.on("marks.replies", () => ({
       items: [],
@@ -182,7 +186,12 @@ class Service extends FakeService {
           replacement: one.replacement,
           body: one.body,
           bundle: asked.bundle
-            ? { id: asked.bundle, place: nth + 1, size: asked.marks.length }
+            ? {
+                id: asked.bundle,
+                place: nth + 1,
+                size: asked.marks.length,
+                written: 0,
+              }
             : null,
         });
       });
@@ -230,11 +239,26 @@ class Service extends FakeService {
   /** 读出去的样子：整段删掉的，报在前面那一段的末尾。 */
   #shown(one: Held): Mark {
     const { position } = one;
-    if (!position.paragraph.startsWith("gone-")) return structuredClone(one);
+    if (!position.paragraph.startsWith("gone-")) return this.#counted(one);
     const nth = Math.floor(this.#order.get(position.paragraph)!);
     const { id, text } = this.paragraphs[nth]!;
     const at = { paragraph: id, start: text.length, end: text.length };
-    return structuredClone({ ...one, position: at });
+    return { ...this.#counted(one), position: at };
+  }
+
+  /** 一组里已经写进稿件的有几条，读的时候数。 */
+  #counted({ aside: _, unreviewed: __, ...one }: Held): Mark {
+    const mark: Mark = structuredClone(one);
+    if (mark.bundle) {
+      mark.bundle.written = this.#group(one).filter(applied).length;
+    }
+    return mark;
+  }
+
+  #group(mark: Mark): Held[] {
+    const { bundle } = mark;
+    if (!bundle) return this.marks.filter(({ id }) => id === mark.id);
+    return this.marks.filter((one) => one.bundle?.id === bundle.id);
   }
 
   #indexed: { of: Held[]; size: number; by: Map<string, Held[]> } | undefined;
@@ -387,28 +411,59 @@ class Service extends FakeService {
     return moved;
   }
 
+  /** 真服务一条不行就整批不做，所以先都看过。 */
+  #allowed({ base, changes }: ChangeMarks): void {
+    const stale = () =>
+      failure(
+        {
+          code: "EDIT_STALE",
+          reason: { kind: "marks_changed", base, current: base } as never,
+        },
+        { next: "refresh_compare", scope: "window" },
+      );
+    const unseen = () =>
+      failure({ code: "MARK_REFUSED", reason: { kind: "hidden_text" } });
+    for (const change of changes) {
+      const mark = this.marks.find(({ id }) => id === change.mark)!;
+      const group = this.#group(mark);
+      if (change.kind === "decide" && change.state === "accepted") {
+        if (new Set(group.map(({ state }) => state)).size > 1) throw stale();
+        if (group.some((one) => !applied(one) && one.hidden)) throw unseen();
+      }
+      if (change.kind === "rewrite") {
+        const old = mark.hidden ? mark : mark.aside;
+        const { replacement: words } = change;
+        if (old?.hidden && words !== null && words !== old.replacement) {
+          throw unseen();
+        }
+      }
+    }
+  }
+
   #change(asked: ChangeMarks): void {
     if (this.refused) this.#check(-1, "marks");
     this.#check(asked.base, "marks");
     this.#check(asked.text, "text");
+    this.#allowed(asked);
     this.changed.push(asked);
     this.#found = undefined;
     let wrote = false;
     for (const change of asked.changes) {
       const mark = this.marks.find(({ id }) => id === change.mark)!;
-      const group = mark.bundle
-        ? this.marks.filter((one) => one.bundle?.id === mark.bundle!.id)
-        : [mark];
+      const group = this.#group(mark);
       switch (change.kind) {
         case "decide":
           for (const one of group) {
+            // 没有点到的，写进了稿件就留着。
+            if (one !== mark && applied(one)) continue;
             if (one.state === change.state) continue;
             one.state = change.state;
+            one.returned = null;
             if (change.state !== "accepted") continue;
             const at = one.position;
             // 改过的字只套给点的那一条，同组别的照原来的改法。
-            const applied = one === mark ? change.applied : null;
-            const text = applied ?? one.replacement!;
+            const own = one === mark ? change.applied : null;
+            const text = own ?? one.replacement!;
             const paragraph = this.#paragraph(at.paragraph);
             paragraph.text =
               paragraph.text.slice(0, at.start) +
@@ -423,6 +478,14 @@ class Service extends FakeService {
           break;
         case "rewrite":
           for (const one of group) {
+            const { replacement, hidden, aside } = one;
+            if (one.kind === "suggestion" && change.to === "comment") {
+              one.aside = { replacement, ...(hidden && { hidden }) };
+              delete one.hidden;
+            } else if (one.kind === "comment" && change.to === "suggestion") {
+              delete one.aside;
+              if (aside?.hidden) one.hidden = aside.hidden;
+            }
             one.kind = change.to;
             one.replacement = change.replacement;
             one.body = change.body;
@@ -442,6 +505,9 @@ class Service extends FakeService {
     this.change("marks", BOOK);
   }
 }
+
+const applied = (one: Mark): boolean =>
+  one.kind === "suggestion" && one.state === "accepted";
 
 function broken(): never {
   throw failure(

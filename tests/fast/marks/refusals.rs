@@ -307,8 +307,8 @@ fn what_can_never_be_done_is_not_worth_another_try() {
 }
 
 impl Desk {
-    /// 留一版现在的样子。
-    fn save(&self) -> VersionId {
+    /// 留一版现在的字，不记标记，和旧版软件带来的版本一样。
+    fn save_words(&self, all: &[Paragraph]) -> VersionId {
         let new = NewVersion {
             manuscript: self.0.manuscript,
             base: self.version(Area::Versions),
@@ -321,9 +321,7 @@ impl Desk {
                 round: None,
                 detail: Map::new(),
             },
-            content: versions::Content::Current {
-                text: self.version(Area::Text),
-            },
+            content: versions::Content::Given(all.iter().map(|one| self.text(one)).collect()),
             created_at: None,
         };
         let params = serde_json::to_value(&new).unwrap();
@@ -364,7 +362,7 @@ impl Desk {
     }
 }
 
-/// 整组接受以后恢复旧版，只退回了一处：那一处又开着，另一处还写在稿件里。拒绝开着的，写在稿件里的不动，
+/// 整组接受以后，恢复到没有记过标记的一版，只退回了一部分：退回的又开着，没退回的还写在稿件里。拒绝开着的，写在稿件里的不动，
 /// 一次办成；整组接受不了，也不能只接受剩下的半组。
 #[test]
 fn half_a_group_left_open_by_a_restore_can_be_rejected() {
@@ -383,7 +381,7 @@ fn half_a_group_left_open_by_a_restore_can_be_rejected() {
     // 留的那一版里，后两处是改以前的字。
     desk.typed(&all[1], 2, 4, "枣树");
     desk.typed(&all[2], 2, 3, "雪");
-    let kept = desk.save();
+    let kept = desk.save_words(&all);
     desk.typed(&all[1], 2, 4, "槐树");
     desk.typed(&all[2], 2, 3, "霜");
     desk.restore(kept);
@@ -391,6 +389,15 @@ fn half_a_group_left_open_by_a_restore_can_be_rejected() {
     let words = || all.each_ref().map(|one| desk.text(one).text);
     let half = [State::Accepted, State::Open, State::Open];
     assert_eq!(states(), half);
+    // 这一组里写进稿件的有几条，每一条上都说。
+    let written = || {
+        let filter = MarkFilter::default();
+        let all = desk.list(WhichMarks::Matching { filter });
+        let bundles = all.into_iter().map(|one| one.bundle.unwrap());
+        let counts: Vec<_> = bundles.map(|one| (one.size, one.written)).collect();
+        counts
+    };
+    assert_eq!(written(), [(3, 1); 3]);
     let restored = ["冬夜的后园", "两株枣树", "一片雪"].map(String::from);
     assert_eq!(words(), restored);
 
@@ -430,6 +437,96 @@ fn half_a_group_left_open_by_a_restore_can_be_rejected() {
     // 拒绝过的重新打开，写进稿件的也不动。
     desk.change(vec![decide(ids[1], MarkState::Open)]).unwrap();
     assert_eq!((states(), words()), (half, restored));
+    assert_eq!(written(), [(3, 1); 3]);
+}
+
+/// 一组批注没有写进稿件这回事，处理完了也不算；一组建议整组接受，就全写进去了。
+#[test]
+fn only_applied_suggestions_count_as_written() {
+    let all = ["秋夜的后园", "两株枣树"].map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let talk = [comment(at(&all[0], 0, 2)), comment(at(&all[1], 0, 2))];
+    let pair = [
+        suggestion(at(&all[0], 3, 5), "院子"),
+        suggestion(at(&all[1], 2, 4), "槐树"),
+    ];
+    let written = |mark: MarkId| {
+        let filter = MarkFilter::default();
+        let all = desk.list(WhichMarks::Matching { filter });
+        let one = all.into_iter().find(|one| one.id == mark).unwrap();
+        one.bundle.unwrap().written
+    };
+    for (group, state, wanted) in [
+        (&talk, MarkState::Resolved, 0),
+        (&pair, MarkState::Accepted, 2),
+    ] {
+        desk.add_as(Some(BundleId::random()), group.to_vec())
+            .unwrap();
+        assert_eq!(written(group[1].id), 0);
+        desk.change(vec![decide(group[0].id, state)]).unwrap();
+        assert_eq!(written(group[1].id), wanted);
+    }
+}
+
+/// 原文或者改法里本来就有换行的，框里看得见它，改一改再接受、改写都照样收，一个换行也不丢；本来没有的照旧
+/// 不收。稿件里不认的那几种换行写法，哪一条上都不收。
+#[test]
+fn line_breaks_that_were_there_can_stay() {
+    let all = ["枕上\n听雨", "两株枣树"].map(Paragraph::body);
+    let desk = Desk::new(&all);
+    let quoted = suggestion(at(&all[0], 0, 5), "枕上听雨");
+    desk.add(vec![quoted.clone()]);
+    // 旧库带来的改法里有换行。
+    let old = MarkId::random();
+    let new = ai7_marks::NewMark {
+        id: old,
+        kind: MarkKind::Suggestion,
+        anchor: ai7_marks::Anchor::At(at(&all[1], 0, 2)),
+        replacement: Some("一株\n又一株".into()),
+        body: None,
+        finding: None,
+        round: None,
+        source: MarkSource::Editor,
+        created_at: None,
+    };
+    let manuscript = desk.0.manuscript;
+    desk.0
+        .book
+        .run(move |write| {
+            let add = ai7_marks::AddMarks {
+                manuscript,
+                text: ai7_store::queue::version(write, None, Area::Text)?,
+                marks: vec![new.clone()],
+            };
+            ai7_marks::add(write, &add)
+        })
+        .unwrap();
+    let hidden = ErrorKind::MarkRefused(MarkRefused::HiddenText);
+    for mark in [quoted.id, old] {
+        for text in ["一\r二", "一\u{2028}二", "一\u{2029}二"] {
+            for change in [
+                applying(mark, text),
+                rewrite(mark, MarkKind::Suggestion, Some(text)),
+            ] {
+                assert_eq!(desk.change(vec![change]).unwrap_err().kind, hidden);
+            }
+        }
+    }
+    // 只改说明，改法原样交回来。
+    desk.change(vec![MarkChange::Rewrite {
+        mark: old,
+        kind: MarkKind::Suggestion,
+        replacement: Some("一株\n又一株".into()),
+        body: Some("加一句说明".into()),
+    }])
+    .unwrap();
+    let said = rewrite(old, MarkKind::Suggestion, Some("一株，\n又一株"));
+    desk.change(vec![said]).unwrap();
+    desk.change(vec![decide(old, MarkState::Accepted)]).unwrap();
+    assert_eq!(desk.text(&all[1]).text, "一株，\n又一株枣树");
+    desk.change(vec![applying(quoted.id, "枕上\n听一夜雨")])
+        .unwrap();
+    assert_eq!(desk.text(&all[0]).text, "枕上\n听一夜雨");
 }
 
 /// 拒绝过的和开着的混在一组，也不能整组接受：拒绝过的那几个字不能跟着写进稿件。

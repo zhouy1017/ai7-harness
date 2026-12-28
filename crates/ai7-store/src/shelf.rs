@@ -19,7 +19,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    error::{ErrorKind, ServiceError, ServiceInterrupted, StorageFailed},
+    error::{ErrorKind, OutcomeUnknown, ServiceError, ServiceInterrupted, StorageFailed},
     ids::BookId,
     message::Area,
 };
@@ -31,6 +31,7 @@ use crate::{
     migrate::{self, Stage},
     not_written, parse,
     queue::{DataDir, Store, Write, Writer},
+    restore::or_in_use,
     switch::{Switching, What},
     unreadable,
 };
@@ -90,12 +91,24 @@ impl Shelf {
 
     /// 一本书的库。没开就开始打开，马上返回；上次没开成的、已经关掉的，重新打开。
     pub fn book(&self, book: BookId) -> Arc<Store> {
+        self.open_book(book, |_| {})
+    }
+
+    /// 和 [`book`](Self::book) 一样，打开时要换成新格式的，进度从 `upgrading` 报出来。打开完了、或者早就开着，
+    /// 它就被丢掉。
+    ///
+    /// 要看进度也从这里开，不另开一条连接：换这本书以前要等到没有人开着它，不经过这里的等不到。
+    pub fn open_book(
+        &self,
+        book: BookId,
+        upgrading: impl FnMut(Stage) + Send + 'static,
+    ) -> Arc<Store> {
         let mut books = self.books.lock().unwrap();
         let open = books.as_ref().and_then(|books| books.get(&book));
         if let Some(open) = open.filter(|open| !open.cannot_open() && !open.closed()) {
             return open.clone();
         }
-        self.reopen(&mut books, book, |_| Ok(()), |_| {})
+        self.reopen(&mut books, book, |_| Ok(()), upgrading)
     }
 
     /// 用 `incoming/` 里备好的那一份换掉这本书的库，再打开。马上返回，换没换成看
@@ -156,7 +169,9 @@ impl Shelf {
                 old.close_for_good()?;
             }
             between(&dir)?;
+            // 正被别的程序占着的要说清：说成读不出来，编辑会去拿旧备份换掉它。
             dir.open_book(book, &mut upgrading)
+                .map_err(|error| or_in_use(&dir.book(book), error))
         }));
         books.insert(book, store.clone());
         store
@@ -165,7 +180,8 @@ impl Shelf {
     /// 建一本书，次序见本模块开头。
     ///
     /// `register` 在本社库里加这本书的 `books` 一行，状态留着“准备中”；`fill` 往书库里写内容。
-    /// `original` 是 Word 原件，没有就不存。中途出错会当场清掉。
+    /// `original` 是 Word 原件，没有就不存。中途出错会当场清掉，用同一个号再建一次就是从头来。
+    /// 同一本不能两处同时建。
     pub fn create_book(
         &self,
         book: BookId,
@@ -181,7 +197,16 @@ impl Shelf {
                 detail: files::failed(error).detail,
                 ..ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
             })?;
+        let dir = self.dir.clone();
         self.library.run(move |write| {
+            // 上次建它没有成，当场又没能清掉的：书目里没有列过它，清掉从头来。
+            let left = write
+                .prepare("SELECT 1 FROM books WHERE id = ?1 AND state = 'preparing'")
+                .and_then(|mut query| query.exists([book.to_string()]))
+                .map_err(not_written)?;
+            if left {
+                abandon(&dir, write, book)?;
+            }
             register(write)?;
             if let Some(hash) = &hash {
                 write
@@ -196,15 +221,32 @@ impl Shelf {
         on(Making::Registered);
 
         let placed = self.place_files(book, original.zip(hash), fill, on);
-        if let Err(error) = placed {
-            let dir = self.dir.clone();
-            // 清不掉也不要紧，下次打开时再清。
-            let _ = self.library.finish(move |write| abandon(&dir, write, book));
-            return Err(error);
-        }
-        self.library.finish(move |write| publish(write, book))?;
+        placed.map_err(|error| self.give_up(book, error))?;
+        let published = self.library.finish(move |write| publish(write, book));
+        published.map_err(|error| match error.kind {
+            // 说不准写没写成的，书可能已经列出来了，不能删它的文件。没有列出来的，下次打开时补上。
+            ErrorKind::OutcomeUnknown(_) => error,
+            _ => self.give_up(book, error),
+        })?;
         on(Making::Published);
         Ok(())
+    }
+
+    /// 没有建成的，当场清掉，再照 `error` 报。
+    fn give_up(&self, book: BookId, error: ServiceError) -> ServiceError {
+        let dir = self.dir.clone();
+        let cleaned = self.library.finish(move |write| abandon(&dir, write, book));
+        // 本社库这时写不进去，登记就下次打开时再清。书库的文件要先删：留着它，下次打开会当成建好了，
+        // 编辑却以为没有建成，已经另建了一本。整套库这时已经换过的，那里的同一本是恢复回来的，不能动。
+        let path = self.dir.book(book);
+        if cleaned.is_err() && !self.closed() && files::remove(&path).is_err() && path.is_file() {
+            // 两样都清不掉：下次打开时会列出来，不能说没有建成。
+            return ServiceError {
+                detail: error.detail,
+                ..ErrorKind::OutcomeUnknown(OutcomeUnknown::NoReceipt).into()
+            };
+        }
+        error
     }
 
     fn place_files(

@@ -8,12 +8,14 @@ use ai7_protocol::{
     message::*,
     operation::*,
     ops::{
-        backup::*, credential::*, export::*, import::*, legacy::*, library::*, manuscript::*,
-        marks::*, restore::*, system::*, versions::*, *,
+        backup::*, credential::*, documents::DocumentAt, export::*, import::*, legacy::*,
+        library::*, manuscript::*, marks::*, restore::*, system::*, versions::*, *,
     },
     page::*,
     position::Position,
 };
+
+use crate::replies;
 
 fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(number: u8) -> T {
     format!("00000000-0000-4000-8000-0000000000{number:02x}")
@@ -120,7 +122,7 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             call,
         })
     };
-    vec![
+    let mut all = vec![
         (
             "hello",
             ClientMessage::Hello(Hello {
@@ -385,7 +387,10 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                 target: CancelTarget::Operation(id(5)),
             }),
         ),
-    ]
+    ];
+    let calls = replies::calls().into_iter();
+    all.extend(calls.map(|(name, call)| (name, request(call))));
+    all
 }
 
 pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
@@ -617,6 +622,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                                 what: Anchored::Image {
                                     source: "rId5".into(),
                                     original: id(32),
+                                    nth: Some(1),
                                 },
                             },
                         ],
@@ -645,38 +651,71 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             "response_marks",
             response(Outcome::Read {
                 data: ReadData::Marks(Page {
-                    items: vec![Mark {
-                        id: id(21),
-                        kind: MarkKind::Comment,
-                        position: Position {
-                            paragraph: id(3),
-                            start: 0,
-                            end: 2,
+                    items: vec![
+                        Mark {
+                            id: id(21),
+                            kind: MarkKind::Comment,
+                            position: Position {
+                                paragraph: id(3),
+                                start: 0,
+                                end: 2,
+                            },
+                            placed: false,
+                            conflict: Some(id(23)),
+                            quote: "秋夜".into(),
+                            replacement: None,
+                            hidden: None,
+                            body: Some("跨两段".into()),
+                            state: MarkState::Open,
+                            source: MarkSource::Model {
+                                name: "旧版".into(),
+                                tier: None,
+                            },
+                            finding: None,
+                            round: None,
+                            bundle: Some(MarkBundle {
+                                id: id(29),
+                                place: Some(1),
+                                size: 2,
+                                written: 0,
+                            }),
+                            returned: Some(MarkReturned {
+                                why: ReturnedWhy::Edited,
+                                kept: id(11),
+                            }),
+                            replies: 0,
+                            created_at: 1_766_620_800,
                         },
-                        placed: false,
-                        conflict: Some(id(23)),
-                        quote: "秋夜".into(),
-                        replacement: None,
-                        body: Some("跨两段".into()),
-                        state: MarkState::Open,
-                        source: MarkSource::Model {
-                            name: "旧版".into(),
-                            tier: None,
+                        Mark {
+                            id: id(22),
+                            kind: MarkKind::Suggestion,
+                            position: Position {
+                                paragraph: id(3),
+                                start: 2,
+                                end: 2,
+                            },
+                            placed: true,
+                            conflict: None,
+                            quote: String::new(),
+                            replacement: Some("的后园".into()),
+                            hidden: Some(vec![HiddenWords {
+                                start: 1,
+                                end: 3,
+                                why: HiddenWhy::SameColour,
+                            }]),
+                            body: None,
+                            state: MarkState::Open,
+                            source: MarkSource::Author {
+                                name: "自拟".into(),
+                            },
+                            finding: None,
+                            round: Some(id(12)),
+                            bundle: None,
+                            returned: None,
+                            replies: 0,
+                            created_at: 1_766_620_800,
                         },
-                        finding: None,
-                        round: None,
-                        bundle: Some(MarkBundle {
-                            id: id(29),
-                            place: Some(1),
-                            size: 2,
-                        }),
-                        returned: Some(MarkReturned {
-                            why: ReturnedWhy::Edited,
-                            kept: id(11),
-                        }),
-                        replies: 0,
-                        created_at: 1_766_620_800,
-                    }],
+                    ],
                     unreadable: vec!["坏的那一条".into()],
                     next: None,
                 }),
@@ -948,6 +987,33 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     version: DataVersion(2),
                 }),
             ),
+        ),
+        (
+            "event_tasks_changed",
+            event(
+                5,
+                EventBody::DataChanged(PartitionVersion {
+                    book: Some(id(7)),
+                    area: Area::Tasks,
+                    version: DataVersion(2),
+                }),
+            ),
+        ),
+        ("event_task", event(6, EventBody::Task(replies::task(1)))),
+        (
+            "response_task_refused",
+            failed(ErrorKind::TaskRefused(TaskRefused::AlreadyRunning {
+                task: replies::n(0x4001),
+            })),
+        ),
+        (
+            "response_document_moved",
+            failed(ErrorKind::DocumentRefused(DocumentRefused::Moved {
+                current: DocumentAt {
+                    version: 3,
+                    edits: 1,
+                },
+            })),
         ),
         (
             "event_operation_running",

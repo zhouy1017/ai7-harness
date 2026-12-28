@@ -18,41 +18,53 @@ pub struct Page {
     next: u64,
 }
 
+/// 找到页面，升级成 WebSocket。
+fn connect(address: &str) -> Done<TcpStream> {
+    let list = http(address, "GET", "/json/list", "").ok_or("调试口没有回话")?;
+    let list: Value = serde_json::from_str(&list).map_err(text)?;
+    let url = list
+        .as_array()
+        .and_then(|all| all.iter().find(|one| one["type"] == "page"))
+        .and_then(|page| page["webSocketDebuggerUrl"].as_str())
+        .ok_or("还没有页面")?;
+    let path = &url[url.find("/devtools").ok_or("页面的地址不对")?..];
+    let mut stream = TcpStream::connect(address).map_err(text)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .map_err(text)?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .map_err(text)?;
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).map_err(text)?;
+        answer.push(byte[0]);
+    }
+    if !answer.starts_with(b"HTTP/1.1 101") {
+        return Err("调试口不肯接".into());
+    }
+    Ok(stream)
+}
+
 impl Page {
     /// 端口写在浏览器数据目录里的一个文件里。
     pub fn open(browser: &Path) -> Done<Self> {
         let file = browser.join("EBWebView/DevToolsActivePort");
-        let (address, path) = wait("页面的调试口", 30, || {
+        // 机器忙时哪一步都可能头一回不成，整套在限期里重来。
+        let mut refused = String::new();
+        let stream = wait("", 30, || {
             let port = fs::read_to_string(&file).ok()?;
             let address = format!("127.0.0.1:{}", port.lines().next()?);
-            let list = http(&address, "GET", "/json/list", "")?;
-            let list: Value = serde_json::from_str(&list).ok()?;
-            let page = list.as_array()?.iter().find(|one| one["type"] == "page")?;
-            let url = page["webSocketDebuggerUrl"].as_str()?;
-            let path = &url[url.find("/devtools")?..];
-            Some((address, path.to_owned()))
-        })?;
-        let mut stream = TcpStream::connect(&address).map_err(text)?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .map_err(text)?;
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        )
-        .map_err(text)?;
-        let mut answer = Vec::new();
-        while !answer.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).map_err(text)?;
-            answer.push(byte[0]);
-        }
-        if !answer.starts_with(b"HTTP/1.1 101") {
-            return Err("调试口不肯接".into());
-        }
+            connect(&address).map_err(|why| refused = why).ok()
+        })
+        .map_err(|_| format!("等了 30 秒，没接上页面的调试口：{refused}"))?;
         let mut page = Self { stream, next: 0 };
-        page.eval(LISTEN)?;
+        // 接上的那一刻页面可能正在换，换的途中算不了。
+        wait("页面算得了东西", 10, || page.eval(LISTEN).ok())?;
         Ok(page)
     }
 

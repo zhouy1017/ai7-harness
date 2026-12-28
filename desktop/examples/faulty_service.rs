@@ -9,7 +9,11 @@
 //! - `hang`：还在，但什么也不回。
 //! - `die_at <长操作> <格数>`：等到这个长操作的进度到了这么多格，服务就没了。
 //!
-//! 这两个不删，每次启动都照办：`always_die`、`old_protocol`。
+//! 这几个不删，每次启动都照办：
+//!
+//! - `always_die`、`old_protocol`。
+//! - `mute`：在，但一直不握手。
+//! - `slow_start <毫秒>`：过这么久才启动真的服务。
 
 use std::{
     env, fs,
@@ -33,8 +37,13 @@ fn main() {
     let service = args.next().expect("要写真的服务");
     let fault = args.next().expect("要写吩咐文件");
     let fault = Path::new(&fault).to_owned();
-    match told(&fault).as_str() {
+    let order = told(&fault);
+    match order.as_str() {
         "always_die" => exit(1),
+        "mute" => {
+            let _ = copy(&mut stdin(), &mut std::io::sink());
+            exit(0);
+        }
         "old_protocol" => {
             show(&ServerMessage::Welcome(Welcome {
                 protocol: 1,
@@ -46,6 +55,9 @@ fn main() {
             exit(0);
         }
         _ => {}
+    }
+    if let Some(wait) = order.strip_prefix("slow_start ") {
+        sleep(Duration::from_millis(wait.parse().unwrap()));
     }
 
     let mut child = Command::new(service)

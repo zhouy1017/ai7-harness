@@ -1,0 +1,61 @@
+{
+  "format": "ai7.fault/1",
+  "id": "crash/cr-01-registered-not-sent",
+  "category": "三步发送态崩溃",
+  "subcategory": "未出站（已登记，尚未写可能已出站）",
+  "source": {
+    "kind": "synthetic",
+    "label": "合成"
+  },
+  "scene": "尝试已把‘已登记’写稳，进程在写‘可能已出站’之前崩溃；没有交网络，也没有启动客户端进程。",
+  "input": {
+    "attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p1",
+      "number": 1
+    },
+    "stage_on_disk": {
+      "stage": "registered"
+    },
+    "sender_is_gone": true,
+    "network_or_process_started": false
+  },
+  "expected": {
+    "summary": "可接管：未写稳‘可能已出站’前不会发出，旧进程不在时新进程重登记继续。",
+    "after_restart": "take_over",
+    "may_register": true,
+    "can_continue": true,
+    "next_attempt": {
+      "key": "合成-发送键-1",
+      "step": "合成-步骤-1",
+      "process": "p2",
+      "number": 2
+    },
+    "handling": [
+      "严格先写盘再出站：停在‘已登记’就肯定没发过。",
+      "旧进程已不在，新进程可接管同一发送键并以新尝试号重新登记。"
+    ]
+  },
+  "basis": [
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "发送记录严格走已登记 → 可能已出站 → 已回执，写稳才交网络或启动进程。"
+    },
+    {
+      "file": "docs/0.9/plan.md",
+      "clause": "E-1 共用轨迹",
+      "point": "给出进程失效后接管的条件。"
+    },
+    {
+      "file": "docs/0.9/adr/0020-model-channel-and-providers.md",
+      "clause": "第 11 条",
+      "point": "旧进程不在时接管同一发送键、尝试号加 1：条文没写，来自代码（send/mod.rs 的 Attempt 和 may_register）。"
+    }
+  ],
+  "implementation": [
+    "crates/ai7-model/src/send/mod.rs"
+  ],
+  "notes": "合成样本，不是真实服务商或客户端回执；不含密钥、账号和书稿文字。"
+}

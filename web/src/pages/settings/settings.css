@@ -1,0 +1,103 @@
+.ai7-settings {
+  padding-bottom: 120px;
+  overflow-wrap: anywhere;
+}
+
+.ai7-set {
+  display: block;
+  margin: 0 0 24px;
+}
+
+.ai7-set h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.ai7-set label {
+  display: block;
+  margin: 8px 0;
+}
+
+.ai7-set input:not([type="checkbox"], [type="radio"]),
+.ai7-set select,
+.ai7-set textarea {
+  display: block;
+  width: min(100%, 520px);
+  padding: 3px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai7-set input[type="checkbox"],
+.ai7-set input[type="radio"] {
+  margin-right: 6px;
+}
+
+.ai7-set button {
+  margin-right: 8px;
+}
+
+.ai7-tiers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ai7-set button.ai7-tier {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: 0;
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.ai7-rows {
+  padding: 0;
+  list-style: none;
+}
+
+.ai7-rows > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--boundary-soft);
+}
+
+.ai7-rows p {
+  margin: 4px 0;
+}
+
+.ai7-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.ai7-line > span {
+  flex: 1 1 240px;
+}
+
+.ai7-panel {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--boundary-soft);
+  border-radius: 8px;
+}
+
+.ai7-panel fieldset {
+  border: 0;
+  padding: 0;
+}
+
+.ai7-set .ai7-attention {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+}
+
+.ai7-subdued {
+  color: var(--text-subdued);
+}

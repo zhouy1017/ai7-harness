@@ -1,6 +1,12 @@
 //! 版本三类表：只用库里的表，存一版、改稿、恢复，逐字相同；没改的只存一份。
+//! 版本里记着的标记跟着备份、恢复和合并走。
+
+use ai7_manuscript::versions;
+use ai7_protocol::{ids::VersionId, message::Area, ops::versions::SaveVersion};
+use ai7_store::{backup::Scope, queue::version};
 
 use super::Fixture;
+use crate::restore::{Machine, book, manuscript};
 
 const TEXTS: [&str; 4] = [
     "第一章\u{3000}秋夜",
@@ -109,4 +115,53 @@ fn a_paragraph_split_on_import_can_be_put_back_together() {
              WHERE round = '次' AND number = 7 ORDER BY piece)",
     );
     assert_eq!(whole, format!("0前半句。{front}5后半句。{rear}"));
+}
+
+/// 备份、整套恢复、合并都按列的先后整行抄。新加的一列要跟着走，没有记过的到了那边仍是没有记过。
+#[test]
+fn recorded_marks_travel_with_backups_and_merges() {
+    let mut here = Machine::with_two_books();
+    let there = here.copy();
+    there.edit(
+        0,
+        "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body)
+             VALUES ('标0', '稿0', 'note', '段0-2', 0, 1, '第', '那边的便签')",
+    );
+    let save = |name: &str| {
+        let name = name.to_owned();
+        let run = there.shelf().book(book(0)).run(move |write| {
+            let asked = SaveVersion {
+                manuscript: manuscript(0).parse().unwrap(),
+                base: version(write, None, Area::Versions)?,
+                text: version(write, None, Area::Text)?,
+                version: VersionId::random(),
+                name: name.clone(),
+                note: None,
+            };
+            versions::save_named(write, &asked)
+        });
+        run.unwrap();
+    };
+    save("没有记过");
+    there.edit(0, "UPDATE version_chapters SET marks = NULL");
+    save("记过");
+    let kept = |machine: &Machine| {
+        let sql = "SELECT v.name || c.place || coalesce(c.marks, '空')
+                   FROM version_chapters AS c JOIN versions AS v ON v.id = c.version
+                   WHERE v.name IN ('记过', '没有记过') ORDER BY v.name DESC";
+        machine.in_book(0, sql)
+    };
+    let wanted = kept(&there);
+    assert_eq!(wanted.len(), 2);
+    assert_eq!(wanted[1], "没有记过1空");
+    assert!(wanted[0].contains("\"quote\":\"第\""), "{}", wanted[0]);
+
+    // 恢复到另一台，合并进另一台，都一样。
+    assert_eq!(kept(&there.copy()), wanted);
+    here.edit(
+        0,
+        "UPDATE paragraphs SET text = '这边改的。' WHERE id = '段0-0'",
+    );
+    here.merge(&there.backup(Scope::Library), None);
+    assert_eq!(kept(&here), wanted);
 }

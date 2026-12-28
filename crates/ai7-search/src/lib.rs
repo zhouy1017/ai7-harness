@@ -2,3 +2,5 @@
 
 #[cfg(test)]
 use ai7_tests as _;
+
+pub mod query;
