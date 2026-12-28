@@ -70,9 +70,12 @@ impl Book {
                         Model::Image { source: id } => Anchored::Image {
                             source: id.clone(),
                             original: source,
+                            nth: None,
                         },
                         Model::Other { source } => Anchored::Other {
                             source: source.clone(),
+                            original: None,
+                            nth: None,
                         },
                         _ => return None,
                     };

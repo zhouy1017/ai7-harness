@@ -26,6 +26,16 @@ export const WORK: Record<WorkKind, string> = {
   rewrite_comments: "改写批语",
   derived_document: "写文章",
   plan: "排计划",
+  fact_check: "联网核查",
+  compare_document: "核对文档和稿件",
+  compare_volumes: "各卷对照",
+  sample_review: "抽样复核",
+  series_archive: "整理书系资料",
+  translate: "翻译资料",
+  arrange_words: "整理字表",
+  draft_skill: "拟技能草稿",
+  learn: "归纳规则建议和习惯",
+  converse: "工作区对话",
 };
 
 export const TIERS: Record<ModelTier, string> = {

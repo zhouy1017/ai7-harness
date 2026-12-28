@@ -8,6 +8,9 @@ import { bookIds, query } from "./support/database";
 
 const SAMPLE = "luxun-zhaohua-xishi.docx";
 
+// 一条要装书、改几遍、关掉重开好几次，平常就要十几秒。电脑忙时 30 秒不够，每一步自己的等待不放宽。
+test.describe.configure({ timeout: 60_000 });
+
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name, exact: true });
 const status = (page: Page) => page.locator(".ai7-bar").getByRole("status");

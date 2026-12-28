@@ -622,6 +622,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                                 what: Anchored::Image {
                                     source: "rId5".into(),
                                     original: id(32),
+                                    nth: Some(1),
                                 },
                             },
                         ],

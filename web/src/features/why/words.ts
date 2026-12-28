@@ -194,6 +194,10 @@ const STOPPED: Record<PlanStopped, Words> = {
     action: "看过说明再决定要不要重发。",
   },
   nothing_left: { what: "没有还要做的了。", action: "看结果就行。" },
+  restored: {
+    what: "这份是从备份恢复的，原来排好的继续停掉了。",
+    action: "看看任务，还要做就点继续。",
+  },
 };
 
 export function stoppedWords(why: PlanStopped): Words {

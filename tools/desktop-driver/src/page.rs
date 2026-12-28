@@ -119,9 +119,28 @@ fn http(address: &str, method: &str, path: &str, body: &str) -> Option<String> {
     )
     .ok()?;
     let mut answer = Vec::new();
-    let _ = stream.read_to_end(&mut answer);
+    let mut part = [0; 4096];
+    // 内核答完不关连接，等它关就是白等满上面那 10 秒。照它说的长度收够就走。
+    while !whole(&answer) {
+        match stream.read(&mut part) {
+            Ok(count) if count > 0 => answer.extend_from_slice(&part[..count]),
+            _ => break,
+        }
+    }
     let answer = String::from_utf8(answer).ok()?;
     Some(answer.split_once("\r\n\r\n")?.1.to_owned())
+}
+
+/// 头说的那么长的正文收齐了没有。头里没说多长的，只能等对方关。
+fn whole(answer: &[u8]) -> bool {
+    let Some(at) = answer.windows(4).position(|four| four == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&answer[..at]).to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok());
+    length.is_some_and(|length: usize| answer.len() >= at + 4 + length)
 }
 
 /// 装进页面的观察员。事件在最外层听，不拦截、不改动。
@@ -223,3 +242,41 @@ const LISTEN: &str = r"(() => {
   look();
   window.ai7Driver = { opened, reading, lineMoved, composing: () => composing, log, paragraphs, place, button, selection };
 })()";
+
+#[cfg(test)]
+mod tests {
+    use std::{net::TcpListener, thread, time::Instant};
+
+    use super::*;
+
+    #[test]
+    fn an_answer_is_taken_as_soon_as_it_is_whole() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (done, kept_open) = std::sync::mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read_exact(&mut [0; 3]).unwrap();
+            // 分两回给，长度够了也不关。
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length:6\r\n\r\nabc")
+                .unwrap();
+            pause(50);
+            stream.write_all(b"def").unwrap();
+            let _ = kept_open.recv();
+        });
+        let begun = Instant::now();
+        assert_eq!(http(&address, "GET", "/", "").as_deref(), Some("abcdef"));
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        drop(done);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_short_or_unmeasured_answer_is_not_whole() {
+        assert!(!whole(b"HTTP/1.1 200 OK\r\nContent-Len"));
+        assert!(!whole(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"));
+        assert!(!whole(b"HTTP/1.1 200 OK\r\n\r\nabc"));
+        assert!(whole(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc"));
+    }
+}
