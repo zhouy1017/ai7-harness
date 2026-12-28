@@ -49,15 +49,7 @@ export function plugin(model: Model): Plugin<Drawn> {
         const given = tr.getMeta(key) as Given | undefined;
         if (given) {
           // 只有重新读到位置才覆盖。换视野、换选中项、清空列表都沿用已经挪好的位置。
-          let marks = old.marks;
-          const { keep } = given;
-          if (given.marks) marks = byParagraph(given.marks);
-          else if (keep) {
-            const kept = Array.from(marks.values())
-              .flat()
-              .filter((one) => keep.has(one.id));
-            marks = byParagraph(kept);
-          }
+          const marks = given.marks ? byParagraph(given.marks) : old.marks;
           const groups = [];
           for (const id of given.visible) {
             const group = marks.get(id);
@@ -105,7 +97,6 @@ type Held = Drawn["marks"];
 /** 模型交给插件的。没有 `marks` 时不重新定位。 */
 interface Given {
   marks?: readonly Mark[];
-  keep?: ReadonlySet<MarkId>;
   visible: ReadonlySet<ParagraphId>;
   current: MarkId | undefined;
 }
@@ -283,8 +274,8 @@ function watch(model: Model, view: EditorView) {
   let frame = 0;
   let stale = 0;
   let shown = model.state.value;
-  let fresh: ProseMirrorNode | undefined;
-  let cleared = false;
+  // 组字可能推迟重画，保留读回当时的正文和标记，避免混入后来清空的列表。
+  let fresh: { doc: ProseMirrorNode; marks: readonly Mark[] } | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const push = (area?: ReadonlySet<ParagraphId>) => {
     if (view.isDestroyed) return;
@@ -297,16 +288,13 @@ function watch(model: Model, view: EditorView) {
     }
     clearTimeout(retry);
     retry = undefined;
-    const { current, near } = model.state.value;
+    const { current } = model.state.value;
     const given: Given = { current, visible: area ?? new Set(visible(view)) };
-    // 等组字结束的途中，正文又变过就丢掉这份旧坐标。
-    if (fresh === view.state.doc) given.marks = model.forText();
-    else {
-      if (fresh) model.stale();
-      if (cleared) given.keep = new Set(near.map((one) => one.id));
+    if (fresh) {
+      if (fresh.doc === view.state.doc) given.marks = fresh.marks;
+      else model.stale();
+      fresh = undefined;
     }
-    fresh = undefined;
-    cleared = false;
     view.dispatch(view.state.tr.setMeta(key, given));
   };
   const later = () => {
@@ -327,12 +315,11 @@ function watch(model: Model, view: EditorView) {
   };
   const stop = model.state.subscribe((state) => {
     const read = state.near !== shown.near;
-    const list = state.listed !== shown.listed;
+    // 切换范围只清空列表。等 near 和新列表一起读回来，再交接正文里的位置。
     const current = state.current !== shown.current;
     shown = state;
-    if (read) fresh = view.state.doc;
-    else if (list) cleared = true;
-    if (read || list || current) push();
+    if (read) fresh = { doc: view.state.doc, marks: model.forText() };
+    if (read || current) push();
   });
   const shows = () => model.session.shown && view.dom.offsetHeight > 0;
   const sizes = new ResizeObserver(() => {

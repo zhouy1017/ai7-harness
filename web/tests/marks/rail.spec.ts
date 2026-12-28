@@ -477,6 +477,36 @@ test.describe("全书列表存盘前", () => {
     await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
   });
 
+  for (const scope of ["跟着正文", "全书"]) {
+    test(`滚到远处点击${scope}，保存前后往返都对准原字`, async ({ page }) => {
+      const far = async () => {
+        await line(page, 299).scrollIntoViewIfNeeded();
+        await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+        await expect.poll(() => offsets(page, 0)).toEqual([]);
+      };
+      const first = async () => {
+        await line(page, 0).scrollIntoViewIfNeeded();
+        await expect.poll(() => offsets(page, 0)).toEqual([[10, 12]]);
+        await expect.poll(() => offsets(page, 299)).toEqual([]);
+      };
+      await far();
+      await press(page, scope).click();
+      await expect(press(page, scope)).toHaveAttribute("aria-pressed", "true");
+      await expect(line(page, 299)).toBeInViewport();
+      await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+      await first();
+      await far();
+      await page.evaluate(() =>
+        window.marksService.release("manuscript.commit_edit"),
+      );
+      await expect(status(page)).toHaveText("已保存");
+      await expect(card(page, "第299条批注")).toBeAttached();
+      await expect.poll(() => offsets(page, 299)).toEqual([[6, 8]]);
+      await first();
+      await far();
+    });
+  }
+
   test("切回跟着正文，不跳到新加的同名词上", async ({ page }) => {
     await press(page, "跟着正文").click();
     await expect(card(page, "第299条批注")).toHaveCount(0);
