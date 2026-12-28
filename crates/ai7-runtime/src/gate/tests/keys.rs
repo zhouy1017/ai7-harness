@@ -935,3 +935,79 @@ fn what_two_batches_have_in_common() {
     let one = check(&[conflicts(&["一"])]);
     assert_eq!(meets(&one, &check(&[conflicts(&["二"])])), [true, false]);
 }
+
+/// 同一条依据不能让两条断言、两段资料或两份文档里的同名条目串成同一批。
+#[test]
+fn item_keys_follow_the_subject_even_with_shared_evidence() {
+    let mut setup = Setup::new();
+    let standard = setup.order.work.standard().unwrap().clone();
+    let digest = text_digest("同一段内容");
+    let common = Seen::Result {
+        result: ResultRef::Artifact {
+            artifact: "同一份依据".into(),
+        },
+        digest,
+    };
+    let claim = |id: &str| Seen::Claim {
+        claim: id.into(),
+        digest,
+    };
+    let material = |id: &str| Seen::Material {
+        material: id.into(),
+        digest,
+    };
+    let entry = |document| Seen::Result {
+        result: ResultRef::Entry {
+            document,
+            entry: "同一行".into(),
+        },
+        digest,
+    };
+    let first = DocumentId::random();
+    let second = DocumentId::random();
+    for (work, a, b, evidence) in [
+        (
+            Work::FactCheck {
+                standard: standard.clone(),
+            },
+            claim("甲"),
+            claim("乙"),
+            common.clone(),
+        ),
+        (
+            Work::Translate {},
+            material("甲"),
+            material("乙"),
+            common.clone(),
+        ),
+        (
+            Work::ArrangeWords {},
+            material("甲"),
+            material("乙"),
+            common,
+        ),
+        (
+            Work::CompareDocument {
+                standard: standard.clone(),
+            },
+            entry(first),
+            entry(second),
+            Seen::Fact {
+                fact: "同一条事实".into(),
+                digest,
+            },
+        ),
+    ] {
+        setup.order.work = work;
+        let mut keys = |subject| {
+            setup.read = vec![decisive(subject), decisive(evidence.clone())];
+            setup.keys()
+        };
+        let (one, two) = (keys(a), keys(b));
+        assert_ne!(one.result, two.result);
+        assert_ne!(one.send, two.send);
+        assert_ne!(one.purpose, two.purpose);
+        assert_eq!(one.series, two.series);
+        assert!(!one.items.meet(&two.items, true));
+    }
+}

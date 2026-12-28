@@ -223,9 +223,11 @@ impl Question<'_> {
                 Role::Hit => {}
                 Role::Ground => {
                     grounds.push(digest("decisive", seen));
-                    every.extend(item(order.work.kind(), seen));
-                    if by_item.is_some_and(|by| by.asks_about(seen)) {
-                        asked.extend(item(order.work.kind(), seen));
+                    let work = order.work.kind();
+                    let id = item(work, seen);
+                    every.extend(id);
+                    if by_item.is_some_and(|by| by.asks_about(work, seen)) {
+                        asked.extend(id);
                     }
                 }
             }
@@ -355,8 +357,14 @@ enum ByItem {
 impl ByItem {
     /// 读进来的这一样，是问的那几条里的一条，还是判它的时候凭的。照 [`Question::read`] 说的放法认：几批候选凭着
     /// 同一条事实，还是各问各的。
-    const fn asks_about(self, seen: &Seen) -> bool {
+    const fn asks_about(self, work: WorkKind, seen: &Seen) -> bool {
         match self {
+            Self::Batch if matches!(work, WorkKind::FactCheck) => {
+                matches!(seen, Seen::Claim { .. })
+            }
+            Self::Batch if matches!(work, WorkKind::Translate | WorkKind::ArrangeWords) => {
+                matches!(seen, Seen::Material { .. })
+            }
             Self::Batch => matches!(seen, Seen::Result { .. }),
             Self::Words => matches!(seen, Seen::Word { .. } | Seen::NotFound { .. }),
         }
@@ -409,7 +417,17 @@ fn item(work: WorkKind, seen: &Seen) -> Option<Digest> {
         {
             Some(digest("material", material))
         }
-        _ => None,
+        Seen::Paragraph { .. }
+        | Seen::Rule { .. }
+        | Seen::Exemption { .. }
+        | Seen::Standard { .. }
+        | Seen::Brief { .. }
+        | Seen::Request { .. }
+        | Seen::ChapterList { .. }
+        | Seen::Excerpt { .. }
+        | Seen::Material { .. }
+        | Seen::Habit { .. }
+        | Seen::Feedback { .. } => None,
     }
 }
 

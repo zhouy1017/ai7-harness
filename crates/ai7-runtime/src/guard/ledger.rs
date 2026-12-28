@@ -370,7 +370,12 @@ pub(super) const fn digest_of(seen: &Seen) -> Option<Digest> {
         | Seen::Request { digest }
         | Seen::ChapterList { digest }
         | Seen::Person { digest, .. }
-        | Seen::Word { digest, .. } => Some(*digest),
+        | Seen::Word { digest, .. }
+        | Seen::Claim { digest, .. }
+        | Seen::Excerpt { digest, .. }
+        | Seen::Material { digest, .. }
+        | Seen::Habit { digest, .. }
+        | Seen::Feedback { digest, .. } => Some(*digest),
         Seen::NotFound { .. } => None,
     }
 }

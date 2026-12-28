@@ -182,21 +182,10 @@ impl Desk {
                     ],
                 )
                 .map_err(not_written)?;
-            // 计划里排第几是后来加的一列，没有默认值。
-            let placed: bool = write
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('work_orders') WHERE name = 'place')",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(not_written)?;
-            let (column, value) = if placed { (", place", ", 0") } else { ("", "") };
             write
                 .execute(
-                    &format!(
-                        "INSERT INTO work_orders (task, key, kind, target, state, body{column})
-                            VALUES (?1, ?2, ?3, '章', 'running', ?4{value})"
-                    ),
+                    "INSERT INTO work_orders (task, key, kind, target, state, body, place)
+                        VALUES (?1, ?2, ?3, '章', 'running', ?4, 0)",
                     [
                         &order.task.to_string(),
                         &order.key.0,

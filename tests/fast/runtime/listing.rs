@@ -145,9 +145,9 @@ fn the_rows_are_what_the_table_was_designed_for() {
     edit(&rows::book(0, "自拟的书稿原文"));
     edit(
         r#"UPDATE tasks SET state = 'interrupted', page = 'needs_editor', why = '{"kind":"restored"}' WHERE id = '等额度0';
-           INSERT INTO work_orders (task, key, kind, target, state, body, receipt) VALUES
-               ('任务0', 'check-9', 'close_check', '章0', 'done_with_gaps', '{}', '{"ending":{"gaps":[{},{}]}}'),
-               ('等额度0', 'check-1', 'close_check', '章0', 'waiting', '{}', NULL);"#,
+           INSERT INTO work_orders (task, key, kind, target, state, body, receipt, place) VALUES
+               ('任务0', 'check-9', 'close_check', '章0', 'done_with_gaps', '{}', '{"ending":{"gaps":[{},{}]}}', 1),
+               ('等额度0', 'check-1', 'close_check', '章0', 'waiting', '{}', NULL, 0);"#,
     );
     let library = machine.shelf().library();
     let store = machine.shelf().book(book(0));

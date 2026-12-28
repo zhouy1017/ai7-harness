@@ -114,7 +114,12 @@ const fn word_in(seen: &mut Seen) -> Option<&mut String> {
         | Seen::Fact { .. }
         | Seen::Result { .. }
         | Seen::Request { .. }
-        | Seen::ChapterList { .. } => None,
+        | Seen::ChapterList { .. }
+        | Seen::Claim { .. }
+        | Seen::Excerpt { .. }
+        | Seen::Material { .. }
+        | Seen::Habit { .. }
+        | Seen::Feedback { .. } => None,
     }
 }
 
@@ -513,7 +518,18 @@ impl<'a> Shelf<'a> {
                 | InputKind::Brief
                 | InputKind::Request
                 | InputKind::ChapterList => false,
-                _ => !asked,
+                InputKind::Rule
+                | InputKind::Exemption
+                | InputKind::Fact
+                | InputKind::Result
+                | InputKind::Person
+                | InputKind::Word
+                | InputKind::NotFound
+                | InputKind::Claim
+                | InputKind::Excerpt
+                | InputKind::Material
+                | InputKind::Habit
+                | InputKind::Feedback => !asked,
             };
             if useful && *weight == Weight::Decisive {
                 read.push((kind, input_id(self.book, seen)?));
@@ -697,6 +713,11 @@ pub(super) fn input_id(book: &Connection, seen: &Seen) -> Result<String, Service
         Seen::Rule { rule, .. } => rule.to_string(),
         Seen::Exemption { mark, .. } => mark.to_string(),
         Seen::Fact { fact, .. } => fact.clone(),
+        Seen::Claim { claim, .. } => claim.clone(),
+        Seen::Excerpt { excerpt, .. } => excerpt.clone(),
+        Seen::Material { material, .. } => material.clone(),
+        Seen::Habit { habit, .. } => habit.clone(),
+        Seen::Feedback { event, .. } => event.clone(),
         Seen::Person { name, .. } => name.clone(),
         Seen::Word { word, .. } | Seen::NotFound { word } => word.clone(),
         Seen::Result { result, .. } => result_id(book, result)?,
@@ -712,6 +733,7 @@ fn result_id(book: &Connection, result: &ResultRef) -> Result<String, ServiceErr
         ResultRef::Artifact { artifact } => format!("artifact/{artifact}"),
         ResultRef::Finding { finding } => format!("finding/{finding}"),
         ResultRef::Archive { entry } => format!("archive/{entry}"),
+        ResultRef::Entry { document, entry } => format!("entry/{document}/{entry}"),
         ResultRef::Conflict { conflict } => format!("conflict/{conflict}"),
         ResultRef::Aside { aside } => format!("aside/{aside}"),
         // 第几版不存，按先后现数。

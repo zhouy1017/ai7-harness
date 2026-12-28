@@ -2,7 +2,7 @@ use ai7_protocol::{
     ids::{FindingId, RoundId, TaskId},
     ops::findings::{Finding, FindingCategory, FindingFate, FindingView, Sureness},
     work::{
-        order::{Need, WorkKind},
+        order::{GapWhy, Need, WorkKind},
         status::Denial,
         terms::{Channel, Operator, Tag, Tags},
     },
@@ -33,7 +33,7 @@ fn untrusted_never_washes_off() {
             for (tool, harmless) in EVERY_TOOL {
                 let refused = Refused {
                     denial: Denial::UntrustedInput,
-                    why: None,
+                    why: Some(GapWhy::ForeignText {}),
                 };
                 let expected = if harmless { Ok(()) } else { Err(refused) };
                 assert_eq!(tool_allowed(&[&clean, one], tool), expected, "{tool:?}");
@@ -79,7 +79,7 @@ fn taste_stays_out_of_finding_and_judging() {
     let retold = carried(&[&Tags::after_model(&[&taste])]);
     let leak = Err(Refused {
         denial: Denial::TasteLeak,
-        why: None,
+        why: Some(GapWhy::PersonalTaste {}),
     });
     let finds = [
         WorkKind::LocalCheck,

@@ -149,7 +149,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
         Old::Missing => (None, false),
         Old::Good => return Verdict::Reuse,
         Old::Wrong(refused) => return Verdict::Refused(refused),
-        Old::Edited => (Some(STALE), false),
+        Old::Edited => (Some(NEEDS_UPDATE), false),
         Old::Void(why) => (why, true),
     };
 
@@ -252,7 +252,8 @@ impl Kept {
     }
 }
 
-const STALE: Refused = Refused::unsaid(Denial::StaleResult);
+const NEEDS_UPDATE: Refused = Refused::told(Denial::StaleResult, GapWhy::OldNotUpdated {});
+const MUST_REDO: Refused = Refused::told(Denial::StaleResult, GapWhy::MustRedo {});
 
 /// 旧结果怎么样。
 enum Old {
@@ -277,9 +278,11 @@ fn old(ask: &Ask<'_>) -> Old {
     }
     match (kept.same_key, kept.standing) {
         // 还没有比过：先在本机比，不花钱，比完再来。
-        (false, None) => return Old::Wrong(STALE),
+        (false, None) => {
+            return Old::Wrong(Refused::told(Denial::StaleResult, GapWhy::NotCompared {}));
+        }
         // 该照改动更新，却原样又问一遍：要换成带 `update` 的问法。
-        (true, Some(Standing::Update)) => return Old::Wrong(STALE),
+        (true, Some(Standing::Update)) => return Old::Wrong(NEEDS_UPDATE),
         _ => {}
     }
     let void = if kept.rolled_back {
@@ -287,12 +290,12 @@ fn old(ask: &Ask<'_>) -> Old {
     } else if !kept.scope.0.is_subset(&ask.frozen.scope.0) {
         Refused::told(Denial::OutsideGrant, GapWhy::OutsideGrant {})
     } else if kept.valid_until.is_some_and(|until| ask.at >= until) {
-        STALE
+        Refused::told(Denial::StaleResult, GapWhy::SourceStale {})
     } else {
         match kept.standing {
-            Some(Standing::Redo) => STALE,
+            Some(Standing::Redo) => MUST_REDO,
             // 正文以外凭的东西也变了：没有改过的段落一样要重查，裁剪看不出来。
-            Some(Standing::Update) if kept.grounds != ask.grounds => STALE,
+            Some(Standing::Update) if kept.grounds != ask.grounds => MUST_REDO,
             // 要更新的不看位置：改过的段落里那几条本来就指不准，反正要重查。
             Some(Standing::Update) => return Old::Edited,
             _ if !kept.placed => Refused::told(Denial::StaleResult, GapWhy::Unplaced {}),

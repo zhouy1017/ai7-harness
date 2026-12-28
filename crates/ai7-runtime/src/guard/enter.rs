@@ -474,7 +474,7 @@ fn judge(
     let old_id = old.map(|past| past.artifact.clone());
     // 旧账若出现同键不同用途，不能把已经落库的材料交给调用方再存一遍。
     if old.is_some_and(|past| past.kept.same_key && past.kept.purpose != keys.purpose) {
-        return no(Refused::unsaid(Denial::StaleResult));
+        return no(Refused::told(Denial::StaleResult, GapWhy::MustRedo {}));
     }
     let (resends, not_reused, whole) = match decide(&ask) {
         Verdict::Reuse => {

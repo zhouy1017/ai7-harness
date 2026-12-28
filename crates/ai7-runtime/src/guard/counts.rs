@@ -110,7 +110,7 @@ pub fn try_again(write: &mut Write<'_>, task: TaskId) -> Result<(), ServiceError
     )?;
     let stalled = all(
         write,
-        "SELECT key FROM work_orders WHERE task = ?1 AND stalled > 0 AND state <> 'done'",
+        "SELECT key FROM work_orders WHERE task = ?1 AND stalled > 0 AND state <> 'done' ORDER BY place, key",
         [task.to_string()],
         |row| row.get::<_, String>(0),
         |key| Ok(OrderKey(key)),

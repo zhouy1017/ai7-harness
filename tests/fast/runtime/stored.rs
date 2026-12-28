@@ -243,6 +243,7 @@ fn what_the_keeper_knows_is_added_to_the_tags() {
 fn every_input_is_filed_under_its_own_number() {
     let desk = Desk::new();
     let document = DocumentId::random();
+    let other = DocumentId::random();
     desk.sql(&format!(
         "INSERT INTO documents (id, kind, channel) VALUES ('{document}', 'author_report', 'internal');
          INSERT INTO document_versions (id, document, made_by, title, digest, content) VALUES
@@ -262,6 +263,62 @@ fn every_input_is_filed_under_its_own_number() {
             mark.to_string(),
         ),
         (Seen::Brief { digest }, "brief", "brief".into()),
+        (
+            Seen::Claim {
+                claim: "同号".into(),
+                digest,
+            },
+            "claim",
+            "同号".into(),
+        ),
+        (
+            Seen::Excerpt {
+                excerpt: "同号".into(),
+                digest,
+            },
+            "excerpt",
+            "同号".into(),
+        ),
+        (
+            Seen::Material {
+                material: "同号".into(),
+                digest,
+            },
+            "material",
+            "同号".into(),
+        ),
+        (
+            Seen::Habit {
+                habit: "同号".into(),
+                digest,
+            },
+            "habit",
+            "同号".into(),
+        ),
+        (
+            Seen::Feedback {
+                event: "同号".into(),
+                digest,
+            },
+            "feedback",
+            "同号".into(),
+        ),
+        (
+            result(ResultRef::Entry {
+                document,
+                entry: "一条".into(),
+            }),
+            "result",
+            format!("entry/{document}/一条"),
+        ),
+        (
+            result(ResultRef::Entry {
+                document: other,
+                entry: "一条".into(),
+            }),
+            "result",
+            format!("entry/{other}/一条"),
+        ),
         (
             Seen::ChapterList { digest },
             "chapter_list",

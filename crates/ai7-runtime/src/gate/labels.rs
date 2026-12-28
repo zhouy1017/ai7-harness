@@ -6,7 +6,7 @@
 use ai7_protocol::{
     ops::findings::{Finding, FindingView, Recheck, Sureness},
     work::{
-        order::{Need, WorkKind},
+        order::{GapWhy, Need, WorkKind},
         standard::Quoted,
         status::Denial,
         terms::{Artifact, Channel, Operator, Tag, Tags},
@@ -67,7 +67,10 @@ pub fn tool_allowed(seen: &[&Tags], tool: Tool) -> Result<(), Refused> {
     if harmless || !seen.iter().any(|one| one.has(Tag::Untrusted)) {
         return Ok(());
     }
-    Err(Refused::unsaid(Denial::UntrustedInput))
+    Err(Refused::told(
+        Denial::UntrustedInput,
+        GapWhy::ForeignText {},
+    ))
 }
 
 /// 要给模型的材料里，有没有不该进这个去向的。
@@ -150,7 +153,7 @@ pub fn taste_allowed(
     seen: &[&Tags],
 ) -> Result<(), Refused> {
     if seen.iter().any(|one| one.has(Tag::TasteExperience)) && finds_or_judges(work, op, skills) {
-        return Err(Refused::unsaid(Denial::TasteLeak));
+        return Err(Refused::told(Denial::TasteLeak, GapWhy::PersonalTaste {}));
     }
     Ok(())
 }
