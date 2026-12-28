@@ -192,7 +192,8 @@ fn pair_within<'a>(old: &[&'a str], new: &[&'a str], mut spare: usize) -> Pairin
     crate::evidence::check(&olds.items, &news.items, &mut groups, &mut ties);
     crate::reflow::crossings(&olds.items, &news.items, &groups, &runs, &mut ties);
     crate::copies::check(&olds.items, &news.items, &groups, &mut ties);
-    let (mut groups, unclear) = ties.settle(groups);
+    let (groups, unclear) = ties.settle(groups);
+    let (mut groups, unclear) = crate::replicas::review(&olds.items, &news.items, groups, unclear);
     groups.sort_by_key(|group| group.old.start);
     let starts: Vec<_> = groups.iter().map(|group| group.new.start).collect();
     let steady = longest_rise(&starts);

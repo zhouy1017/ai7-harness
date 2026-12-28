@@ -13,6 +13,9 @@ pub(crate) const UNCLEAR_PERCENT: usize = 10;
 /// 短于这么多字的相同文字可能是碰巧：单独挪了位置的短段、夹在两处改动之间的短片段，都不作依据。
 pub(crate) const COINCIDENCE_CHARS: usize = 8;
 
+/// 大幅删节后成列摘录的最短正文。须多处互证，不能用这种短语单独认段。
+pub(crate) const EXCERPT_CHARS: usize = 4;
+
 /// 考虑孤立短段改写时，两处有依据的段之间最多容纳几段。
 pub(crate) const SHORT_GAP: usize = 4;
 
