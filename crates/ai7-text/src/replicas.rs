@@ -64,10 +64,7 @@ impl Evidence<'_> {
         let prefixed = |k: usize, at: usize| {
             let one = self.old[k].key();
             let two = self.new[at].key();
-            !self.used[at]
-                && self.old[k].words() >= COINCIDENCE_CHARS
-                && two.len() > one.len()
-                && two.ends_with(one)
+            self.old[k].words() >= COINCIDENCE_CHARS && two.len() > one.len() && two.ends_with(one)
         };
         prefixed(i, j)
             && ((i > 0 && j > 0 && prefixed(i - 1, j - 1))
@@ -127,27 +124,216 @@ impl Evidence<'_> {
             && identical * 100 >= one.chars().count().max(two.chars().count()) * SIMILAR_PERCENT
     }
 
+    fn copied(&self, i: usize) -> Option<usize> {
+        let r = self.here.get(i)?.as_ref()?;
+        (r.len() == 1 && self.old[i].key() == self.new[r.start].key()).then_some(r.start)
+    }
+
+    /// 在长度可能相差很大的两列中找可能的改写。每个空隙两端各进
+    /// 一次。近端至多 SWAP_REACH 行试全列，之后只试定宽窗口。
+    fn rewrites(
+        &self,
+        i: usize,
+        j: usize,
+        step: isize,
+        count: usize,
+        size: usize,
+        rewritten: &[bool],
+    ) -> Vec<(usize, usize)> {
+        let mut candidates = Vec::new();
+        let mut hits = vec![0usize; size];
+        // 删节会使偏移不断增大。除了原行号附近，也要从最近一次命中处
+        // 继续找，允许小范围换序。每个旧段至多多查两个近邻窗口。
+        let mut cursor = 0usize;
+        for offset in 0..count {
+            let k = if step > 0 { i + offset } else { i - offset };
+            let old = &self.old[k];
+            if old.words() < MOVED_CHARS {
+                continue;
+            }
+            let limit = if offset < SWAP_REACH {
+                size
+            } else {
+                SWAP_REACH.min(size)
+            };
+            let diagonal =
+                offset.saturating_sub(SWAP_REACH).max(limit)..size.min(offset + SWAP_REACH + 1);
+            let nearby =
+                cursor.saturating_sub(SWAP_REACH).max(limit)..size.min(cursor + SWAP_REACH + 1);
+            let extra = nearby.filter(|n| !diagonal.contains(n));
+            let found = (0..limit)
+                .chain(diagonal.clone())
+                .chain(extra)
+                .find_map(|n| {
+                    let at = if step > 0 { j + n } else { j - n };
+                    let target = &self.new[at];
+                    (rewritten[at]
+                        && old.most_shared(target) * 2 > old.words().max(target.words())
+                        && old.key() != target.key()
+                        && crate::like::most_in_common(old, target) * 2
+                            > old.words().max(target.words())
+                        && self.resembles(k, at))
+                    .then_some(at)
+                });
+            if let Some(at) = found {
+                let n = at.abs_diff(j);
+                cursor = n + 1;
+                hits[n] += 1;
+                candidates.push((k, at));
+            }
+        }
+        candidates.retain(|&(_, at)| hits[at.abs_diff(j)] == 1);
+        candidates
+    }
+
+    /// 空隙里可能只剩一段改写，其余已删或完全重写。异处连续同文不能
+    /// 互相证明去向。允许改写段换序，但同一位置不用于证明多处改写，
+    /// 避免把一整列相似条款串到同一段上。
+    fn abridged(
+        &self,
+        i: usize,
+        j: usize,
+        step: isize,
+        rewritten: &[bool],
+        hold: &mut impl FnMut(usize, Range<usize>),
+    ) {
+        if self.used.get(j) != Some(&false) {
+            return;
+        }
+        let Some(mut copy) = self.copied(i) else {
+            return;
+        };
+        let mut last = i;
+        while let (Some(p), Some(q)) =
+            (last.checked_add_signed(step), copy.checked_add_signed(step))
+        {
+            if self.copied(p) != Some(q) {
+                break;
+            }
+            (last, copy) = (p, q);
+        }
+        if last == i {
+            return;
+        }
+        let block = i.min(last)..=i.max(last);
+        let mut edge = j;
+        while let Some(at) = edge.checked_add_signed(step) {
+            if self.used.get(at) != Some(&false) {
+                break;
+            }
+            edge = at;
+        }
+        let size = j.abs_diff(edge) + 1;
+        let candidates = self.rewrites(i, j, step, i.abs_diff(last) + 1, size, rewritten);
+        let (lo, hi) = (*block.start(), *block.end());
+        let (front, back) = (j.min(edge), j.max(edge));
+        let bounded = lo > 0
+            && self.here[lo - 1].as_ref().is_some_and(|r| r.end == front)
+            && self
+                .here
+                .get(hi + 1)
+                .and_then(Option::as_ref)
+                .is_some_and(|r| r.start == back + 1);
+        // 仅有连续的段首引语，原段仍可能位于正文。若同列另有改写、
+        // 原段序中断，或两侧正文夹着改写本，不能只凭引语忽略删节。
+        if candidates.is_empty()
+            || (!bounded
+                && candidates.iter().all(|&(k, at)| self.cited(k, at))
+                && candidates
+                    .windows(2)
+                    .all(|two| two[0].0.abs_diff(two[1].0) == 1))
+        {
+            return;
+        }
+        let mut hold_copies = |rows: Range<usize>| {
+            let first = rows.start;
+            for (offset, row) in self.here[rows].iter().enumerate() {
+                if let Some(here) = row {
+                    hold(first + offset, here.clone());
+                }
+            }
+        };
+        // 两侧均能独立定位时，改写本首尾也可能经过删节。向两边
+        // 各延伸至多有证据的段数，不能因一段相像把整本都拉入待核。
+        if bounded {
+            let first = candidates[0].0;
+            let last = candidates[candidates.len() - 1].0;
+            let start = first.min(last);
+            let end = first.max(last);
+            let reach = candidates.len();
+            hold_copies(start.saturating_sub(reach).max(lo)..start);
+            hold_copies(end + 1..hi.min(end.saturating_add(reach)) + 1);
+        }
+        // 两处有证据的改写之间，旧段可能删掉或整段重写。新段个数
+        // 不足以证明旧段搬到了抄本，不能把新插段充作真实去向。
+        for two in candidates.windows(2) {
+            let (a, b) = (two[0].0.min(two[1].0), two[0].0.max(two[1].0));
+            if b - a <= SWAP_REACH || bounded && b - a <= candidates.len() {
+                hold_copies(a + 1..b);
+            }
+        }
+        for (k, at) in candidates {
+            hold(k, at..at + 1);
+            for neighbour in [k.saturating_sub(1), k + 1] {
+                if block.contains(&neighbour)
+                    && self.old[neighbour].words() < MOVED_CHARS
+                    && let Some(here) = &self.here[neighbour]
+                {
+                    hold(neighbour, here.clone());
+                }
+            }
+        }
+    }
+
     /// 相邻几段一起改写时，原文可能整块对到了别处，不能拿块内相邻的
     /// 两个旧位置互相证明。由空隙两端向里对两列，只让同向改写互证。
     /// 可以跳过新稿插段，不能越过已有去向的旧段找后面的摘录。
-    /// 每个空位两向各至多检查一次，空隙中间的新段不会绑到旧段上。
-    fn rewritten_run(&self, intact: bool, mut hold: impl FnMut(usize, Range<usize>)) {
+    /// 每个空隙只从两头进入，跳过的无关新段不会绑到旧段上。
+    fn rewritten_run(
+        &self,
+        intact: bool,
+        unclear: &[Unclear],
+        reverse: bool,
+        mut hold: impl FnMut(usize, Range<usize>),
+    ) {
+        if self.old.is_empty() || self.used.iter().all(|b| *b) {
+            return;
+        }
+        // 原样重抄的段落不能单独作为另一段被改写的证据。不复制正文。
+        let original = self
+            .old
+            .iter()
+            .map(|p| p.text)
+            .collect::<std::collections::HashSet<_>>();
+        let rewritten = self
+            .new
+            .iter()
+            .zip(&self.used)
+            .map(|(p, used)| !used && !original.contains(p.text))
+            .collect::<Vec<_>>();
         let mut scan = |mut i: usize, mut j: usize, step: isize| {
-            let mut previous = None;
+            if !intact {
+                self.abridged(i, j, step, &rewritten, &mut hold);
+            }
+            let mut previous: Option<(usize, usize, bool)> = None;
             while i < self.old.len() && j < self.new.len() && !self.used[j] {
                 let Some(known) = &self.here[i] else { break };
                 let from = &self.old[i];
-                if known.len() != 1 || from.words() < MOVED_CHARS {
+                if known.len() != 1 || from.words() == 0 {
                     break;
                 }
                 let target = &self.new[j];
-                if from.most_shared(target) * 2 > from.words().max(target.words())
+                if (rewritten[j] || from.key() == target.key())
+                    && from.most_shared(target) * 2 > from.words().max(target.words())
                     && from.key() == self.new[known.start].key()
+                    && crate::like::most_in_common(from, target) * 2
+                        > from.words().max(target.words())
                     && self.resembles(i, j)
                 {
                     let edited = from.key() != target.key() && !(intact && self.cited(i, j));
                     if let Some((last, at, changed)) = previous
                         && (edited || changed)
+                        && self.old[last].words() + from.words() >= MOVED_CHARS
                     {
                         hold(last, at..at + 1);
                         hold(i, j..j + 1);
@@ -164,18 +350,29 @@ impl Evidence<'_> {
                 j = next;
             }
         };
-        if self.old.is_empty() || self.new.is_empty() {
-            return;
-        }
         scan(0, 0, 1);
         scan(self.old.len() - 1, self.new.len() - 1, -1);
-        for (i, r) in self.here.iter().enumerate() {
-            let Some(r) = r else { continue };
-            if r.end < self.new.len() && !self.used[r.end] {
-                scan(i + 1, r.end, 1);
+        let mut around = |i: usize, start: usize, end: usize| {
+            if end < self.new.len() && !self.used[end] {
+                scan(i + 1, end, 1);
             }
-            if i > 0 && r.start > 0 && !self.used[r.start - 1] {
-                scan(i - 1, r.start - 1, -1);
+            if i > 0 && start > 0 && !self.used[start - 1] {
+                scan(i - 1, start - 1, -1);
+            }
+        };
+        for (i, r) in self.here.iter().enumerate() {
+            if let Some(r) = r {
+                around(i, r.start, r.end);
+            }
+        }
+        // 一对一同文也可能正等人确认。它只指示从哪儿查空隙，
+        // 不作认定原件的证据，更不能改变它自己的待核状态。
+        for (one, two) in unclear {
+            let (a, b) = if reverse { (two, one) } else { (one, two) };
+            if let ([i], [j]) = (a.as_slice(), b.as_slice())
+                && self.old[*i].text == self.new[*j].text
+            {
+                around(*i, *j, *j + 1);
             }
         }
     }
@@ -817,7 +1014,7 @@ pub(crate) fn review(
                 hold(i, j);
             }
         }
-        index.rewritten_run(intact, &mut hold);
+        index.rewritten_run(intact, &unclear, reverse, &mut hold);
         index.between(&unclear, reverse, &mut hold);
         index.extracts(hold);
     }

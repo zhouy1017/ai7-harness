@@ -468,6 +468,14 @@ fn a_near_copy_cannot_inherit_the_absent_original_by_itself() {
     assert_eq!(l.kind, LinkKind::Unclear, "{l:?}");
     assert!(l.new.contains(&6));
     assert_eq!(p.locate(1, TextRange::new(2, 6)).unwrap(), None);
+    // 连续摘录夹在正文里时，也不能把相邻仍在原位的一段拉进来。
+    for at in 0..=5 {
+        let mut other = new[..5].to_vec();
+        other.splice(at..at, copies.iter().map(String::as_str));
+        let j = 1 + usize::from(at <= 1) * copies.len();
+        assert_eq!(pair(&old, &other).heir(2), Some(j));
+        assert_eq!(pair(&other, &old).heir(j), Some(2));
+    }
     let mut new = old.to_vec();
     new.extend(copies.iter().map(String::as_str));
     let p = pair(&old, &new);
@@ -1020,6 +1028,209 @@ fn extracts_outside_an_intact_book_leave_the_body_alone() {
                 let j = if at == 0 { i + 3 } else { i };
                 assert_eq!(p.heir(i), Some(j), "{at} {start} {i}");
                 assert_eq!(reverse.heir(j), Some(i), "{at} {start} {j}");
+            }
+        }
+    }
+}
+
+/// 两处一起搬，另一份改过字。短对白本身未必留得下证据，
+/// 不能因为它太短，就把旁边长段的批注交给异处同文。
+#[test]
+fn a_short_line_cannot_vouch_for_its_long_neighbour() {
+    for width in [1, 2, 3, 4, 6, 7, 9, 11] {
+        for short in [1, 2] {
+            let original: Vec<String> = (0..4)
+                .map(|i| {
+                    (0..if i == short { width } else { 42 })
+                        .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                        .collect()
+                })
+                .collect();
+            let old = original.iter().map(String::as_str).collect::<Vec<_>>();
+            let edits = old[1..3]
+                .iter()
+                .map(|s| {
+                    s.chars()
+                        .enumerate()
+                        .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            for at in [4, 0, 1, 3] {
+                let mut new = vec![old[0], &edits[0], &edits[1], old[3]];
+                new.splice(at..at, old[1..3].iter().copied());
+                for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+                    for i in [3 - short, short] {
+                        let home = if i < at { i } else { i + 2 };
+                        let copy = at + i - 1;
+                        let link = p
+                            .links()
+                            .iter()
+                            .find(|l| {
+                                if back {
+                                    l.new.contains(&i)
+                                } else {
+                                    l.old.contains(&i)
+                                }
+                            })
+                            .unwrap();
+                        let (one, many) = if back {
+                            (&link.new, &link.old)
+                        } else {
+                            (&link.old, &link.new)
+                        };
+                        assert!(
+                            link.kind == LinkKind::Unclear && one == &[i] && many.contains(&copy),
+                            "{width} {short} {at} {i} {back} {link:?}"
+                        );
+                        if i == short && matches!(width, 1 | 2 | 4 | 7) {
+                            // 同文不足六成，保留疑问，不强指另一处。
+                            assert_eq!(many, &[copy]);
+                        } else {
+                            assert_eq!(many, &[copy.min(home), copy.max(home)]);
+                        }
+                        assert_eq!(p.heir(if back { copy } else { i }), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 另一列只剩一段有迹可循，其他段已经全删或重写。
+/// 即使完整抄本紧贴正文、或幸存段超过了近邻范围，也不能静默继承。
+#[test]
+fn an_abridged_passage_may_still_have_a_second_copy() {
+    for (n, keep, width) in [(2, 2, 9), (2, 1, 42), (12, 11, 42), (12, 2, 42)] {
+        let source = (0..n + 2)
+            .map(|i| {
+                let length = if i == keep || i == 0 || i == n + 1 {
+                    42
+                } else {
+                    width
+                };
+                (0..length)
+                    .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        let old = source.iter().map(String::as_str).collect::<Vec<_>>();
+        let edit = old[keep]
+            .chars()
+            .enumerate()
+            .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+            .collect::<String>();
+        for delete in [true, false] {
+            for at in [0, 1, n + 1, n + 2] {
+                let mut new = Vec::<&str>::new();
+                let mut home = 0;
+                let mut copy = 0;
+                for i in 0..=old.len() {
+                    if i == at {
+                        copy = new.len() + keep - 1;
+                        new.extend_from_slice(&old[1..=n]);
+                    }
+                    if i == keep {
+                        home = new.len();
+                        new.push(&edit);
+                    } else if i == 0 || i == n + 1 {
+                        new.push(old[i]);
+                    } else if i <= n && !delete {
+                        new.push("渡口斜阳残雪");
+                    }
+                }
+                for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+                    let (a, b) = (&[keep][..], &[copy.min(home), copy.max(home)][..]);
+                    let (from, to) = if back { (b, a) } else { (a, b) };
+                    assert!(
+                        p.links()
+                            .iter()
+                            .any(|l| l.kind == LinkKind::Unclear && l.old == from && l.new == to),
+                        "{n} {keep} {at} {delete} {back}"
+                    );
+                    assert_eq!(p.heir(if back { copy } else { keep }), None);
+                }
+            }
+        }
+    }
+}
+
+/// 一列是原样重抄，另一列有改写。删节后插入多少新段都不能
+/// 让抄本自动继承旧批注，连续添了引语也不能掩盖中间的删节。
+#[test]
+fn edits_and_insertions_do_not_prove_the_copy_is_the_original() {
+    // 0 为无关新段，其余编号指向旧段；首尾各有一段稳定正文。
+    for (n, rows, prefix) in [
+        (3, vec![1, 0, 3], 0),
+        (3, vec![1, 0, 0, 3], 0),
+        (4, vec![1, 2, 4], 2),
+        (5, vec![1, 2, 4, 5], 5),
+        (37, (1..=37).step_by(2).collect(), 0),
+        (35, (10..=26).collect(), 0),
+        (2, vec![1], 0),
+        (4, vec![3, 2], 0),
+    ] {
+        let line = |i: usize| {
+            (0..42)
+                .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                .collect::<String>()
+        };
+        let text = (0..=n + 1).map(line).collect::<Vec<_>>();
+        let old = text.iter().map(String::as_str).collect::<Vec<_>>();
+        let edited = rows
+            .iter()
+            .enumerate()
+            .map(|(h, &i)| {
+                if i == 0 {
+                    line(n + 2 + h)
+                } else if i <= prefix {
+                    format!("{}{}", if i == 1 { "他想起" } else { "听说" }, old[i])
+                } else {
+                    old[i]
+                        .chars()
+                        .enumerate()
+                        .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+                        .collect()
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut new = vec![old[0]];
+        new.extend(edited.iter().map(String::as_str));
+        new.push(old[n + 1]);
+        new.extend_from_slice(&old[1..=n]);
+        for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+            for i in 1..=n {
+                let copy = rows.len() + 1 + i;
+                let home = rows.iter().position(|&x| x == i).map(|j| j + 1);
+                let l = p
+                    .links()
+                    .iter()
+                    .find(|l| {
+                        if back {
+                            l.new.contains(&i)
+                        } else {
+                            l.old.contains(&i)
+                        }
+                    })
+                    .unwrap();
+                let actual = if back { &l.old } else { &l.new };
+                assert_eq!(
+                    p.heir(if back { copy } else { i }),
+                    None,
+                    "{n} {i} {back} {l:?}"
+                );
+                assert_eq!(l.kind, LinkKind::Unclear);
+                let want = home.into_iter().chain([copy]).collect::<Vec<_>>();
+                assert_eq!(actual, &want, "{n} {i} {back}");
+            }
+            for (h, &i) in rows.iter().enumerate() {
+                if i == 0 {
+                    assert!(p.links().iter().any(|l| if back {
+                        l.kind == LinkKind::Removed && l.old == [h + 1]
+                    } else {
+                        l.kind == LinkKind::Added && l.new == [h + 1]
+                    }));
+                }
             }
         }
     }
