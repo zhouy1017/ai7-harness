@@ -1,6 +1,4 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 译文和字表的回查：从外面照服务的用法走一遍。文字全是自拟的。
 
-#[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
-}
+mod tables;
+mod translate;
