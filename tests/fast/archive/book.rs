@@ -72,6 +72,42 @@ fn a_chapter_answer_keeps_only_what_the_text_bears_out() {
 }
 
 #[test]
+fn only_identical_archive_inputs_can_share_a_row() {
+    let book = Book::new();
+    let draft = Draft::new(&["自拟的一段。"]);
+    let live = ids(std::slice::from_ref(&draft));
+    let mut entry = book.entry(draft.id, &[]);
+    entry.inputs = chapter_inputs(&draft.chapter());
+    entry.inputs.push(entry.inputs[0].clone());
+    let saved = book.save(100, &live, entry.clone());
+    assert_eq!(
+        book.one::<i64>(&format!(
+            "SELECT count(*) FROM result_inputs WHERE result = '{}'",
+            saved.id
+        )),
+        1
+    );
+
+    // 同一段的摘要或权重自相矛盾，整份回滚，不能只写第一条。
+    let mut changed = entry.clone();
+    let ai7_protocol::work::inputs::Seen::Paragraph { digest, .. } = &mut changed.inputs[1].read
+    else {
+        panic!("应为段落依据");
+    };
+    *digest = ai7_runtime::gate::text_digest("另一版段落。");
+    entry.inputs[1].weight = ai7_protocol::work::inputs::Weight::Reference;
+    for bad in [entry, changed] {
+        let live = live.clone();
+        let clash = book
+            .store
+            .run(move |write| ai7_archive::save(write, 110, &live, &bad));
+        assert!(clash.is_err());
+        assert_eq!(book.one::<i64>("SELECT count(*) FROM archive_entries"), 1);
+        assert_eq!(book.one::<i64>("SELECT count(*) FROM result_inputs"), 1);
+    }
+}
+
+#[test]
 fn what_is_saved_reads_back_and_an_unchanged_structure_stops_there() {
     let book = Book::new();
     let draft = Draft::new(&["沈知远十七岁，回到镇上。", "市长说他是绍兴人。"]);
