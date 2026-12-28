@@ -935,3 +935,92 @@ fn a_sequence_of_rewrites_keeps_its_own_candidates() {
         }
     }
 }
+
+/// 两处改写之间另起段。只给 A、B 各留两种去向，夹在中间的新段仍是新增。
+#[test]
+fn new_paragraphs_between_rewrites_have_no_claim_on_the_originals() {
+    let row = |i: u32| {
+        (0..42)
+            .map(|j| char::from_u32(0x4e00 + i * 42 + j).unwrap())
+            .collect::<String>()
+    };
+    let text = [row(0), row(1), row(2), row(3)];
+    let old = text.each_ref().map(String::as_str);
+    let change = |s: &str| {
+        s.chars()
+            .enumerate()
+            .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+            .collect::<String>()
+    };
+    let (a, b) = (change(old[1]), change(old[2]));
+    for count in [1, 3, 12] {
+        let insert: Vec<_> = (0..count).map(|i| row(i as u32 + 4)).collect();
+        let mut new = vec![old[0], &a];
+        new.extend(insert.iter().map(String::as_str));
+        new.extend([b.as_str(), old[3], old[1], old[2]]);
+        for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+            for (i, home, copy) in [(1, 1, 4 + count), (2, 2 + count, 5 + count)] {
+                let l = p
+                    .links()
+                    .iter()
+                    .find(|l| {
+                        if back {
+                            l.new.contains(&i)
+                        } else {
+                            l.old.contains(&i)
+                        }
+                    })
+                    .unwrap();
+                let (one, many) = if back {
+                    (&l.new, &l.old)
+                } else {
+                    (&l.old, &l.new)
+                };
+                assert!(
+                    l.kind == LinkKind::Unclear && one == &[i] && many == &[home, copy],
+                    "{count} {i} {back} {l:?}"
+                );
+                assert_eq!(p.heir(if back { copy } else { i }), None);
+            }
+            for j in 2..2 + count {
+                assert!(p.links().iter().any(|l| if back {
+                    l.kind == LinkKind::Removed && l.old == [j]
+                } else {
+                    l.kind == LinkKind::Added && l.new == [j]
+                }));
+            }
+        }
+    }
+}
+
+/// 书头和书尾都有可能收一组提要。仅加引语、原文仍整份连续，
+/// 不能跨过书中已有去向的其他段，把附加摘录也当成改写本。
+#[test]
+fn extracts_outside_an_intact_book_leave_the_body_alone() {
+    let text = (0..10u32)
+        .map(|i| {
+            (0..42)
+                .map(|j| char::from_u32(0x4e00 + i * 42 + j).unwrap())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    let old = text.iter().map(String::as_str).collect::<Vec<_>>();
+    for start in [0, 3, 7] {
+        let excerpts: Vec<_> = old[start..start + 3]
+            .iter()
+            .zip(["另见", "附录", "旁证"])
+            .map(|(s, title)| format!("{title}{s}"))
+            .collect();
+        for at in [0, old.len()] {
+            let mut new = old.clone();
+            new.splice(at..at, excerpts.iter().map(String::as_str));
+            let p = pair(&old, &new);
+            let reverse = pair(&new, &old);
+            for i in 0..old.len() {
+                let j = if at == 0 { i + 3 } else { i };
+                assert_eq!(p.heir(i), Some(j), "{at} {start} {i}");
+                assert_eq!(reverse.heir(j), Some(i), "{at} {start} {j}");
+            }
+        }
+    }
+}
