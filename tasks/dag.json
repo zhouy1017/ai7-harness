@@ -1690,7 +1690,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast word_export:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-226.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-227",
