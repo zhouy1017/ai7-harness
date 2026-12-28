@@ -5,7 +5,8 @@
 //!
 //! - [`chunk`]：细查怎么切块，和发现归哪一块（[`Block::claim`]）。
 //! - [`plan`]：通读怎么分窗；[`account`]：应答对章，截断以后从哪里接。
-//! - [`work`] 和 [`remaining`]：五种审阅范围各要做哪些。
+//! - [`work`] 和 [`remaining`]：五种审阅范围各要做哪些。通读按窗口记账：[`plan_reading`] 只分要整章读和
+//!   要补的文字，[`by_window`] 把分好的窗口记回清单。
 //! - [`release`]：哪几章的细查现在可以放行。
 //! - [`sample`]：定审阅标准时抽哪几段。
 //!
@@ -18,6 +19,7 @@ use ai7_protocol::{
 use ai7_text::{TextRange, sentences};
 
 mod chunk;
+mod effort;
 mod read;
 mod release;
 mod sample;
@@ -27,11 +29,13 @@ mod tuning;
 pub use chunk::{Block, Claimed, Owned, chunk};
 pub use read::{
     Calibration, Ending, Limits, Next, NoRoom, Part, Route, Tally, Window, account, plan,
+    plan_reading,
 };
 pub use release::{ChapterGate, Gate, release};
 pub use sample::{Sample, sample};
 pub use scope::{
-    BookStep, Changes, Grade, Reading, ReadingMode, Resume, Scope, Work, remaining, work,
+    BookStep, Changes, ChapterCounts, Grade, Reading, ReadingMode, Resume, Scope, Work, by_window,
+    remaining, work,
 };
 
 /// 一段是什么。场景分隔和小标题处优先断开。

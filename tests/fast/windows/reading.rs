@@ -1,9 +1,9 @@
 use ai7_reading::windows::{
     Calibration, ChapterGate, Ending, Gate, Limits, Next, NoRoom, Role, Route, Window, account,
-    plan, release,
+    count, plan, release,
 };
 
-use super::{Draft, cid, even};
+use super::{Draft, cid, even, pid};
 
 /// 一本书，每章 `chars` 字。
 fn book(chapters: u32, chars: usize) -> Draft {
@@ -109,6 +109,8 @@ fn a_chapter_too_long_for_one_window_is_split_between_paragraphs_and_marked() {
     for (number, piece) in pieces.iter().enumerate() {
         assert_eq!(piece.split, Some((number as u32 + 1, pieces.len() as u32)));
         assert!(piece.own.iter().all(|at| at.start == 0));
+        let held: u32 = piece.own.iter().map(|&at| count(draft.text_of(at))).sum();
+        assert_eq!(piece.chars, held);
     }
 }
 
@@ -358,4 +360,89 @@ fn close_check_waits_for_the_ledger_and_says_for_what() {
     // 分过的章缺了一截，另一截还没到：先等那一截，到了也只能算没有底账。
     assert_eq!(gates(&[], &[0], None)[1], wait(1, false));
     assert_eq!(gates(&[(1, 1)], &[0, 1], None)[1], bare);
+}
+
+#[test]
+fn one_odd_usage_figure_does_not_move_the_calibration() {
+    let mut calibration = Calibration::default();
+    calibration.observe(1000, 600);
+    calibration.observe(1000, 620);
+    calibration.observe(1000, 640);
+    // 中间那一次，不是最后一次。
+    calibration.observe(1000, 2900);
+    assert_eq!(calibration.tokens(1000), 640);
+    // 太高、太低的不采用。
+    let before = calibration;
+    calibration.observe(1000, 3001);
+    calibration.observe(1000, 299);
+    assert_eq!(calibration, before);
+    // 只记最近几次。
+    for _ in 0..5 {
+        calibration.observe(1000, 900);
+    }
+    assert_eq!(calibration.tokens(1000), 900);
+}
+
+#[test]
+fn a_book_with_volumes_that_fits_is_still_one_window() {
+    let draft = book(6, 3000);
+    let mut chapters = draft.view();
+    for (at, chapter) in chapters.iter_mut().enumerate() {
+        chapter.volume = Some((at / 2) as u32);
+    }
+    let windows = plan(&chapters, limits(128_000), Calibration::default()).unwrap();
+    assert_eq!(windows.len(), 1);
+}
+
+#[test]
+fn a_chapter_that_fits_is_never_split_and_a_part_counts_what_it_holds() {
+    let draft = Draft {
+        chapters: vec![even(0, 10, 500), even(10, 60, 500), even(100, 10, 500)],
+    };
+    for output in [20_000, 60_000] {
+        let windows = plan(&draft.view(), limits(output), Calibration::default()).unwrap();
+        for part in windows.iter().flat_map(|window| &window.parts) {
+            assert_eq!(part.split, None, "装得下的章拆开了");
+            let held: u32 = part.own.iter().map(|&at| count(draft.text_of(at))).sum();
+            assert_eq!(part.chars, held);
+        }
+    }
+}
+
+#[test]
+fn a_chapter_that_fits_one_window_stays_together_when_the_book_needs_several() {
+    let draft = Draft {
+        chapters: (0..3).map(|at| even(at * 100, 50, 1000)).collect(),
+    };
+    let windows = plan(&draft.view(), limits(32_000), Calibration::default()).unwrap();
+    assert_eq!(windows.len(), 3);
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for part in windows.iter().flat_map(|window| &window.parts) {
+        assert_eq!(part.split, None, "装得下的章拆开了");
+        assert!(part.whole);
+    }
+}
+
+#[test]
+fn the_scraps_of_a_split_chapter_never_join_the_chapter_before() {
+    let mut long: Vec<_> = even(100, 5, 40);
+    long.extend(even(200, 60, 1000));
+    let draft = Draft {
+        chapters: vec![vec![(0, Role::Heading, "第一章".to_owned())], long],
+    };
+    let windows = plan(&draft.view(), limits(10_000), Calibration::default()).unwrap();
+    assert_eq!(covered(&draft, &windows), draft.body());
+    for part in windows.iter().flat_map(|window| &window.parts) {
+        let chapter = usize::from(part.chapter == Some(cid(1)));
+        let own: String = part.own.iter().map(|&at| draft.text_of(at)).collect();
+        let all = &draft.chapters[chapter];
+        assert!(
+            part.own
+                .iter()
+                .all(|at| all.iter().any(|(id, ..)| pid(*id) == at.paragraph)),
+            "别的章的段记到了第 {chapter} 章：{own}"
+        );
+        // 只有装在一截里的章才算整章。
+        assert_eq!(part.whole, chapter == 0);
+    }
 }
