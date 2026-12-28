@@ -45,6 +45,8 @@ pub(super) struct Carry<'a> {
     /// 旧稿里几段一字不差、到了新稿不再都原样留在原处的那几段；还有建议改完的样子出现在
     /// 来历不明的新段里的那几段。
     doubled: HashSet<usize>,
+    /// 旧稿第几段上有哪几条建议。
+    proposed: HashMap<usize, Vec<&'a Row>>,
 }
 
 /// 旧稿一处字对着的新稿那一块。
@@ -507,7 +509,18 @@ impl<'a> Carry<'a> {
             .links()
             .iter()
             .any(|one| matches!(one.kind, LinkKind::Added | LinkKind::Unclear));
+        let mut proposed: HashMap<usize, Vec<&Row>> = HashMap::new();
+        for row in draft.ledger {
+            if row.mark.is_some()
+                && row.reply.is_none()
+                && row.inserted.is_some()
+                && let Some(&at) = number.get(&row.paragraph)
+            {
+                proposed.entry(at).or_default().push(row);
+            }
+        }
         Self {
+            proposed,
             old,
             draft,
             new,
@@ -546,12 +559,39 @@ impl<'a> Carry<'a> {
         self.follows(old, new) && !self.number.get(&old).is_some_and(|&old| self.twin(old))
     }
 
+    /// 旧稿的这一段照建议改完是什么样。重叠的建议取靠后的那一条。
+    fn accepted(&self, old: usize) -> Option<String> {
+        let text = self.old[old].text;
+        let rows = self.proposed.get(&old)?;
+        let mut all: Vec<(TextRange, &str)> = rows
+            .iter()
+            .filter_map(|row| Some((quoted(text, row)?, row.inserted.as_deref()?)))
+            .collect();
+        all.sort_by_key(|one| (one.0.start, one.0.end));
+        let mut out = text.to_string();
+        let mut before = u32::MAX;
+        for &(range, words) in all.iter().rev() {
+            if range.end <= before {
+                out = replaced(&out, range, words);
+                before = range.start;
+            }
+        }
+        (out != text).then_some(out)
+    }
+
     /// 配对说这一段没了，原处没有冒出认不出来历的新段，别处也找不到像它的字，才说删了。
     /// 短段改得多的，配对当作删一段、添一段，那是改写，不是删。
     fn deleted(&self, old: usize) -> bool {
-        let pairs: HashSet<(char, char)> = bigrams(self.old[old].text).collect();
+        let mut pairs: HashSet<(char, char)> = bigrams(self.old[old].text).collect();
         if pairs.len() < SHORT && self.strays {
             return false;
+        }
+        // 照建议改过再挪走、并走的，原来的字剩不下几个：改完的样子也拿去找。
+        let done = self.accepted(old);
+        let mut size = utf16_len(self.old[old].text);
+        if let Some(done) = &done {
+            pairs.extend(bigrams(done));
+            size = size.min(utf16_len(done).max(2));
         }
         let paired = |&one: &usize| self.link_of(one).filter(|(_, link)| !link.new.is_empty());
         let before = (0..old).rev().find_map(|one| paired(&one));
@@ -570,7 +610,7 @@ impl<'a> Carry<'a> {
             let now = length(&link.new, &|one| utf16_len(self.new[one]));
             let shares = |&new: &usize| bigrams(self.new[new]).any(|pair| pairs.contains(&pair));
             link.kind != LinkKind::Same
-                && (now >= was + utf16_len(self.old[old].text).div_ceil(2)
+                && (now >= was + size.div_ceil(2)
                     || pairs.len() < SHORT && link.new.iter().any(shares))
         };
         let either = before.into_iter().chain(after);
@@ -578,7 +618,7 @@ impl<'a> Carry<'a> {
             return false;
         }
         // 前后邻段可能挪走过：全书哪一段长出了一截、多出来和这一段相同的两个字，也说不准。
-        let need = utf16_len(self.old[old].text).div_ceil(2);
+        let need = size.div_ceil(2);
         if pairs
             .iter()
             .any(|pair| self.grown.get(pair).is_some_and(|&most| most >= need))
@@ -1147,6 +1187,16 @@ impl<'a> Carry<'a> {
                 found.map_or(&[][..], |one| one)
             })
             .collect();
+        // 作者在建议换上的字上改过的，是哪一条排新稿时就认定了。
+        for (at, hunk) in hunks.iter().enumerate() {
+            let Some((wanted, _)) = &hunk.modified else {
+                continue;
+            };
+            if let Some(one) = suggestions.iter().position(|one| one.0 == *wanted) {
+                mark[at] = Some(one);
+                taken[one] = true;
+            }
+        }
         // 账上只有一条这样改的、稿子里也只有一处的，段落说不清也认得。
         for round in 0..3 {
             let mut candidates: Vec<Vec<usize>> = vec![Vec::new(); hunks.len()];
@@ -1200,7 +1250,7 @@ impl<'a> Carry<'a> {
             }
         }
         // 换过署名的：字还挂着，却没有别的证据说是哪一条没处理。
-        for hunk in hunks.iter().filter(|hunk| hunk.renamed) {
+        for hunk in hunks.iter().filter(|hunk| hunk.renamed || hunk.echo) {
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
             for &one in by_words.get(&key).into_iter().flatten() {
                 doubtful[one] = true;
@@ -1329,12 +1379,46 @@ impl<'a> Carry<'a> {
         let neighbours = self.neighbours(&suggestions);
         let anchored = self.anchored(comments);
         let unknown = self.unknown(!suggestions.is_empty());
+        let hunks = &self.draft.hunks;
+        let modified: HashMap<MarkId, (&str, At)> = hunks
+            .iter()
+            .filter_map(|hunk| {
+                let (mark, now) = hunk.modified.as_ref()?;
+                Some((*mark, (now.as_str(), hunk.at?)))
+            })
+            .collect();
+        let dropped: HashSet<MarkId> = hunks
+            .iter()
+            .flat_map(|hunk| &hunk.dropped)
+            .copied()
+            .collect();
         let responses: Vec<Response> = suggestions
             .iter()
             .enumerate()
             .map(|(at, (mark, rows))| {
+                if let Some(&(now, place)) = modified.get(mark) {
+                    let row = rows[rows.len() - 1];
+                    let text = |one: &Option<String>| one.clone().unwrap_or_default();
+                    return Response {
+                        mark: *mark,
+                        answer: Answer::Other {
+                            was: text(&row.removed),
+                            suggested: text(&row.inserted),
+                            now: now.to_string(),
+                        },
+                        at: Some(place),
+                    };
+                }
                 let (answer, at) = match waiting.get(&at) {
                     Some(&at) => (Answer::Pending, Some(at)),
+                    // 作者连它一起删了：段没了的说原处已删，别的说不准，不说照改。
+                    None if dropped.contains(mark) => {
+                        let row = rows[rows.len() - 1];
+                        match self.answer(row, None, &neighbours[at]) {
+                            (Answer::Gone, _) => (Answer::Gone, None),
+                            _ => (Answer::Unsure, None),
+                        }
+                    }
                     None if assigned.doubtful[at] => (Answer::Unsure, None),
                     // 导出过几次的，看最后记的那一行。
                     None => {
@@ -1458,6 +1542,8 @@ impl<'a> Carry<'a> {
     fn strange(&self, hunk: &Hunk, direct: &HashSet<(&str, &str)>) -> bool {
         hunk.ours
             && !hunk.suggested
+            && hunk.modified.is_none()
+            && hunk.dropped.is_empty()
             && hunk.half.is_empty()
             && !hunk.direct
             && !direct.contains(&(hunk.removed.as_str(), hunk.inserted.as_str()))
@@ -1525,6 +1611,7 @@ impl<'a> Carry<'a> {
                         None
                     }
                     (None, []) => {
+                        marks.extend(hunk.dropped.iter().copied());
                         if hunk.suggested {
                             why = Some(Why::Ambiguous);
                         } else if self.strange(hunk, &direct) {

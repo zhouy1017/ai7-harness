@@ -17,7 +17,7 @@ const SCHOOL: &str = "放学的孩子沿着河堤一路追着风筝跑。";
 const MARKET: &str = "集市上卖豆腐的阿婆总是多给半勺卤汁。";
 
 /// 导出一份，一个字不动又读回来。返回照账搭好的一例和读回来的文件。
-fn round_trip(paragraphs: &[&str], setup: impl FnOnce(&mut Book)) -> (Case, Document) {
+pub(super) fn round_trip(paragraphs: &[&str], setup: impl FnOnce(&mut Book)) -> (Case, Document) {
     let body: String = paragraphs.iter().map(|one| make::plain(one)).collect();
     let mut book = Book::open(make::docx(&body, &[]), RevisionChoice::IntoText);
     setup(&mut book);

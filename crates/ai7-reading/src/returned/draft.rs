@@ -7,8 +7,8 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
 };
 
-use ai7_docx::model::{Anchor, Document, Inline, Laid, Run, View};
-use ai7_protocol::ids::MarkId;
+use ai7_docx::model::{Anchor, Document, Inline, Laid, Revised, Run, View};
+use ai7_protocol::ids::{MarkId, ParagraphId};
 use ai7_text::{TextRange, utf16_len};
 
 use super::{At, OldParagraph, Row, comments::code};
@@ -25,6 +25,14 @@ pub(super) struct Hunk {
     pub inserted: String,
     /// 里面有别人又动过的字。
     nested: bool,
+    /// 作者在我们插的字中间另打了字。
+    typed: bool,
+    /// 作者在这条建议换上的字上改过：是哪一条，现在改成了什么。删的字照样采纳。
+    pub modified: Option<(MarkId, String)>,
+    /// 原字本来要留着，作者却连它一起删了：是哪几条建议的。
+    pub dropped: Vec<MarkId>,
+    /// 整份没有一处还署着我们的名，字和账上一条一字不差：不能说成别的。
+    pub echo: bool,
     /// 署名是我们的。
     pub ours: bool,
     /// 插的字里还有没被别人删掉的。
@@ -71,7 +79,16 @@ fn author(document: &Document, revision: usize) -> Option<&str> {
 }
 
 /// 一段里各署名的修订，一处一项。`breaks` 里的那一截另起一处。
-fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &mut Vec<Hunk>) {
+///
+/// 我们署名的几处，不被编辑自己删掉的字隔开（旧稿和新稿里都没有它）；作者在我们插的字中间打了字，
+/// 后面接着还是我们插的，算一处。
+fn hunks(
+    document: &Document,
+    paragraph: usize,
+    breaks: &HashSet<usize>,
+    signers: &[String],
+    out: &mut Vec<Hunk>,
+) {
     let all: Vec<&Run> = runs(document, paragraph).collect();
     let mut names: Vec<Option<&str>> = Vec::new();
     for run in &all {
@@ -84,23 +101,41 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
             }
         }
     }
+    let signed = |one: Option<usize>| {
+        let name = one.and_then(|one| author(document, one));
+        name.is_some_and(|name| signers.iter().any(|x| x == name))
+    };
     for name in names {
+        let ours = name.is_some_and(|name| signers.iter().any(|x| x == name));
         let mine = |one: Option<usize>| one.filter(|&one| author(document, one) == name);
         let mut open: Option<Hunk> = None;
+        // 中间夹着的作者打的字：后面接着我们插的字才算进这一处。
+        let mut interrupted = false;
         for (nth, run) in all.iter().enumerate() {
-            let (deleted, inserted) = (mine(run.revised.deleted), mine(run.revised.inserted));
+            let (deleted, mut inserted) = (mine(run.revised.deleted), mine(run.revised.inserted));
+            // 我们插了又删的（建议盖着编辑自己打的字）：对这个署名是删掉的字。
+            if ours && deleted.is_some() {
+                inserted = None;
+            }
             if deleted.is_none() && inserted.is_none() {
                 // 只含空字的截不算隔开。
-                if !run.text.is_empty() {
-                    out.extend(open.take());
+                if run.text.is_empty() || ours && signed(run.revised.deleted) {
+                    continue;
+                }
+                let typed = run.revised.inserted.is_some() && !signed(run.revised.inserted);
+                match &open {
+                    Some(one) if ours && typed && !one.inserted.is_empty() => interrupted = true,
+                    _ => out.extend(open.take()),
                 }
                 continue;
             }
             let pure_delete = deleted.is_some() && inserted.is_none();
             if breaks.contains(&nth)
                 || pure_delete && open.as_ref().is_some_and(|one| !one.inserted.is_empty())
+                || interrupted && inserted.is_none()
             {
                 out.extend(open.take());
+                interrupted = false;
             }
             let hunk = open.get_or_insert_with(|| Hunk {
                 paragraph,
@@ -109,6 +144,10 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
                 removed: String::new(),
                 inserted: String::new(),
                 nested: false,
+                typed: false,
+                modified: None,
+                dropped: Vec::new(),
+                echo: false,
                 ours: false,
                 live: false,
                 pending: false,
@@ -120,6 +159,7 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
                 renamed: false,
                 at: None,
             });
+            hunk.typed |= std::mem::take(&mut interrupted);
             hunk.runs.1 = nth;
             for one in [deleted, inserted].into_iter().flatten() {
                 if !hunk.revisions.contains(&one) {
@@ -132,9 +172,86 @@ fn hunks(document: &Document, paragraph: usize, breaks: &HashSet<usize>, out: &m
             } else {
                 hunk.removed.push_str(&run.text);
             }
-            hunk.nested |= run.revised.inserted.is_some() && run.revised.deleted.is_some();
+            let both = run.revised.inserted.is_some() && run.revised.deleted.is_some();
+            hunk.nested |= both && !(signed(run.revised.inserted) && signed(run.revised.deleted));
         }
         out.extend(open);
+    }
+}
+
+/// 一处最后留下来的字：这个署名插的和别人插在中间的，没被删掉的。
+fn now_of(document: &Document, hunk: &Hunk) -> String {
+    let all = runs(document, hunk.paragraph).take(hunk.runs.1 + 1);
+    let live = all
+        .skip(hunk.runs.0)
+        .filter(|run| run.revised.inserted.is_some() && run.revised.deleted.is_none());
+    live.map(|run| run.text.as_str()).collect()
+}
+
+/// 头上或尾上有相同的字。
+fn alike(one: &str, other: &str) -> bool {
+    let (first, last) = (one.chars().next(), one.chars().next_back());
+    first.is_some() && (first == other.chars().next() || last == other.chars().next_back())
+}
+
+/// 作者在哪一条建议换上的字上改过。两头紧挨着的别的建议先照账剥掉。`interrupted`：文件里看得出
+/// 作者在我们插的字里打过、删过字。返回那条建议，和要在哪几个字节处另切开。
+fn reworked<'a>(
+    hunk: &Hunk,
+    rows: &[&'a Row],
+    words: &Words,
+    interrupted: bool,
+    now: &str,
+) -> Option<(&'a Row, Vec<usize>)> {
+    let (mut removed, mut inserted) = (hunk.removed.as_str(), hunk.inserted.as_str());
+    if removed.is_empty() || inserted.is_empty() || now.is_empty() {
+        return None;
+    }
+    // 整处正好由账上的几行拼成（紧挨着的几条合成一处，有的只点了一半），没有人改过。
+    if !interrupted && words.tile(removed, inserted, true).2 {
+        return None;
+    }
+    let (mut front, mut back) = ((0, 0), (0, 0));
+    let whole = |row: &Row| {
+        row.mark.is_some() && !removed_of(row).is_empty() && !inserted_of(row).is_empty()
+    };
+    loop {
+        let found = rows.iter().find(|row| {
+            whole(row)
+                && removed_of(row) == removed
+                && (interrupted || inserted != inserted_of(row))
+        });
+        if let Some(row) = found {
+            // 留下来的字正是另一条建议换上的：那是它的，不是在这一条上改的。
+            let theirs = rows
+                .iter()
+                .any(|one| one.mark != row.mark && inserted_of(one) == now);
+            if theirs || !alike(now, inserted_of(row)) {
+                return None;
+            }
+            let mut cuts = Vec::new();
+            let (head, tail) = (front.0, front.0 + removed.len());
+            let after = hunk.removed.len() + front.1;
+            if front.0 + front.1 + back.0 + back.1 > 0 {
+                cuts.extend([head, tail, after, after + inserted.len()]);
+            }
+            return Some((row, cuts));
+        }
+        let peel = rows.iter().find(|row| {
+            whole(row)
+                && removed.len() > removed_of(row).len()
+                && (removed.starts_with(removed_of(row)) && inserted.starts_with(inserted_of(row))
+                    || removed.ends_with(removed_of(row)) && inserted.ends_with(inserted_of(row)))
+        })?;
+        let (one, two) = (removed_of(peel), inserted_of(peel));
+        if removed.starts_with(one) && inserted.starts_with(two) {
+            (removed, inserted) = (&removed[one.len()..], &inserted[two.len()..]);
+            front = (front.0 + one.len(), front.1 + two.len());
+        } else {
+            removed = &removed[..removed.len() - one.len()];
+            inserted = &inserted[..inserted.len() - two.len()];
+            back = (back.0 + one.len(), back.1 + two.len());
+        }
     }
 }
 
@@ -161,9 +278,9 @@ fn inserted_of(row: &Row) -> &str {
 }
 
 impl<'a> Words<'a> {
-    fn new(ledger: &'a [Row]) -> Self {
+    fn new(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut words = Self::default();
-        for row in ledger.iter().filter(|row| row.reply.is_none()) {
+        for row in rows.into_iter().filter(|row| row.reply.is_none()) {
             let (removed, inserted) = (removed_of(row), inserted_of(row));
             match (removed.chars().next_back(), inserted.chars().next()) {
                 (Some(last), Some(first)) => {
@@ -278,24 +395,83 @@ impl<'a> Words<'a> {
     }
 }
 
+/// 整段是编辑删掉的、或者编辑添的：段落标记和每一截字都是我们同一个署名的删除（插入），没有别的
+/// 修订。建议从不增删段落标记。整段增删时标记可能记在自己身上，也可能记在前一段上。
+fn whole_edit(document: &Document, paragraph: usize, signers: &[String]) -> bool {
+    let name = |one: Option<usize>| one.and_then(|one| author(document, one));
+    let mark = |at: usize| document.paragraphs[at].mark;
+    let written = || runs(document, paragraph).filter(|run| !run.text.is_empty());
+    type Sides = fn(Revised) -> (Option<usize>, Option<usize>);
+    // 绝大多数段落的标记没有动过。
+    let plain = |at: usize| mark(at) == Revised::default();
+    if plain(paragraph) && paragraph.checked_sub(1).is_none_or(plain) {
+        return false;
+    }
+    let sides: [Sides; 2] = [
+        |one| (one.deleted, one.inserted),
+        |one| (one.inserted, one.deleted),
+    ];
+    sides.into_iter().any(|side| {
+        let marked = name(side(mark(paragraph)).0).or_else(|| {
+            let before = paragraph.checked_sub(1).map(mark);
+            name(before.and_then(|one| side(one).0))
+        });
+        marked.is_some_and(|by| {
+            signers.iter().any(|one| one == by)
+                && written().next().is_some()
+                && written().all(|run| {
+                    let (mine, other) = side(run.revised);
+                    name(mine) == Some(by) && other.is_none()
+                })
+        })
+    })
+}
+
+/// 切开各段时不变的几样。
+struct Cutting<'a> {
+    signers: &'a [String],
+    /// 整份换过署名。
+    stripped: bool,
+    /// 整处查得出是直接改的几处，不切。
+    directly: HashSet<(usize, usize)>,
+}
+
 /// 把一段里我们的修订照账上的行切开。返回从哪几截起另算一处。
 fn split(
     document: &mut Document,
     paragraph: usize,
-    signers: &[String],
-    stripped: bool,
+    cutting: &Cutting,
     words: &Words,
+    rows: &[&Row],
+    matched: bool,
 ) -> HashSet<usize> {
+    let &Cutting {
+        signers,
+        stripped,
+        ref directly,
+    } = cutting;
     let mut found = Vec::new();
-    hunks(document, paragraph, &HashSet::new(), &mut found);
+    hunks(document, paragraph, &HashSet::new(), signers, &mut found);
     // (第几截, 截内第几个字节)
     let mut cuts = BTreeSet::new();
     for hunk in &found {
+        if directly.contains(&(paragraph, hunk.runs.0)) {
+            continue;
+        }
         let name = author(document, hunk.revisions[0]);
         let ours = name.is_some_and(|name| signers.iter().any(|one| one == name));
-        let at = match ours || stripped {
-            true => words.cuts(&hunk.removed, &hunk.inserted),
-            false => words.whole_cuts(&hunk.removed, &hunk.inserted),
+        let reworked = match ours || stripped {
+            true => {
+                let interrupted = hunk.typed || hunk.nested && hunk.live;
+                reworked(hunk, rows, words, interrupted, &now_of(document, hunk))
+            }
+            false => None,
+        };
+        let at = match reworked {
+            Some((_, cuts)) => cuts,
+            // 认不出是哪一段的，整本账都算可能，只在整处切得齐时切。
+            None if (ours || stripped) && matched => words.cuts(&hunk.removed, &hunk.inserted),
+            None => words.whole_cuts(&hunk.removed, &hunk.inserted),
         };
         let mut at = at.into_iter().peekable();
         let mut before = 0;
@@ -366,8 +542,16 @@ fn renumber(document: &mut Document, hunk: &Hunk) -> Vec<usize> {
         Inline::Anchor(_) => None,
     });
     for run in all.take(hunk.runs.1 + 1).skip(hunk.runs.0) {
-        let sides = [&mut run.revised.deleted, &mut run.revised.inserted];
+        // 我们署名下又插又删的（建议盖着编辑自己打的字），只换删的那一半：打的字要留着。
+        let theirs =
+            |one: Option<usize>| one.is_some_and(|one| document.revisions[one].author == name);
+        let both = hunk.ours && theirs(run.revised.deleted) && theirs(run.revised.inserted);
+        let sides = [
+            Some(&mut run.revised.deleted),
+            (!both).then_some(&mut run.revised.inserted),
+        ];
         for (side, place) in sides.into_iter().zip(&mut fresh) {
+            let Some(side) = side else { continue };
             let Some(old) = *side else { continue };
             if document.revisions[old].author != name {
                 continue;
@@ -456,6 +640,19 @@ fn grams(head: &str, middle: &str, tail: &str) -> [[char; 4]; 2] {
     [four(0), four(all.len() - 4)]
 }
 
+/// 只带一边前后文的四个字：另一边作者动过时看这一对。一个字也没有的不算。
+fn flanks(head: &str, middle: &str, tail: &str) -> Vec<[char; 4]> {
+    if middle.is_empty() {
+        return Vec::new();
+    }
+    let four = |all: &[char]| [all[0], all[1], all[2], all[3]];
+    let mut after: Vec<char> = middle.chars().chain(tail.chars()).take(4).collect();
+    after.resize(4, '\0');
+    let mut before: Vec<char> = head.chars().chain(middle.chars()).collect();
+    before.splice(0..0, ['\0'; 4]);
+    vec![four(&after), four(&before[before.len() - 4..])]
+}
+
 /// 旧稿里本来就是这一处改完的样子、而不是改之前的样子的几处。所有要查的一起扫一遍旧稿。
 fn proven(
     document: &Document,
@@ -463,6 +660,7 @@ fn proven(
     hunks: &[Hunk],
     waiting: &HashSet<usize>,
     wanted: &[usize],
+    known: &HashSet<usize>,
 ) -> HashSet<usize> {
     let mut found: HashMap<[char; 4], bool> = HashMap::new();
     let asked: Vec<_> = wanted
@@ -478,10 +676,13 @@ fn proven(
             let tail = words(hunk.runs.1 + 1, usize::MAX);
             let done = grams(&head, &hunk.inserted, &tail);
             let undone = grams(&head, &hunk.removed, &tail);
-            for gram in done.into_iter().chain(undone) {
+            let done_side = flanks(&head, &hunk.inserted, &tail);
+            let undone_side = flanks(&head, &hunk.removed, &tail);
+            let sides = done_side.iter().chain(&undone_side);
+            for &gram in done.iter().chain(&undone).chain(sides) {
                 found.insert(gram, false);
             }
-            (at, done, undone)
+            (at, done, undone, done_side, undone_side)
         })
         .collect();
     if found.is_empty() {
@@ -500,11 +701,246 @@ fn proven(
             }
         }
     }
-    let all = |two: &[[char; 4]; 2]| two.iter().all(|gram| found[gram]);
-    let right = asked
-        .into_iter()
-        .filter(|(_, done, undone)| all(done) && !all(undone));
-    right.map(|(at, _, _)| at).collect()
+    let all = |two: &[[char; 4]]| two.iter().all(|gram| found[gram]);
+    let any = |two: &[[char; 4]]| two.iter().any(|gram| found[gram]);
+    // 改完的样子两头都在；或者只有一头在（作者在另一头动过手），改之前的样子两头都不在。
+    let right = asked.into_iter().filter(|one| {
+        // 和账上一条一字不差的，只认两头都在。换上的字包着原字的，单看一边说明不了什么。
+        let hunk = &hunks[one.0];
+        let sided = !known.contains(&one.0);
+        let (done, undone, done_side, undone_side) = (&one.1, &one.2, &one.3, &one.4);
+        all(done) && !all(undone)
+            || sided
+                && (any(done) || !hunk.inserted.contains(&hunk.removed) && any(done_side))
+                && !any(undone)
+                && !any(undone_side)
+    });
+    right.map(|one| one.0).collect()
+}
+
+/// 旧稿里同样的四个字出现在这么多段以上，说明不了返稿的这一段是哪一段。
+const COMMON: usize = 16;
+
+/// 返稿里带修订的每一段，可能对着账上的哪几行：和它有四个连着的字相同的旧段上的行。哪一段都
+/// 认不出的不在里面，整本账都算可能。
+fn local<'a>(
+    document: &Document,
+    old: &[OldParagraph<'_>],
+    ledger: &'a [Row],
+) -> HashMap<usize, Vec<&'a Row>> {
+    let number: HashMap<ParagraphId, usize> = old
+        .iter()
+        .enumerate()
+        .map(|(at, one)| (one.id, at))
+        .collect();
+    let mut rows: HashMap<usize, Vec<&Row>> = HashMap::new();
+    for row in ledger.iter().filter(|row| row.reply.is_none()) {
+        if row.removed.is_none() && row.inserted.is_none() {
+            continue;
+        }
+        if let Some(&at) = number.get(&row.paragraph) {
+            rows.entry(at).or_default().push(row);
+        }
+    }
+    let grams = |text: &mut dyn Iterator<Item = char>, out: &mut dyn FnMut([char; 4])| {
+        let mut four = ['\0'; 4];
+        let padded = ['\0', '\0'].into_iter().chain(text).chain(['\0', '\0']);
+        for (nth, next) in padded.enumerate() {
+            four.rotate_left(1);
+            four[3] = next;
+            if nth >= 3 {
+                out(four);
+            }
+        }
+    };
+    // 每一段两种样子的字：修订全采纳的、全不采纳的。
+    let mut asked: Vec<(usize, Vec<[char; 4]>)> = Vec::new();
+    let mut found: HashMap<[char; 4], Vec<usize>> = HashMap::new();
+    for paragraph in 0..document.paragraphs.len() {
+        let revised = |run: &Run| run.revised.deleted.is_some() || run.revised.inserted.is_some();
+        if rows.is_empty() || !runs(document, paragraph).any(revised) {
+            continue;
+        }
+        let mut mine = Vec::new();
+        for accepted in [true, false] {
+            let kept = runs(document, paragraph).filter(|run| match accepted {
+                true => run.revised.deleted.is_none(),
+                false => run.revised.inserted.is_none(),
+            });
+            let mut text = kept.flat_map(|run| run.text.chars());
+            grams(&mut text, &mut |gram| mine.push(gram));
+        }
+        for &gram in &mine {
+            found.entry(gram).or_default();
+        }
+        asked.push((paragraph, mine));
+    }
+    if !asked.is_empty() {
+        for (at, one) in old.iter().enumerate() {
+            grams(&mut one.text.chars(), &mut |gram| {
+                if let Some(all) = found.get_mut(&gram)
+                    && all.len() <= COMMON
+                    && all.last() != Some(&at)
+                {
+                    all.push(at);
+                }
+            });
+        }
+    }
+    let mut out = HashMap::new();
+    for (paragraph, mine) in asked {
+        let all = mine.iter().map(|gram| &found[gram]);
+        let near: BTreeSet<usize> = all
+            .filter(|all| all.len() <= COMMON)
+            .flatten()
+            .copied()
+            .collect();
+        if !near.is_empty() {
+            let mine = near.iter().filter_map(|at| rows.get(at)).flatten();
+            out.insert(paragraph, mine.copied().collect());
+        }
+    }
+    out
+}
+
+/// 只删的一处旁边紧挨着打上去的字，只插的一处旁边紧挨着删掉的字。账上哪条建议要删、要换上的
+/// 那几个字不算；只有一个字的到处都是，照算。
+fn rewritten(document: &Document, hunk: &Hunk, ledger: &[&Row]) -> bool {
+    let all: Vec<&Run> = runs(document, hunk.paragraph).collect();
+    let other = |run: &&&Run| match hunk.inserted.is_empty() {
+        true => run.revised.inserted.is_some() && run.revised.deleted.is_none(),
+        false => run.revised.deleted.is_some(),
+    };
+    let written = |run: &&&Run| !run.text.is_empty();
+    let before = all[..hunk.runs.0].iter().rev().find(written);
+    let after = all[hunk.runs.1 + 1..].iter().find(written);
+    let ours = |run: &&&Run| {
+        ledger.iter().any(|row| {
+            let words = match hunk.inserted.is_empty() {
+                true => inserted_of(row),
+                false => removed_of(row),
+            };
+            row.mark.is_some() && words == run.text && words.chars().nth(1).is_some()
+        })
+    };
+    let all = before.iter().chain(&after);
+    all.copied().any(|run| other(&run) && !ours(&run))
+}
+
+/// 一处某一边看过去是什么。
+#[derive(Clone, Copy)]
+enum Side<'a> {
+    /// 段首、段末。
+    Edge,
+    /// 作者删掉、没有另写字顶上的原字。给的是删掉的那一片里离这一处最远的一截。
+    Gone(&'a str),
+    Live(&'a str),
+}
+
+/// `runs` 从这一处往外排。删掉又另打了字的是改写，不算删。
+fn side<'a>(runs: impl Iterator<Item = &'a Run>) -> Side<'a> {
+    let mut gone = None;
+    for run in runs {
+        if run.revised.deleted.is_some() {
+            gone = Some(run.text.as_str());
+            continue;
+        }
+        return match gone {
+            Some(far) if run.revised.inserted.is_none() => Side::Gone(far),
+            _ => Side::Live(&run.text),
+        };
+    }
+    gone.map_or(Side::Edge, Side::Gone)
+}
+
+/// 作者连这一处要留着的原字一起删了：两边紧挨着的字都被他删了；整段只剩这一处；或者这一处在句首、
+/// 句末，这一句别的字都被他删了。
+fn swallowed(
+    document: &Document,
+    hunk: &Hunk,
+    signers: &[String],
+    proposed: &HashSet<&str>,
+) -> bool {
+    let signed = |one: Option<usize>| {
+        let name = one.and_then(|one| author(document, one));
+        name.is_some_and(|name| signers.iter().any(|x| x == name))
+    };
+    if hunk.live || hunk.removed.is_empty() {
+        return false;
+    }
+    let all: Vec<&Run> = runs(document, hunk.paragraph).collect();
+    // 编辑直接删掉的、我们别的建议要删要插的（插了又被划掉的也算），都不是旁边的字。
+    let written = |run: &&&Run| {
+        !run.text.is_empty()
+            && !signed(run.revised.deleted)
+            && !(signed(run.revised.inserted)
+                && run.revised.deleted.is_some()
+                && proposed.contains(run.text.as_str()))
+    };
+    let left = side(all[..hunk.runs.0].iter().rev().filter(written).copied());
+    let right = side(all[hunk.runs.1 + 1..].iter().filter(written).copied());
+    if matches!((left, right), (Side::Gone(_), Side::Gone(_))) {
+        return true;
+    }
+    let mark = document.paragraphs[hunk.paragraph].mark.deleted;
+    let marked = mark.is_some() && !signed(mark);
+    // 整段：别处一个字也不剩。
+    let bare = |one: Side| !matches!(one, Side::Live(_));
+    if bare(left) && bare(right) {
+        let gone = |one: Side| matches!(one, Side::Gone(_));
+        return gone(left) || gone(right) || marked && !hunk.inserted.is_empty();
+    }
+    let ends = |text: &str| text.ends_with(['。', '！', '？', '!', '?', '…']);
+    match (left, right) {
+        (Side::Live(before), Side::Gone(far)) => ends(before) && ends(far),
+        (Side::Gone(far), Side::Live(_) | Side::Edge) => {
+            // 删掉的那一片要从句首起。
+            let start = all
+                .iter()
+                .position(|run| std::ptr::eq(run.text.as_str(), far));
+            let before = start.and_then(|at| all[..at].iter().rev().find(|run| written(run)));
+            ends(&hunk.removed) && before.is_none_or(|run| ends(&run.text))
+        }
+        _ => false,
+    }
+}
+
+/// 我们署名的、会被账上的字切开又拼不全的几处里，整处就查得出是编辑直接改的：不拿账上的短字去
+/// 切它。返回它们在第几段、从第几截起。
+fn uncut<'a, 'w>(
+    document: &Document,
+    old: &[OldParagraph<'_>],
+    signers: &[String],
+    words: &impl Fn(usize) -> &'w Words<'a>,
+) -> HashSet<(usize, usize)>
+where
+    'a: 'w,
+{
+    let mut all = Vec::new();
+    for paragraph in 0..document.paragraphs.len() {
+        hunks(document, paragraph, &HashSet::new(), signers, &mut all);
+    }
+    // 账上的字拼得全的是建议，算前后文时照没处理看。
+    let mut waiting = HashSet::new();
+    let mut asked = Vec::new();
+    for (at, hunk) in all.iter().enumerate() {
+        let name = author(document, hunk.revisions[0]);
+        if !name.is_some_and(|name| signers.iter().any(|one| one == name)) {
+            continue;
+        }
+        let near = words(hunk.paragraph);
+        if near.tile(&hunk.removed, &hunk.inserted, true).2 {
+            waiting.extend(hunk.revisions.iter().copied());
+        } else if !hunk.nested && !near.cuts(&hunk.removed, &hunk.inserted).is_empty() {
+            asked.push(at);
+        }
+    }
+    if asked.is_empty() {
+        return HashSet::new();
+    }
+    let shown = proven(document, old, &all, &waiting, &asked, &HashSet::new());
+    let keys = shown.iter().map(|&at| (all[at].paragraph, all[at].runs.0));
+    keys.collect()
 }
 
 /// 账上的建议按字找，只点了一半的不用每处把整本账看一遍。
@@ -614,7 +1050,8 @@ impl<'a> Draft<'a> {
         ledger: &'a [Row],
         signers: &'a [String],
     ) -> Self {
-        let words = Words::new(ledger);
+        let every: Vec<&Row> = ledger.iter().filter(|row| row.reply.is_none()).collect();
+        let words = Words::new(every.iter().copied());
         let signer =
             |name: Option<&str>| name.is_some_and(|name| signers.iter().any(|x| x == name));
         // 整份的署名都换过了（Word 的删除个人信息）：我们的批注换了署名，没有一条批注、一处修订
@@ -626,21 +1063,63 @@ impl<'a> Draft<'a> {
         // 只有一条批注改了名，说明不了整份都换过。
         let comments = document.comments.iter();
         let revisions = document.revisions.iter().map(|one| &one.author);
-        let stripped = comments
+        let unsigned = !comments
             .clone()
-            .filter(|one| code(&one.text).is_some_and(|code| codes.contains(code)))
-            .nth(1)
-            .is_some()
-            && !comments
-                .map(|one| &one.author)
-                .chain(revisions)
-                .any(|one| signer(one.as_deref()));
+            .map(|one| &one.author)
+            .chain(revisions)
+            .any(|one| signer(one.as_deref()));
+        let stripped = unsigned
+            && comments
+                .filter(|one| code(&one.text).is_some_and(|code| codes.contains(code)))
+                .nth(1)
+                .is_some();
+        let local = local(document, old, ledger);
+        let nearby: HashMap<usize, Words> = local
+            .iter()
+            .map(|(&at, rows)| (at, Words::new(rows.iter().copied())))
+            .collect();
+        let near_words = |paragraph: usize| nearby.get(&paragraph).unwrap_or(&words);
+        let cutting = Cutting {
+            signers,
+            stripped,
+            directly: uncut(document, old, signers, &near_words),
+        };
         let mut parted = document.clone();
         let mut found = Vec::new();
         for paragraph in 0..document.paragraphs.len() {
-            let breaks = split(&mut parted, paragraph, signers, stripped, &words);
-            hunks(&parted, paragraph, &breaks, &mut found);
+            // 整段增删的是编辑自己改的：原样采纳，不拿账上的字去切。
+            if whole_edit(document, paragraph, signers) {
+                let from = found.len();
+                hunks(&parted, paragraph, &HashSet::new(), signers, &mut found);
+                for hunk in &mut found[from..] {
+                    hunk.direct = true;
+                }
+                continue;
+            }
+            let rows = local.get(&paragraph);
+            let breaks = split(
+                &mut parted,
+                paragraph,
+                &cutting,
+                near_words(paragraph),
+                rows.map_or(&every[..], |rows| rows),
+                rows.is_some(),
+            );
+            hunks(&parted, paragraph, &breaks, signers, &mut found);
         }
+        let here = |paragraph: usize| local.get(&paragraph).unwrap_or(&every);
+        // 删掉的字可能是某条建议要删的一截。作者改过那一段前后的字时可能认错段，不止一个字又
+        // 和某条建议一字不差的，整本账都看。
+        let whole_of: HashSet<&str> = every
+            .iter()
+            .filter(|row| row.mark.is_some())
+            .map(|row| removed_of(row))
+            .collect();
+        let pieced = |paragraph: usize, gone: &str| {
+            let part = |row: &&Row| row.mark.is_some() && removed_of(row).contains(gone);
+            here(paragraph).iter().any(part)
+                || gone.chars().nth(1).is_some() && whole_of.contains(gone)
+        };
         // 账上的建议，按去掉和换上的字找；编辑直接改的字另放。
         let mut suggested: HashMap<(&str, &str), Vec<&Row>> = HashMap::new();
         let mut direct: HashMap<(&str, &str), Vec<&Row>> = HashMap::new();
@@ -662,11 +1141,22 @@ impl<'a> Draft<'a> {
         let mut fresh = Vec::with_capacity(found.len());
         for hunk in &mut found {
             hunk.ours = signer(author(&parted, hunk.revisions[0]));
+            if hunk.direct {
+                fresh.push(Vec::new());
+                continue;
+            }
+            if hunk.ours || stripped {
+                let interrupted = hunk.typed || hunk.nested && hunk.live;
+                let now = now_of(&parted, hunk);
+                let near = near_words(hunk.paragraph);
+                let found = reworked(hunk, here(hunk.paragraph), near, interrupted, &now);
+                hunk.modified = found.and_then(|(row, _)| Some((row.mark?, now)));
+            }
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
-            let known = suggested.contains_key(&key);
+            let known = suggested.contains_key(&key) && hunk.modified.is_none();
             hunk.suggested = hunk.ours && known;
-            hunk.pending = hunk.suggested && !hunk.nested;
-            let own = match hunk.ours || known {
+            hunk.pending = hunk.suggested && !hunk.nested && !hunk.typed;
+            let own = match hunk.ours || known || hunk.modified.is_some() {
                 true => renumber(&mut parted, hunk),
                 false => Vec::new(),
             };
@@ -681,16 +1171,30 @@ impl<'a> Draft<'a> {
         let asked: Vec<usize> = (0..found.len())
             .filter(|&at| !fresh[at].is_empty() && !found[at].nested)
             .collect();
-        let shown = proven(&parted, old, &found, &waiting, &asked);
+        let known: HashSet<usize> = asked
+            .iter()
+            .copied()
+            .filter(|&at| {
+                let key = (found[at].removed.as_str(), found[at].inserted.as_str());
+                suggested.contains_key(&key)
+            })
+            .collect();
+        let shown = proven(&parted, old, &found, &waiting, &asked, &known);
         for (at, hunk) in found.iter_mut().enumerate() {
-            if fresh[at].is_empty() {
+            if fresh[at].is_empty() || hunk.modified.is_some() {
                 continue;
             }
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
             let known = suggested.get(&key);
             let rows = direct.get(&key);
             if known.is_none() {
-                hunk.direct = rows.is_some() || shown.contains(&at);
+                // 单删的一处、又不是哪条建议要删的一截，只能是编辑删的。
+                let lone = hunk.ours
+                    && hunk.inserted.is_empty()
+                    && !hunk.nested
+                    && !hunk.removed.is_empty()
+                    && !pieced(hunk.paragraph, &hunk.removed);
+                hunk.direct = lone || rows.is_some() || shown.contains(&at);
                 continue;
             }
             let near = around(&parted, hunk.paragraph, hunk.runs, &waiting);
@@ -710,6 +1214,14 @@ impl<'a> Draft<'a> {
                 // 只加字的一处不采纳就少了字，位置对得上才算。
                 let placed = fits || stripped && !hunk.removed.is_empty();
                 hunk.renamed = !hunk.nested && !edited && placed;
+                // 署名一处也不剩、两边又都动过：没有批注可作证，也不能说成照改了。长到不会是
+                // 作者碰巧删的，原字留下。
+                if unsigned && !hunk.nested && !edited && !hunk.removed.is_empty() {
+                    hunk.echo = true;
+                    let exact = |row: &&Row| (removed_of(row), inserted_of(row)) == key;
+                    hunk.renamed |= hunk.removed.chars().nth(3).is_some()
+                        && here(hunk.paragraph).iter().any(exact);
+                }
             }
         }
         for (hunk, own) in found.iter().zip(&fresh) {
@@ -722,7 +1234,11 @@ impl<'a> Draft<'a> {
 
         // 作者把我们插的字整个划掉、又没在那里另写字，我们删的那一半还在：只处理了一半。
         for (at, hunk) in found.iter_mut().enumerate() {
-            if !hunk.suggested || !hunk.nested || hunk.live {
+            let key = (hunk.removed.as_str(), hunk.inserted.as_str());
+            // 署名全换掉以后认不出是不是我们的，字和账上一条一字不差就照我们的算。
+            let ours = hunk.suggested
+                || unsigned && hunk.modified.is_none() && suggested.contains_key(&key);
+            if !ours || !hunk.nested || hunk.live {
                 continue;
             }
             if hunk.removed.is_empty() || hunk.inserted.is_empty() {
@@ -740,13 +1256,14 @@ impl<'a> Draft<'a> {
                         .inserted
                         .is_some_and(|one| !signer(author(&parted, one)))
             });
-            if written {
+            if written && !unsigned {
                 continue;
             }
             let key = (hunk.removed.as_str(), hunk.inserted.as_str());
             hunk.half = suggested[&key].iter().filter_map(|row| row.mark).collect();
             hunk.half.dedup();
             hunk.suggested = false;
+            hunk.renamed = !hunk.ours;
             waiting.extend(fresh[at].iter().copied());
         }
 
@@ -759,12 +1276,31 @@ impl<'a> Draft<'a> {
             .collect();
         let halves = Halves::new(&all);
         for (at, hunk) in found.iter_mut().enumerate() {
-            if !hunk.ours || hunk.suggested || hunk.stray || !hunk.half.is_empty() {
+            // 署名全换掉以后，只删原字、只插字的一处也可能是只点了一半。紧挨着还有另一半样子的，
+            // 是作者自己的改写。
+            let long = |one: &str| one.chars().nth(1).is_some();
+            let lone = unsigned
+                && (hunk.inserted.is_empty() && long(&hunk.removed)
+                    || hunk.removed.is_empty() && long(&hunk.inserted))
+                && !rewritten(&parted, hunk, here(hunk.paragraph));
+            if !(hunk.ours || lone)
+                || hunk.suggested
+                || hunk.stray
+                || !hunk.half.is_empty()
+                || hunk.modified.is_some()
+            {
                 continue;
             }
             let mut near = None;
             let mut listed = HashSet::new();
             for row in halves.of(hunk) {
+                let same = match hunk.removed.is_empty() {
+                    true => hunk.inserted == inserted_of(row),
+                    false => hunk.removed == removed_of(row),
+                };
+                if !hunk.ours && !same {
+                    continue;
+                }
                 let mine = |one: &str, two: &str| one.is_empty() || two.contains(one);
                 if !mine(&hunk.removed, removed_of(row)) || !mine(&hunk.inserted, inserted_of(row))
                 {
@@ -775,30 +1311,103 @@ impl<'a> Draft<'a> {
                     .get_or_insert_with(|| around(&parted, hunk.paragraph, hunk.runs, &waiting));
                 if (!whole.contains(&mark) || removed_of(row).is_empty())
                     && !listed.contains(&mark)
-                    && near.half_of(hunk, row)
+                    // 批注证明整份换过署名的：单删、单插的正是这条要删、要换上的字，两边都改过也算。
+                    && (near.half_of(hunk, row)
+                        || stripped
+                            && lone
+                            && same
+                            && local.contains_key(&hunk.paragraph)
+                            && here(hunk.paragraph).iter().any(|one| one.mark == row.mark))
                 {
                     listed.insert(mark);
                     hunk.half.push(mark);
                 }
             }
             // 删的那一半不采纳：作者没有说要删。
+            hunk.renamed |= !hunk.ours && !hunk.half.is_empty();
             if !hunk.half.is_empty() && !hunk.removed.is_empty() {
+                // 别人名下的这一处前面没有换过修订号。
+                if fresh[at].is_empty() {
+                    fresh[at] = renumber(&mut parted, hunk);
+                }
                 waiting.extend(fresh[at].iter().copied());
             }
         }
 
-        // 署着我们的名、带删除、又说不出来历的，删的字一律留着。
+        // 署着我们的名、删的字是某条建议要删的一截、又查不出是直接改的：原字留着。账上建议之外
+        // 的删除只能是编辑自己改的。
+        let reworked: HashSet<MarkId> = found
+            .iter()
+            .filter_map(|hunk| hunk.modified.as_ref().map(|one| one.0))
+            .collect();
         for (at, hunk) in found.iter_mut().enumerate() {
             if hunk.ours
                 && !hunk.suggested
                 && hunk.half.is_empty()
                 && !hunk.direct
                 && !hunk.nested
+                && hunk.modified.is_none()
                 && !hunk.removed.is_empty()
+                && pieced(hunk.paragraph, &hunk.removed)
+                // 只点了一半剩下的，不会带着那条建议里没有的字。
+                && (hunk.inserted.is_empty()
+                    || every.iter().any(|row| {
+                        row.mark.is_some()
+                            && removed_of(row).contains(&hunk.removed)
+                            && inserted_of(row).contains(&hunk.inserted)
+                    }))
+                && (hunk.removed.chars().nth(1).is_some() || {
+                    // 一个字到处都是：至少一边紧挨着的字还对得上账，才当是那条建议剩下的。
+                    let near = around(&parted, hunk.paragraph, hunk.runs, &waiting);
+                    let gone = hunk.removed.as_str();
+                    // 整处已经对上的建议，不会另外还剩一个字。
+                    // 换上的字原样接在后面的，是照改过了。
+                    let settled = |row: &&&Row| {
+                        let words = inserted_of(row);
+                        row.mark.is_some_and(|mark| reworked.contains(&mark))
+                            || !words.is_empty() && near.tail.starts_with(words)
+                    };
+                    here(hunk.paragraph).iter().filter(|row| !settled(row)).any(|row| {
+                        removed_of(row).match_indices(gone).any(|(at, _)| {
+                            let removed = removed_of(row);
+                            let (front, back) = (&removed[..at], &removed[at + gone.len()..]);
+                            near.follows(&format!("{}{front}", row.before))
+                                || near.precedes(&format!("{back}{}", row.after))
+                        })
+                    })
+                })
             {
                 hunk.held_back = true;
                 waiting.extend(fresh[at].iter().copied());
             }
+        }
+
+        // 要留着原字的几处，作者连它一起删了的，照删。
+        let proposed: HashSet<&str> = every
+            .iter()
+            .filter(|row| row.mark.is_some())
+            .map(|row| inserted_of(row))
+            .collect();
+        for (at, hunk) in found.iter_mut().enumerate() {
+            if unsigned
+                || !hunk.ours
+                || !fresh[at].iter().any(|one| waiting.contains(one))
+                || !swallowed(&parted, hunk, signers, &proposed)
+            {
+                continue;
+            }
+            let (gone, added) = (hunk.removed.as_str(), hunk.inserted.as_str());
+            let rows = here(hunk.paragraph).iter().filter(|row| {
+                removed_of(row).contains(gone) && (added.is_empty() || inserted_of(row) == added)
+            });
+            hunk.dropped = rows.filter_map(|row| row.mark).collect();
+            hunk.pending = false;
+            hunk.suggested = false;
+            hunk.held_back = false;
+            hunk.half.clear();
+            fresh[at].iter().for_each(|one| {
+                waiting.remove(one);
+            });
         }
         let pending = waiting;
         let mut base = parted.clone();

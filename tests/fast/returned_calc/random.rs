@@ -191,8 +191,8 @@ fn one_case(seed: u64, tally: &mut Tally) {
                         Action::KeptInsertion,
                         Action::Struck,
                     ];
-                    // 只删、只加的建议没有“一半”；换过署名的稿子这里不造点一半的。
-                    let halved = !words.is_empty() && !quote.is_empty() && !renamed;
+                    // 只删、只加的建议没有“一半”。
+                    let halved = !words.is_empty() && !quote.is_empty();
                     all[dice.roll(if halved { 8 } else { 5 })]
                 }
                 None => Action::Reject,
