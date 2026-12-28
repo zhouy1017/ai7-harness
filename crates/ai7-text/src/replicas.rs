@@ -45,6 +45,35 @@ struct Evidence<'a> {
 }
 
 impl Evidence<'_> {
+    /// 原件从头到尾逐字相同且连在一起。只有另一处连续多行也只是
+    /// 在原文前加了引语时，才认作另附的摘录，不能凭一处前缀猜原件。
+    fn intact(&self) -> bool {
+        let Some(Some(first)) = self.here.first() else {
+            return false;
+        };
+        self.here.iter().enumerate().all(|(i, r)| {
+            r.as_ref().is_some_and(|r| {
+                r.start == first.start + i
+                    && r.len() == 1
+                    && self.old[i].text == self.new[r.start].text
+            })
+        })
+    }
+
+    fn cited(&self, i: usize, j: usize) -> bool {
+        let prefixed = |k: usize, at: usize| {
+            let one = self.old[k].key();
+            let two = self.new[at].key();
+            !self.used[at]
+                && self.old[k].words() >= COINCIDENCE_CHARS
+                && two.len() > one.len()
+                && two.ends_with(one)
+        };
+        prefixed(i, j)
+            && ((i > 0 && j > 0 && prefixed(i - 1, j - 1))
+                || (i + 1 < self.old.len() && j + 1 < self.new.len() && prefixed(i + 1, j + 1)))
+    }
+
     /// 原处的邻段都在，异处却有一字不差的副本。只有原处遗下的那一段
     /// 也与原文实质相符，才保留两种解释。空隙没有原文证据就仍认真搬段。
     fn rewrite(&self, i: usize, rows: &Range<usize>) -> Option<Range<usize>> {
@@ -99,36 +128,40 @@ impl Evidence<'_> {
     }
 
     /// 相邻几段一起改写时，原文可能整块对到了别处，不能拿块内相邻的
-    /// 两个旧位置互相证明。由空隙两端实际已配的段向里试，另有至少两段
-    /// 连续相似才留下第二套去向。每个未配位置从两头各至多检查一次。
-    fn rewritten_run(&self, mut hold: impl FnMut(usize, Range<usize>)) {
+    /// 两个旧位置互相证明。由空隙两端向里对两列，只让同向改写互证。
+    /// 可以跳过新稿插段，不能越过已有去向的旧段找后面的摘录。
+    /// 每个空位两向各至多检查一次，空隙中间的新段不会绑到旧段上。
+    fn rewritten_run(&self, intact: bool, mut hold: impl FnMut(usize, Range<usize>)) {
         let mut scan = |mut i: usize, mut j: usize, step: isize| {
             let mut previous = None;
             while i < self.old.len() && j < self.new.len() && !self.used[j] {
-                let key = self.old[i].key();
-                let target = self.new[j].key();
-                if self.old[i].words() >= MOVED_CHARS
-                    && self.here[i]
-                        .as_ref()
-                        .is_some_and(|r| r.len() == 1 && key == self.new[r.start].key())
+                let Some(known) = &self.here[i] else { break };
+                let from = &self.old[i];
+                if known.len() != 1 || from.words() < MOVED_CHARS {
+                    break;
+                }
+                let target = &self.new[j];
+                if from.most_shared(target) * 2 > from.words().max(target.words())
+                    && from.key() == self.new[known.start].key()
                     && self.resembles(i, j)
                 {
-                    let edited = key != target;
-                    if let Some((k, at, changed)) = previous
+                    let edited = from.key() != target.key() && !(intact && self.cited(i, j));
+                    if let Some((last, at, changed)) = previous
                         && (edited || changed)
                     {
-                        hold(k, at..at + 1);
+                        hold(last, at..at + 1);
                         hold(i, j..j + 1);
                     }
                     previous = Some((i, j, edited));
-                } else {
-                    previous = None;
+                    let Some(next) = i.checked_add_signed(step) else {
+                        break;
+                    };
+                    i = next;
                 }
-                let (Some(a), Some(b)) = (i.checked_add_signed(step), j.checked_add_signed(step))
-                else {
+                let Some(next) = j.checked_add_signed(step) else {
                     break;
                 };
-                (i, j) = (a, b);
+                j = next;
             }
         };
         if self.old.is_empty() || self.new.is_empty() {
@@ -774,15 +807,17 @@ pub(crate) fn review(
                 ties.tie([i], rows)
             }
         };
+        let intact = index.intact();
         for (i, here) in index.here.iter().enumerate() {
             if let Some(rows) = here
                 && a[i].words() >= MOVED_CHARS
                 && let Some(j) = index.rewrite(i, rows)
+                && !(intact && j.len() == 1 && index.cited(i, j.start))
             {
                 hold(i, j);
             }
         }
-        index.rewritten_run(&mut hold);
+        index.rewritten_run(intact, &mut hold);
         index.between(&unclear, reverse, &mut hold);
         index.extracts(hold);
     }
