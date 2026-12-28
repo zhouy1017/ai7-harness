@@ -836,6 +836,16 @@ fn what_was_certainly_not_accepted_can_be_sent_again() {
     }
     case.sent = sent;
     assert_eq!(case.verdict(), SEND);
+    // 同一发送键下全都没有受理。即使附了这些号，也只算正常发送，不登记成代重发。
+    case.agreed = case.sent.iter().map(|one| one.attempt).collect();
+    assert_eq!(case.verdict(), SEND);
+    case.sent[0].same_send = false;
+    assert_eq!(case.verdict(), unknown_result());
+    case.sent[0].same_send = true;
+    case.agreed.push(AttemptId::random());
+    assert_eq!(case.verdict(), unknown_result());
+    case.sent.clear();
+    assert_eq!(case.verdict(), unknown_result());
 }
 
 /// 应答已经在本机、软件却关掉了：取来用，不再问一遍。换了模型、换了任务也一样。

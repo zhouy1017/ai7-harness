@@ -518,7 +518,7 @@ fn judge(
         }
         Verdict::Send { resends: None, .. } | Verdict::Reuse => {}
     }
-    if !piece.agreed.is_empty() && consent.is_empty() {
+    if consent.len() != piece.agreed.len() {
         return no(Refused::told(
             Denial::ResultUnknown,
             GapWhy::ResultUnknown {},
