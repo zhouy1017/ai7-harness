@@ -224,7 +224,7 @@ fn order(old: &Existing, desk: &Desk<'_>) -> String {
     }
     if !over(old) && status.stalled > 0 {
         text += &format!("｜连着 {} 次没有进展", status.stalled);
-        if old.stand() == Stand::Stalled {
+        if desk.stand(old) == Stand::Stalled {
             text += "，要交代";
         }
     }

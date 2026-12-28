@@ -218,6 +218,49 @@ fn nothing_checked_is_not_nothing_found() {
     assert_eq!(found(&stopped), []);
 }
 
+/// 不按段读的，写不出核过哪几处：真做完、没有缺口的才写 0。没做完就收尾的、做完还有缺口的都不写。
+#[test]
+fn an_order_that_reads_no_text_finds_nothing_only_when_done() {
+    let room = Room::new(&["查前后矛盾。"]);
+    let plan = room.plan(json!([order("x", "reconcile", "book", "E1")]));
+    let order = &plan.orders[0].order;
+    let found = |facts: &Facts| {
+        let slip = slip(order, facts, &room.layout).unwrap();
+        slip.receipt.products
+    };
+    let count = |found| Product::Findings {
+        found,
+        unsourced: 0,
+    };
+    assert_eq!(found(&facts(TaskState::Done, &[])), [count(0)]);
+    let gap = Gap {
+        step: None,
+        spans: vec![],
+        why: GapWhy::BadAnswer {},
+    };
+    for (state, why, gaps) in [
+        (TaskState::DoneWithGaps, None, vec![]),
+        (TaskState::DoneWithGaps, Some(GapWhy::Skipped {}), vec![]),
+        (TaskState::DoneWithGaps, Some(GapWhy::NoProgress {}), vec![]),
+        (TaskState::DoneWithGaps, None, vec![gap.clone()]),
+        (TaskState::Done, None, vec![gap]),
+        (TaskState::Interrupted, Some(GapWhy::NoModel {}), vec![]),
+    ] {
+        let mut ended = Facts {
+            why,
+            gaps,
+            ..facts(state, &[])
+        };
+        assert_eq!(found(&ended), [], "{ended:?}");
+        // 停下以前交出来的照留。
+        ended.counts = Some(Counts {
+            found: 2,
+            ..Counts::default()
+        });
+        assert_eq!(found(&ended), [count(2)], "{ended:?}");
+    }
+}
+
 fn note(text: &str, paragraph: u32) -> Note {
     Note {
         text: text.into(),

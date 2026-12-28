@@ -115,11 +115,12 @@ pub fn slip(order: &WorkOrder, facts: &Facts, layout: &Layout) -> Result<Slip, N
             why: stopped.or(facts.why.clone()).unwrap_or(GapWhy::Skipped {}),
         });
     }
-    let ended = matches!(facts.state, TaskState::Done | TaskState::DoneWithGaps);
+    // 不按段读的写不出核过哪几处：没有缺口、真做完了的才算查过。没开始就收尾的，也存成“做完，有缺口”。
+    let done = facts.state == TaskState::Done && gaps.is_empty();
     let mut products = Vec::new();
     if let Some(Counts { found, unsourced, .. }) = facts.counts
         // 一处也没有查成的不写 0，免得读成“没有发现”。
-        && (found > 0 || !checked.is_empty() || (ended && order.spans.is_empty()))
+        && (found > 0 || !checked.is_empty() || (done && order.spans.is_empty()))
     {
         products.push(Product::Findings { found, unsourced });
     }

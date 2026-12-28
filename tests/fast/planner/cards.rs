@@ -443,6 +443,38 @@ fn what_is_checked_is_said_the_same_everywhere() {
     assert_eq!(receipt.checked, checked);
 }
 
+/// 一张单核过哪里，只减它自己的缺口：别的单在同一章里没核成，和它没有关系。
+#[test]
+fn only_its_own_gaps_are_taken_off() {
+    let mut room = Room::new(&["查第二章。"]).with(json!([
+        order("b", "close-check", "ch2", "E1"),
+        order("n", "scan", "ch2", "E1"),
+    ]));
+    room.run("b", 1);
+    room.order("b").checked = vec![chapter(2)];
+    let gap = Gap {
+        step: None,
+        spans: vec![chapter(2)],
+        why: GapWhy::NoModel {},
+    };
+    room.leave("n", &[gap]);
+    let text = page(&room);
+    let said = "｜已核 第 2 章第 1 段到第 4 段｜";
+    assert!(text.contains(said), "{text}");
+}
+
+/// 一件没有定的事说了好几处的，每一处都在：前后对不上的，少了一头就查不了。
+#[test]
+fn every_place_of_a_question_is_said() {
+    let mut room = Room::new(&["查全书。"]);
+    let at = [1, 4, 7, 10, 14].map(|number| span((number, 0), (number, 3)));
+    room.wonder(1, &at, None);
+    let said: Vec<_> = at.iter().map(|one| room.layout.say(one)).collect();
+    let line = format!("Q1：第 1 件没有定的事（{}）\n", said.join("；"));
+    let text = page(&room);
+    assert!(text.contains(&line), "{text}");
+}
+
 /// 没有别的缺口，只有做不到的：也是缺口，不能写成没有。
 #[test]
 fn what_cannot_be_done_is_a_gap_on_the_card() {
@@ -486,6 +518,42 @@ fn nothing_checked_is_not_counted_as_nothing_found() {
     assert_eq!(text, "【计数】交发现的单还没有一张查成。");
     let text = counts(&[stopped, blocked, clean]);
     assert!(text.contains("新发现 0，"), "{text}");
+}
+
+/// 不按段读的核对，开不了工去掉的、说做不到的、停滞了有人顶替的，照说明收尾，都不写成查过没有问题。
+#[test]
+fn a_reconcile_that_never_finished_is_not_counted() {
+    let cannot =
+        json!([{"need": "看原稿", "why": "字认不出", "gap_ref": ["E1"], "instead_of": ["x"]}]);
+    let other = instead(order("y", "deep-read", "book", "E1"), &["x"]);
+    type Break = fn(&mut Room);
+    let ways: [(Break, Value); 3] = [
+        (
+            |room| {
+                let old = room.order("x");
+                old.status.state = TaskState::Interrupted;
+                let need = Need::ToolLoop;
+                old.status.why = Some(GapWhy::ToolMissing { need });
+            },
+            json!({"drop": ["x"]}),
+        ),
+        (|_| {}, json!({"cannot_do": cannot})),
+        (|room| room.run("x", 2), json!([other])),
+    ];
+    for (change, said) in ways {
+        let mut room = Room::new(&["查前后矛盾。"]).with(json!([
+            order("k", "scan", "book", "E1"),
+            order("x", "reconcile", "book", "E1"),
+        ]));
+        change(&mut room);
+        let mut room = room.with(said.clone());
+        assert_eq!(room.order("x").status.state, TaskState::DoneWithGaps);
+        let slip = ended(&mut room, "x", &[], [0; 4], &[]);
+        assert_eq!(slip.receipt.products, [], "{said}");
+        let page = card(&room.desk(), &more(&[slip], &[]), ROOMY).unwrap();
+        let line = "【计数】交发现的单还没有一张查成。\n";
+        assert!(page.text.contains(line), "{said}\n{}", page.text);
+    }
 }
 
 /// 装不下时先去掉取回来的材料，再去掉留言、做完的单，最后连句柄也去掉；去掉了什么都说得出。

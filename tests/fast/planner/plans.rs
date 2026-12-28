@@ -69,6 +69,18 @@ fn a_sound_plan_becomes_orders() {
     assert_eq!((lack.need, lack.what.as_str()), (None, "看封面图"));
 }
 
+/// 工单里带的编辑原话，几百字、带换行和空格，一字不改：派出去的只看得到这一份。
+#[test]
+fn what_the_editor_said_reaches_the_order_word_for_word() {
+    let many = "第几处先看再说；".repeat(80);
+    let said = format!("  先查第二章。\n别改“晓得”！  {many}\n  就这些。  ");
+    let room = Room::new(&[&said, "人名别改。\n\n"]);
+    let orders = [order("a", "close-check", "ch1", "E1 E2")];
+    let plan = room.plan(json!({"orders": orders, "constraints": ["E2"]}));
+    let whole = format!("{said}\n人名别改。\n\n");
+    assert_eq!(plan.orders[0].order.asked.as_deref(), Some(&*whole));
+}
+
 /// 改一处，就在那一处报；别的地方不跟着报。
 #[test]
 fn one_broken_thing_is_one_problem() {
@@ -712,6 +724,13 @@ fn a_plan_brings_in_nothing_new() {
     }
     assert!(listed.contains("- ch2：一章，第 2 章第 1 段到第 4 段"));
     assert!(listed.contains("可调：text.around"));
+
+    // 隔开的几处，每一处都列出来：少列一处，模型就以为只有那几处。
+    let far = [2, 6, 9, 14].map(|number| span((number, 0), (number, 10)));
+    room.places.push(place("far", book(), far.to_vec()));
+    let line = "- far：稿件，第 1 章第 2 段；第 2 章第 2 段；第 3 章第 1 段；第 4 章第 2 段\n";
+    let listed = menu(&room.desk());
+    assert!(listed.contains(line), "{listed}");
 }
 
 /// 几章写在一张单里：对着整本，挨着的接成一片。

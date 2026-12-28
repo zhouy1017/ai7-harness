@@ -50,7 +50,7 @@ pub(super) fn olds(said: &[Said], drop: bool, desk: &Desk<'_>, found: &mut Found
     for one in said {
         let mut each = (0..).zip(desk.orders);
         let old = each.find(|(_, old)| old.order.key.0 == one.text);
-        let (why, next) = match old.map(|(at, old)| (at, old, old.stand())) {
+        let (why, next) = match old.map(|(at, old)| (at, old, desk.stand(old))) {
             None => ("没有这张旧单", "照状态卡上的名字写"),
             Some((_, _, Stand::Done)) => ("做完了", "删掉它；要补它的缺口，在 gap_ref 里写上"),
             Some((_, _, Stand::Going)) => ("在做，没有停滞", "删掉它，等它做完"),
@@ -152,7 +152,7 @@ impl<'a> Board<'a> {
         let olds = (0..self.fates.len()).filter_map(|at| {
             let old = self.kept(at).filter(|old| old.waiting())?;
             let (order, depends_on) = (old.order.key.clone(), keys(at));
-            let same = depends_on == old.order.depends_on && old.stand() != Stand::Behind;
+            let same = depends_on == old.order.depends_on && self.desk.stand(old) != Stand::Behind;
             (!same).then_some(Waits { order, depends_on })
         });
         let new = self.fates.len()..self.needs.len();
@@ -165,7 +165,7 @@ impl<'a> Board<'a> {
             let gap = node.gaps.first()?;
             return Some(format!("现在开不了工（{}）", words::why(&gap.why)));
         }
-        let why = match self.kept(at).map(Existing::stand) {
+        let why = match self.kept(at).map(|old| self.desk.stand(old)) {
             None => "这次不再做了",
             Some(Stand::Stuck) => "开不了工",
             Some(Stand::Parked | Stand::Third) => "停下了，不会再往下做",
@@ -291,7 +291,7 @@ impl<'a> Board<'a> {
     /// 停滞了没有交代的；要求全撤回了还留着的；没开始就有人顶替、又没有接全的。
     pub fn unsettled(&self, found: &mut Found) {
         for (old, fate) in self.desk.orders.iter().zip(self.fates) {
-            let (why, next) = if fate.stays() && old.stand() == Stand::Stalled {
+            let (why, next) = if fate.stays() && self.desk.stand(old) == Stand::Stalled {
                 let why = format!("连着 {} 次没有进展，还没有交代", old.status.stalled);
                 let next = "换一种做法排一张，在 instead_of 里写上它；做不到的，写进 cannot_do 那一条的 instead_of";
                 (why, next)
@@ -329,7 +329,7 @@ impl<'a> Board<'a> {
         // 收了尾交代给别人的，看接着它的那一张。
         let olds = (0..self.fates.len()).filter_map(|at| self.kept(at));
         let olds = olds.filter(|old| {
-            let parked = old.stand() == Stand::Parked;
+            let parked = self.desk.stand(old) == Stand::Parked;
             (!parked || old.status.state == TaskState::Cancelled)
                 && !self.desk.basis.ended.contains(&old.order.key)
         });

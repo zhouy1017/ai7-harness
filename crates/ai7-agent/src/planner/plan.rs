@@ -724,7 +724,7 @@ fn build(sorted: Sorted<'_>, desk: &Desk<'_>) -> Plan {
     for (old, fate) in gone.filter(|(_, fate)| !fate.stays()) {
         let key = &old.order.key;
         // 说了做不到的，去掉的是开不了工的，没开始也收尾：查出来的缺口留着。
-        let stuck = fate.dropped && old.stand() == Stand::Stuck && !desk.unasked(old);
+        let stuck = fate.dropped && desk.stand(old) == Stand::Stuck && !desk.unasked(old);
         if old.unbegun() && !fate.given_up && !stuck {
             basis.refs.remove(key);
             basis.withdrawn.insert(key.clone());

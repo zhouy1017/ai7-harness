@@ -30,7 +30,7 @@ pub struct Reminder {
     pub text: String,
 }
 
-/// 第三次没有进展：停下这一支，告诉编辑。交出来的照留。
+/// 第三次没有进展，或者重排的次数用完了、它又停着：停下这一支，告诉编辑。交出来的照留。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Halt {
     pub order: OrderKey,
@@ -58,7 +58,11 @@ pub fn look(desk: &Desk<'_>) -> Look {
                 }
             }
             REPLAN.. if desk.basis.stalls < STALL_REPLANS => {
-                stalled |= old.stand() == Stand::Stalled;
+                stalled |= desk.stand(old) == Stand::Stalled;
+            }
+            // 次数用完了，它又停着：不会再有下一批，数不到第三次，等着它的就一直等下去。
+            REPLAN.. if desk.stand(old) == Stand::Stalled && old.stopped() => {
+                look.stop.push(halt(old, desk));
             }
             REMIND.. if matches!(state, TaskState::Waiting | TaskState::Running) => {
                 look.remind.push(remind(old, desk));
@@ -92,7 +96,7 @@ pub fn look(desk: &Desk<'_>) -> Look {
 /// 有一张停放了、开不了工，后面还有单等着它。
 fn blocked(desk: &Desk<'_>) -> bool {
     let parked = desk.orders.iter();
-    let parked = parked.filter(|old| matches!(old.stand(), Stand::Parked | Stand::Stuck));
+    let parked = parked.filter(|old| matches!(desk.stand(old), Stand::Parked | Stand::Stuck));
     let parked: BTreeSet<_> = parked.map(|old| &old.order.key).collect();
     // 只看还在等的，和验计划时查的一样：查过了的不会再叫。
     let mut waiting = desk.orders.iter().filter(|old| old.waiting());
@@ -106,8 +110,8 @@ fn planned_for(question: &Question, desk: &Desk<'_>) -> bool {
     desk.orders.iter().any(|old| {
         let order = &old.order;
         let settles = matches!(order.work.kind(), WorkKind::Reconcile | WorkKind::Recheck);
-        // 缺工具开不了工的、跟着别的一起停的，都不会去做。
-        let coming = matches!(old.stand(), Stand::Unbegun | Stand::Going);
+        // 缺工具开不了工的、停着的、跟着别的一起停的，都不会去做。
+        let coming = matches!(desk.stand(old), Stand::Unbegun | Stand::Going);
         let covers = |all: Vec<Span>| {
             let left = desk.layout.minus(&all, &desk.checked(old));
             desk.layout.within(&question.at, &left)
@@ -161,11 +165,12 @@ fn halt(old: &Existing, desk: &Desk<'_>) -> Halt {
         let more = desk.orders.iter().filter(|other| {
             let key = &other.order.key;
             let waits = |on: &OrderKey| *on == old.order.key || stopped.contains(on);
-            matches!(
-                other.stand(),
-                Stand::Unbegun | Stand::Going | Stand::Stalled
-            ) && !behind.contains(key)
-                && other.order.depends_on.iter().any(waits)
+            let going = match desk.stand(other) {
+                Stand::Unbegun | Stand::Going => true,
+                Stand::Stalled => !other.stopped(),
+                _ => false,
+            };
+            going && !behind.contains(key) && other.order.depends_on.iter().any(waits)
         });
         let more: Vec<_> = more.map(|other| other.order.key.clone()).collect();
         if more.is_empty() && from == behind.len() {

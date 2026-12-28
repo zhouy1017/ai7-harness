@@ -230,7 +230,7 @@ fn the_first_plan_is_not_a_replan() {
     assert_eq!(room.look().replan, [ReplanWhy::RequestChanged]);
 }
 
-/// 停滞的、跟着别的一起停的、开不了工的核对，都不会去定，别等它。
+/// 停滞的、停放的、第三次停下的、跟着别的一起停的、开不了工的核对，都不会去定，别等它。
 #[test]
 fn an_order_that_will_not_run_settles_nothing() {
     let key = || OrderKey("b".into());
@@ -249,13 +249,15 @@ fn an_order_that_will_not_run_settles_nothing() {
         let asked = room.look().replan.contains(&ReplanWhy::NewQuestions);
         assert_eq!(asked, asks, "{at}");
     }
-    for why in [
-        GapWhy::Blocked { order: key() },
-        GapWhy::ToolMissing { need },
+    for (begun, why) in [
+        (false, GapWhy::Blocked { order: key() }),
+        (false, GapWhy::ToolMissing { need }),
+        (true, GapWhy::SameError {}),
+        (true, GapWhy::NoProgress {}),
     ] {
         let mut room = started();
         room.wonder(1, &[chapter(2)], None);
-        stop(&mut room, "d", false, why.clone());
+        stop(&mut room, "d", begun, why.clone());
         assert!(
             room.look().replan.contains(&ReplanWhy::NewQuestions),
             "{why:?}"
@@ -342,7 +344,7 @@ const OLD: &str = "E_OLD_ORDER";
 const LEFT: &str = "E_ORDER_LEFT_OUT";
 const DEAD: &str = "E_DEPENDS_ON";
 
-const TABLE: [Row; 16] = [
+const TABLE: [Row; 20] = [
     ("没开始", |_| {}, ["收", "作废", "作废", "收尾", "收"]),
     (
         "没开始，等额度",
@@ -389,6 +391,40 @@ const TABLE: [Row; 16] = [
         "停滞",
         |room| room.run("x", 2),
         [LEFT, OLD, "收尾", "收尾", LEFT],
+    ),
+    (
+        "停滞，又答坏，停着",
+        |room| {
+            room.run("x", 2);
+            stop(room, "x", true, GapWhy::BadAnswer {});
+        },
+        [LEFT, OLD, "收尾", "收尾", LEFT],
+    ),
+    (
+        "停滞，又没做成",
+        |room| {
+            room.run("x", 2);
+            room.order("x").status.state = TaskState::Failed;
+        },
+        [LEFT, OLD, "收", "收", LEFT],
+    ),
+    (
+        "停滞，可是在等额度",
+        |room| {
+            room.run("x", 2);
+            stop(room, "x", true, refused());
+        },
+        ["收", OLD, OLD, OLD, "收"],
+    ),
+    (
+        "停滞，可是跟着 z 一起停了",
+        |room| {
+            room.order("x").order.depends_on = vec![OrderKey("z".into())];
+            room.run("x", 2);
+            room.run("z", 3);
+            assert_eq!(names(&halt(room)[0].behind), ["x"]);
+        },
+        [DEAD, OLD, "收尾", "收尾", DEAD],
     ),
     (
         "停放",
@@ -509,6 +545,47 @@ fn an_old_order_is_named_as_it_is() {
     assert!(page.contains("不能再用的名字：c。"), "{page}");
 }
 
+/// 作废的名字一直记着：又重排过几次，也不能再用。
+#[test]
+fn a_name_stays_used_after_more_replans() {
+    let read = |key: &str| order(key, "close-check", "ch2", "E1");
+    let mut room = Room::new(&["查第二章。"]).with(json!([read("b")]));
+    for (key, old) in [("b-2", "b"), ("b-3", "b-2")] {
+        room = room.with(json!([instead(read(key), &[old])]));
+    }
+    for used in ["b", "b-2"] {
+        let again = json!([order(used, "scan", "ch4", "E1")]);
+        assert_eq!(room.refused(again)[0].0, "E_DUP_ORDER_KEY", "{used}");
+    }
+    let page = super::cards::page(&room);
+    assert!(page.contains("不能再用的名字：b、b-2。"), "{page}");
+}
+
+/// 结果不明、服务连不上、密钥被拒这些，等编辑处理完还接着做：不叫重排，数到几都不许顶替，不然就是重发。
+#[test]
+fn an_order_waiting_for_the_editor_is_not_replaced() {
+    let status = None;
+    for why in [
+        GapWhy::ResultUnknown {},
+        GapWhy::ServiceDown {},
+        GapWhy::KeyRejected {},
+        GapWhy::ModelMissing {},
+        GapWhy::WouldNotAnswer {},
+        GapWhy::ProviderError { status },
+        GapWhy::StorageFailed {},
+    ] {
+        for stalled in [0, 2] {
+            let mut room = started();
+            room.run("b", stalled);
+            stop(&mut room, "b", true, why.clone());
+            assert_eq!(room.look(), Look::default(), "{why:?} {stalled}");
+            let other = instead(order("b-2", "deep-read", "ch2", "E1"), &["b"]);
+            let found = room.refused(json!([other]));
+            assert_eq!(found[0].0, "E_OLD_ORDER", "{why:?} {stalled}");
+        }
+    }
+}
+
 /// 没开始的有人顶替，它管的几章要接全：几张合起来接全也行；不要了的写明去掉。
 #[test]
 fn a_chapter_does_not_leave_with_a_replaced_order() {
@@ -579,6 +656,23 @@ fn whoever_waited_for_an_old_order_waits_for_its_heirs() {
     let found = problems(room.check(json!([m])));
     assert_eq!(found[0].code, "E_CYCLE_OR_RECURSION");
     assert_eq!(found[0].why, "d、r、m 互相等着，谁也开不了头");
+}
+
+/// 没有提到的旧单，写着等谁的也不变：在做的等过一张做完了的，那是以前的事，不改也不抹掉。
+#[test]
+fn a_started_order_keeps_what_it_waited_for() {
+    let mut room = Room::new(&["查前两章。"]).with(json!([
+        order("a", "close-check", "ch1", "E1"),
+        after("b", "close-check", "ch2", "E1", &["a"]),
+        after("c", "reconcile", "book", "E1", &["b"]),
+    ]));
+    room.finish("a");
+    room.run("b", 0);
+    let before = room.orders.clone();
+    let plan = room.plan(json!([]));
+    assert_eq!(plan.waits, []);
+    room.keep(plan);
+    assert_eq!(room.orders, before);
 }
 
 /// 还等着一张不会做完的，退回，等着的几张一次说全：换掉它、去掉等的、另排，都行。
@@ -663,6 +757,8 @@ fn a_count_is_taken_over_only_when_it_is_said() {
         (&["two", "three"], 2),
         (&["two", "none"], 2),
         (&["two", "one"], 2),
+        // 最大的写在后面也一样。
+        (&["none", "two"], 2),
         (&["one", "none"], 1),
         (&["none"], 0),
         (&[], 0),
@@ -674,6 +770,22 @@ fn a_count_is_taken_over_only_when_it_is_said() {
         }
         let plan = room.plan(json!(said));
         assert_eq!(named(&plan, "n").stalled, count, "{olds:?}");
+    }
+}
+
+/// 顶替几张的，几张接的要求都接，编辑的原话一句不少，不管哪一张写在前面。
+#[test]
+fn an_heir_takes_what_every_one_of_them_was_asked() {
+    let mut room = Room::new(&["查全书。", "人名别改。"]).with(json!([
+        order("fresh", "close-check", "ch1", "E1"),
+        order("two", "close-check", "ch2", "E1 E2"),
+    ]));
+    room.run("two", 2);
+    for olds in [["fresh", "two"], ["two", "fresh"]] {
+        let n = instead(order("n", "deep-read", "ch1 ch2", "E1"), &olds);
+        let plan = room.plan(json!([n]));
+        let asked = plan.orders[0].order.asked.as_deref();
+        assert_eq!(asked, Some("查全书。\n人名别改。"), "{olds:?}");
     }
 }
 
@@ -713,6 +825,99 @@ fn an_heir_gets_one_batch_of_its_own() {
         assert_eq!(room.look().replan, [], "{state:?}");
         assert_eq!(halt(&mut room).len(), 1, "{state:?}");
         assert_eq!(room.look(), Look::default(), "{state:?}");
+    }
+}
+
+/// 数到 2 的同一批里又停了、没做成，照样是停滞：叫重排，算次数，要交代，数接着；有没有单等着它都一样。
+/// 没做成的收过尾，状态不再变：交代过了就不再叫，也不许别的单再等它。
+#[test]
+fn an_order_that_stalled_and_then_stopped_is_still_stalled() {
+    use TaskState::{Failed, Interrupted};
+    for (state, why) in [
+        (Failed, GapWhy::BadAnswer {}),
+        (Interrupted, GapWhy::BadAnswer {}),
+        (Interrupted, GapWhy::SameError {}),
+        (Interrupted, GapWhy::NoModel {}),
+    ] {
+        // 有 d 等着 b，没有单等着 c。
+        for (key, scope) in [("b", "ch2"), ("c", "ch3")] {
+            let what = format!("{key} {state:?} {why:?}");
+            let mut room = started();
+            room.run(key, 2);
+            stop(&mut room, key, true, why.clone());
+            room.order(key).status.state = state;
+            let look = room.look();
+            assert_eq!(look.replan, [ReplanWhy::Stalled], "{what}");
+            assert_eq!((look.remind.len(), look.stop.len()), (0, 0), "{what}");
+            let left = format!("{key} 连着 2 次没有进展，还没有交代");
+            assert_eq!(whys(&room, json!([])), [left], "{what}");
+            let said = "｜连着 2 次没有进展，要交代｜";
+            assert!(super::cards::page(&room).contains(said), "{what}");
+
+            let next = instead(order("n", "deep-read", scope, "E1"), &[key]);
+            let plan = room.plan(json!([next]));
+            assert_eq!(plan.orders[0].stalled, 2, "{what}");
+            assert_eq!(plan.basis.stalls, 1, "{what}");
+            room.keep(plan);
+            assert_eq!(room.look(), Look::default(), "{what}");
+            assert!(!super::cards::page(&room).contains(said), "{what}");
+            room.plan(json!([]));
+            let late = json!([after("p", "reconcile", "ch1", "E1", &[key])]);
+            match state {
+                Failed => assert_eq!(room.refused(late)[0].0, "E_DEPENDS_ON", "{what}"),
+                _ => drop(room.plan(late)),
+            }
+        }
+    }
+    // 早就停了的，不跟着等的那一张再停一遍：那样写回去，停的原因就丢了。
+    let mut room = started();
+    room.run("d", 2);
+    stop(&mut room, "d", true, GapWhy::BadAnswer {});
+    room.run("b", 3);
+    assert_eq!(halt(&mut room)[0].behind, []);
+}
+
+/// 每一次都说做不到、另排一张从头数的，也有个头：次数用完，停着的停滞单不会再有下一批，当场停下告诉编辑。
+#[test]
+fn starting_over_from_nothing_runs_out() {
+    for state in [TaskState::Failed, TaskState::Interrupted] {
+        let pair = |time: u32| {
+            let key = format!("b-{time}");
+            let wait = after(&format!("d-{time}"), "reconcile", "book", "E1", &[&key]);
+            [order(&key, "close-check", "ch2", "E1"), wait]
+        };
+        let mut room = Room::new(&["查第二章。"]).with(json!(pair(0)));
+        for time in 0..STALL_REPLANS {
+            let key = format!("b-{time}");
+            room.run(&key, 2);
+            stop(&mut room, &key, true, GapWhy::BadAnswer {});
+            room.order(&key).status.state = state;
+            let look = room.look();
+            assert_eq!(look.replan, [ReplanWhy::Stalled], "{state:?} {time}");
+            assert_eq!(look.stop, [], "{state:?} {time}");
+            let cannot = json!([{"need": "换个模型", "why": "总是答坏", "gap_ref": ["E1"], "instead_of": [key]}]);
+            room = room.with(json!({
+                "orders": pair(time + 1), "drop": [format!("d-{time}")], "cannot_do": cannot,
+            }));
+        }
+        let last = format!("b-{STALL_REPLANS}");
+        assert_eq!(room.order(&last).status.stalled, 0);
+        room.run(&last, 2);
+        // 还在做的有下一批，照常提醒。
+        assert_eq!((room.look().remind.len(), room.look().stop.len()), (1, 0));
+        stop(&mut room, &last, true, GapWhy::BadAnswer {});
+        room.order(&last).status.state = state;
+        assert_eq!(room.look().replan, [], "{state:?}");
+        let halts = halt(&mut room);
+        let [stopped] = &halts[..] else {
+            panic!("停一支：{halts:#?}")
+        };
+        assert_eq!(stopped.order.0, last);
+        let behind = format!("d-{STALL_REPLANS}");
+        assert_eq!(names(&stopped.behind), [behind]);
+        assert_eq!(room.look(), Look::default(), "{state:?}");
+        room.basis.stalls = 0;
+        assert_eq!(room.look(), Look::default(), "停下以后不再为它重排");
     }
 }
 
@@ -842,6 +1047,23 @@ fn a_request_does_not_leave_with_its_order() {
     assert_eq!(whys(&room, json!({"drop": ["b-2"]})), [left(2)]);
 }
 
+/// 收了尾交代给别人的，又重排过几次也还是交代过了：接着它的那张再去掉，它的要求就没有人接。
+#[test]
+fn what_was_handed_over_stays_handed_over() {
+    let mut room = Room::new(&["查第一章。", "查第二章。"]).with(json!([
+        order("a", "close-check", "ch1", "E1"),
+        order("b", "close-check", "ch2", "E2"),
+    ]));
+    room.run("b", 2);
+    let next = instead(order("b-2", "deep-read", "ch2", "E2"), &["b"]);
+    let mut room = room.with(json!([next]));
+    let state = room.order("b").status.state;
+    assert_eq!(state, TaskState::DoneWithGaps);
+    let room = room.with(json!([order("s", "scan", "ch1", "E1")]));
+    let left = whys(&room, json!({"drop": ["b-2"]}));
+    assert_eq!(left, ["编辑的要求 E2 没有一张单接着"]);
+}
+
 /// 重做只拦一种：和留着的、还没收尾的那张一模一样。换一样就行，写明顶替它也行，做完的不拦。
 #[test]
 fn only_an_exact_copy_is_refused() {
@@ -916,6 +1138,11 @@ fn a_new_order_waits_for_the_one_still_writing() {
         assert_eq!(code, "E_WRITE_CONFLICT", "{old:?} {name} {scope}");
         room.plan(json!([after("b", name, scope, "E2", &["a"])]));
     }
+
+    // 停放了的不会再写，不用等它：等它反而排不成。
+    let mut room = writing("archive", "ch1");
+    stop(&mut room, "a", true, GapWhy::SameError {});
+    room.plan(json!([order("b", "archive", "ch1 ch2", "E1 E2")]));
 
     // 一章只有一条档案：各写它的一截，也是写同一条，要等。隔着章的不用。
     let mut room = Room::new(&["记档案。"]);

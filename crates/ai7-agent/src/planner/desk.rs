@@ -131,7 +131,7 @@ pub(super) enum Stand {
     Stuck,
     /// 在做，或者等额度、等编辑处理完接着做。
     Going,
-    /// 停滞：在做，自己数到了 2。
+    /// 停滞：自己数到了 2，还没有交代。在做的、停放的、没做成的都算。
     Stalled,
     /// 停放、没做成、取消：不会自己再做。
     Parked,
@@ -141,33 +141,38 @@ pub(super) enum Stand {
 }
 
 impl Existing {
-    pub(super) fn stand(&self) -> Stand {
+    /// 光看它自己。交代过没有要看计划，用 [`Desk::stand`]。
+    fn stand(&self) -> Stand {
         use TaskState::{Cancelled, Done, DoneWithGaps, Failed, Interrupted, Running, Waiting};
         let why = self.status.why.as_ref();
-        let third =
-            why == Some(&GapWhy::NoProgress {}) || (self.counted && self.status.stalled >= STOP);
+        let counted = |to| self.counted && self.status.stalled >= to;
+        let third = why == Some(&GapWhy::NoProgress {}) || counted(STOP);
+        // 服务商那边的事、本机存不下，处理好就能接着做。
+        let paused = matches!(
+            why.and_then(GapWhy::pause),
+            Some(Pause::Refused | Pause::StorageFailed)
+        );
         match self.status.state {
             Done | DoneWithGaps => Stand::Done,
             Cancelled => Stand::Parked,
             Failed | Interrupted if third => Stand::Third,
+            Interrupted if paused && self.begun => Stand::Going,
+            Interrupted if paused => Stand::Unbegun,
+            Interrupted if matches!(why, Some(GapWhy::Blocked { .. })) => Stand::Behind,
+            Waiting if !self.begun => Stand::Unbegun,
+            // 数到 2 的那一批里又答坏了、没做成，也一样要交代：不然换一张从头数，永远到不了第三次。
+            Waiting | Running | Interrupted | Failed if counted(REPLAN) => Stand::Stalled,
             Failed => Stand::Parked,
-            // 服务商那边的事、本机存不下，处理好就能接着做。
-            Interrupted
-                if !matches!(
-                    why.and_then(GapWhy::pause),
-                    Some(Pause::Refused | Pause::StorageFailed)
-                ) =>
-            {
-                match why {
-                    Some(GapWhy::Blocked { .. }) => Stand::Behind,
-                    _ if self.begun => Stand::Parked,
-                    _ => Stand::Stuck,
-                }
-            }
-            Waiting | Interrupted if !self.begun => Stand::Unbegun,
-            Waiting | Running if self.counted && self.status.stalled >= REPLAN => Stand::Stalled,
-            Waiting | Running | Interrupted => Stand::Going,
+            Interrupted if self.begun => Stand::Parked,
+            Interrupted => Stand::Stuck,
+            Waiting | Running => Stand::Going,
         }
+    }
+
+    /// 停着、没做成：不会自己再有下一批。
+    pub(super) fn stopped(&self) -> bool {
+        use TaskState::{Failed, Interrupted};
+        matches!(self.status.state, Interrupted | Failed)
     }
 
     /// 一步也没有做过、发过。
@@ -267,6 +272,14 @@ impl TryFrom<String> for Ref {
 }
 
 impl Desk<'_> {
+    /// 一张旧单现在是哪一种。没做成的收过尾，状态不再变：停滞交代过一次，就只是没做成的。
+    pub(super) fn stand(&self, old: &Existing) -> Stand {
+        match old.stand() {
+            Stand::Stalled if self.basis.ended.contains(&old.order.key) => Stand::Parked,
+            stand => stand,
+        }
+    }
+
     /// 一张旧单真核过的几处。
     pub(super) fn checked(&self, old: &Existing) -> Vec<Span> {
         let mine = self.gaps.iter().filter(|one| one.order == old.order.key);
