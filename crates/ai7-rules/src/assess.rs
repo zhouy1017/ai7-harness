@@ -4,7 +4,7 @@
 //!
 //! 1. 只在原貌保留和轻度规范之间选，不定当代标准：旧作和今人的赏析混在一起时，这里分不清。
 //!    当代标准由模型或编辑定。
-//! 2. 两样以上旧痕迹，或者两条回目、文言，或者篇末有一行日期看不出是 1950 年以后的，定原貌保留。
+//! 2. 两样以上旧痕迹，或者两条回目、文言，或者已知篇末有明确的早年短落款，定原貌保留。
 //!    不够的取轻度规范，其中自己有够多旧痕迹的章另定原貌保留；没有章号的没法另定，全书跟着它取宽。
 //! 3. 写着日期的行原样抄进依据，写明在哪一章。不给写作年代，也不说是谁写的：那由模型或编辑定。
 //! 4. 今天才有的东西（1979 年以后的年份，民国时还没有的事物）都写进依据，不改变档位。
@@ -13,11 +13,7 @@
 //!
 //! 作者是谁不看。注释常是后人加的，只抄里面今天的年份。数都在 `tuning.rs`。
 
-use std::{
-    cell::LazyCell,
-    collections::{BTreeSet, HashMap},
-    ops::Range,
-};
+use std::{cell::LazyCell, collections::HashMap, ops::Range};
 
 use ai7_protocol::{
     ids::ChapterId,
@@ -28,7 +24,7 @@ use ai7_protocol::{
 use ai7_text::Lexicon;
 
 use crate::{
-    colophon::{self, Dated, When, digit, is_dated, is_wordless, prose},
+    colophon::{self, Dated, digit},
     context::{Context, Form, Paragraph, is_verse, spans},
     matching::{Edges, Text},
     tuning::{
@@ -119,14 +115,12 @@ const TODAYS: [&str; 12] = [
     "二维码",
 ];
 
-/// 一章。没有章号的，标题段当作分界；连标题样式也没有的，挨着正文的一行短话当作标题。
+/// 一章。没有章号的，标题段当作分界。
 struct Section<'a> {
     chapter: Option<ChapterId>,
     /// 注释以外的。
     held: Vec<&'a Paragraph>,
     notes: Vec<&'a Paragraph>,
-    /// 到这里为止是猜的：下一段没有章号，也不是标题样式，只是像题目。
-    guessed: bool,
     dates: Vec<Dated<'a>>,
 }
 
@@ -172,7 +166,7 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     let whole = look(&sections);
     // 有今天的东西、自己又没有旧痕迹的章，多半是今人加的。除开它们再看一遍。
     let added = |nth: &usize| {
-        let today = sections[*nth].dates.iter().any(|one| one.when.is_today());
+        let today = sections[*nth].dates.iter().any(|one| one.today);
         (today || !each[*nth].todays.is_empty()) && each[*nth].old.is_empty()
     };
     let others: Vec<usize> = (0..sections.len()).filter(|nth| !added(nth)).collect();
@@ -190,7 +184,7 @@ pub fn assess(paragraphs: &[Paragraph]) -> Assessment {
     let original = whole.plainly_old()
         || rest.plainly_old() && others.iter().any(nameless)
         || alone
-        || dates.any(|one| one.closing && one.when == When::Early);
+        || dates.any(|one| one.early_signature);
     let level = match original {
         true => Level::Original,
         false => Level::Light,
@@ -298,54 +292,44 @@ fn seen_at(says: String, at: &Quoted) -> Basis {
     }
 }
 
-/// 写着日期的行，原样抄下来。篇末的都抄；别处今天的年份，一章里同一年抄一处就够，注释里的也抄。
+/// 写着日期的行按原文位置逐行抄录，同一年在不同地方出现也保留。
 fn date_basis(section: &Section) -> Vec<Basis> {
     let name = section.name();
-    let mut notes = colophon::dates(&section.notes, false);
-    notes.retain(|one| one.when.is_today());
-    notes.iter_mut().for_each(|one| one.closing = false);
-    let (mut years, mut lines) = (BTreeSet::new(), BTreeSet::new());
-    let mut basis = Vec::new();
-    for one in section.dates.iter().chain(&notes) {
-        let known = matches!(one.when, When::Today(year) if !years.insert(year));
-        let again = known && !one.closing;
-        if again || !lines.insert((one.paragraph.id, one.line.start)) {
-            continue;
-        }
-        let says = match one.when {
-            When::Today(_) if !one.closing => format!("{name}里有一行写着今天的年份"),
-            _ if one.closing => format!("{name}末尾有一行写着日期，看不出是谁写的"),
-            _ => format!("{name}里有一行写着日期，看不出是谁写的"),
-        };
-        basis.push(seen_at(says, &quoted(one.paragraph, one.line.clone())));
-    }
-    basis
+    let notes = colophon::dates(&section.notes);
+    section
+        .dates
+        .iter()
+        .chain(&notes)
+        .map(|one| {
+            let says = if one.closing {
+                format!("{name}末尾有一行写着日期，看不出是谁写的")
+            } else if one.today {
+                format!("{name}里有一行写着今天的年份")
+            } else {
+                format!("{name}里有一行写着日期，看不出是谁写的")
+            };
+            seen_at(says, &quoted(one.paragraph, one.line.clone()))
+        })
+        .collect()
 }
 
 fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
     let is_note = |one: &Paragraph| one.form == Form::Note;
-    let held: Vec<&Paragraph> = paragraphs.iter().filter(|one| !is_note(one)).collect();
     let mut sections: Vec<Section> = Vec::new();
     let mut known: HashMap<ChapterId, usize> = HashMap::new();
-    let mut nth = 0;
     for one in paragraphs {
         let last = sections.len().saturating_sub(1);
         let at = match (one.chapter, sections.last()) {
             (Some(chapter), _) => *known.entry(chapter).or_insert(sections.len()),
             (None, Some(_)) if is_note(one) => last,
-            (None, Some(open)) if open.chapter.is_none() && !starts(&held, nth) => last,
+            (None, Some(open)) if open.chapter.is_none() && one.form != Form::Heading => last,
             (None, _) => sections.len(),
         };
         if at == sections.len() {
-            if let Some(open) = sections.last_mut() {
-                let named = open.chapter.or(one.chapter).is_some();
-                open.guessed = !named && one.form != Form::Heading;
-            }
             sections.push(Section {
                 chapter: one.chapter,
                 held: Vec::new(),
                 notes: Vec::new(),
-                guessed: false,
                 dates: Vec::new(),
             });
         }
@@ -353,37 +337,11 @@ fn sections(paragraphs: &[Paragraph]) -> Vec<Section<'_>> {
             true => sections[at].notes.push(one),
             false => sections[at].held.push(one),
         }
-        nth += usize::from(!is_note(one));
     }
     for section in &mut sections {
-        section.dates = colophon::dates(&section.held, section.guessed);
+        section.dates = colophon::dates(&section.held);
     }
     sections
-}
-
-/// 不知道分章时，这一段是不是一篇的开头：标题，或者挨着正文、落款的一行短话。没有一个字的行当作空行，
-/// “* * *”不是题目。旧诗、白文一行一行都不像正文，它的题目要看前面那一段；正文和日期中间的一行是署名。
-/// 写着日期的一行多半是落款，上一行已经是落款、后面又接着正文的才是题目：“民国二十六年的汉口码头”。
-fn starts(held: &[&Paragraph], nth: usize) -> bool {
-    let title = held[nth];
-    if title.form == Form::Heading {
-        return true;
-    }
-    let blank = |one: &Paragraph| is_wordless(&one.text);
-    if blank(title) || prose(&title.text) {
-        return false;
-    }
-    let before = held[..nth].iter().rfind(|one| !blank(one));
-    let Some(next) = held[nth + 1..].iter().find(|one| !blank(one)) else {
-        return false;
-    };
-    let signed = before.is_some_and(|one| is_dated(&one.text));
-    if is_dated(&title.text) {
-        return signed && prose(&next.text);
-    }
-    signed
-        || prose(&next.text)
-        || before.is_some_and(|one| prose(&one.text)) && !is_dated(&next.text)
 }
 
 /// 一样东西出现了几处，第一处在哪。

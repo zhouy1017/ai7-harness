@@ -32,19 +32,15 @@ pub(crate) const RETURNS: usize = 2;
 pub(crate) const CLASSICAL_PER_THOUSAND: usize = 3;
 pub(crate) const CLASSICAL_TIMES: usize = 5;
 
-/// 这一年以前的年份算早年：五十年代起才推行简化字、整理异体字。
+/// 四位年份只在这两个区间内分别作为早年落款和今天的依据。
+pub(crate) const EARLY_FROM: u32 = 1600;
 pub(crate) const EARLY_BEFORE: u32 = 1950;
-/// 这一年起的算今天的。
 pub(crate) const TODAY_FROM: u32 = 1979;
-/// 没写朝代的“几十几年”，至多是几：年号用得最久的是康熙，六十一年。再多的是过了多少年。
-pub(crate) const LONGEST_REIGN: u32 = 61;
+pub(crate) const TODAY_THROUGH: u32 = 2100;
 
 /// 书名、作者名、题词合起来至多几个字。再多就是正文，哪怕没有一个句号：旧诗、白文都不加标点。
 pub(crate) const TITLE_PAGE_CHARS: usize = 30;
-/// 没有标题样式的，不成句的一行至多几个字才像标题。章回小说的回目最长二十三个字。
+/// 依据里用开头几个字称呼一章。
 pub(crate) const TITLE_CHARS: usize = 25;
-
-/// 写着日期的一行至多几个字，写得下初稿、改定两个日期和地点。再长就是正文，只看它的末一句。
-pub(crate) const LINE_CHARS: usize = 80;
-/// 篇末“作者”“（全书完）”这样的短行至多几个字。
-pub(crate) const SIGNATURE_CHARS: usize = 12;
+/// 独立短落款的长度上限，能放下年月日和地点。
+pub(crate) const SIGNATURE_CHARS: usize = 16;
