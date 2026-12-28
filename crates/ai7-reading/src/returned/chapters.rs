@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ai7_text::{LinkKind, Pairing, retained_chars};
 
-use super::{Chapter, ChapterChange, ChapterKind, Draft, Grade, Input, Numbering};
+use super::{Chapter, ChapterChange, ChapterKind, Grade, Input, Numbering};
 
 /// 哪一段属于哪一章。
 fn owners(chapters: &[Chapter], paragraphs: usize) -> Vec<Option<usize>> {
@@ -52,10 +52,9 @@ fn content<'a, 'b>(all: &'a [&'b str], chapter: &Chapter) -> &'a [&'b str] {
 
 pub(super) fn changes(
     input: &Input<'_>,
-    draft: &Draft<'_>,
+    new: &[&str],
     pairing: &Pairing<'_>,
 ) -> Vec<ChapterChange> {
-    let new = draft.texts();
     let old: Vec<&str> = input.old.iter().map(|one| one.text).collect();
     let in_old = owners(input.old_chapters, old.len());
     let in_new = owners(input.new_chapters, new.len());
@@ -65,7 +64,7 @@ pub(super) fn changes(
         exact.entry(content(&old, chapter)).or_default().0.push(nth);
     }
     for (nth, chapter) in input.new_chapters.iter().enumerate() {
-        exact.entry(content(&new, chapter)).or_default().1.push(nth);
+        exact.entry(content(new, chapter)).or_default().1.push(nth);
     }
     let mut to = vec![None; input.old_chapters.len()];
     let mut taken = vec![false; input.new_chapters.len()];
@@ -162,7 +161,7 @@ pub(super) fn changes(
         };
         let moved = pairs.next().is_some_and(|(_, steady)| !steady);
         let same =
-            content(&old, &input.old_chapters[one]) == content(&new, &input.new_chapters[two]);
+            content(&old, &input.old_chapters[one]) == content(new, &input.new_chapters[two]);
         let kind = match same {
             true if moved => ChapterKind::Moved,
             true => ChapterKind::Same,

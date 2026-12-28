@@ -804,7 +804,11 @@ struct GramFilter(Vec<u64>);
 
 impl GramFilter {
     fn new(keys: impl ExactSizeIterator<Item = [char; 4]>) -> Self {
-        let mut filter = Self(vec![0; keys.len().div_ceil(4).next_power_of_two()]);
+        Self::with_capacity(keys.len(), keys)
+    }
+
+    fn with_capacity(count: usize, keys: impl Iterator<Item = [char; 4]>) -> Self {
+        let mut filter = Self(vec![0; count.div_ceil(4).next_power_of_two()]);
         for key in keys {
             let (at, bit) = filter.slot(key);
             filter.0[at] |= bit;
@@ -837,27 +841,51 @@ fn proven(
     wanted: &[usize],
     known: &HashSet<usize>,
 ) -> HashSet<usize> {
-    let mut found: HashMap<[char; 4], bool> = HashMap::with_capacity(wanted.len() * 8);
+    let mut found = HashMap::with_capacity(wanted.len() * 8);
+    let mut seen = Vec::with_capacity(wanted.len() * 8);
+    let mut indices = |grams: [[char; 4]; 2]| {
+        grams.map(|gram| {
+            *found.entry(gram).or_insert_with(|| {
+                seen.push(false);
+                seen.len() - 1
+            })
+        })
+    };
     let asked: Vec<_> = wanted
         .iter()
         .map(|&at| {
             let hunk = &hunks[at];
-            let words = |from: usize, to: usize| -> String {
+            let words = |from: usize, to: usize| {
                 let all = runs(document, hunk.paragraph).skip(from);
-                let kept = all.take(to - from).filter(|run| kept(run, waiting));
-                kept.map(|run| run.text.as_str()).collect()
+                let mut kept = all.take(to - from).filter(|run| kept(run, waiting));
+                let Some(first) = kept.next() else {
+                    return Cow::Borrowed("");
+                };
+                let mut text = Cow::Borrowed(first.text.as_str());
+                for run in kept {
+                    text.to_mut().push_str(&run.text);
+                }
+                text
             };
             let head = words(0, hunk.runs.0);
             let tail = words(hunk.runs.1 + 1, usize::MAX);
             let done = grams(&head, &hunk.inserted, &tail);
             let undone = grams(&head, &hunk.removed, &tail);
-            let done_side = flanks(&head, &hunk.inserted, &tail);
-            let undone_side = flanks(&head, &hunk.removed, &tail);
-            let sides = done_side.iter().chain(&undone_side).flatten();
-            for &gram in done.iter().chain(&undone).chain(sides) {
-                found.insert(gram, false);
-            }
-            (at, done, undone, done_side, undone_side)
+            let (done_side, undone_side) = if known.contains(&at) {
+                (None, None)
+            } else {
+                (
+                    flanks(&head, &hunk.inserted, &tail),
+                    flanks(&head, &hunk.removed, &tail),
+                )
+            };
+            (
+                at,
+                indices(done),
+                indices(undone),
+                done_side.map(&mut indices),
+                undone_side.map(&mut indices),
+            )
         })
         .collect();
     if found.is_empty() {
@@ -867,14 +895,14 @@ fn proven(
     for one in old {
         for four in windows(one.text.chars()) {
             if filter.may_contain(four)
-                && let Some(seen) = found.get_mut(&four)
+                && let Some(&index) = found.get(&four)
             {
-                *seen = true;
+                seen[index] = true;
             }
         }
     }
-    let all = |two: &[[char; 4]]| two.iter().all(|gram| found[gram]);
-    let any = |two: &[[char; 4]]| two.iter().any(|gram| found[gram]);
+    let all = |two: &[usize]| two.iter().all(|&index| seen[index]);
+    let any = |two: &[usize]| two.iter().any(|&index| seen[index]);
     // 改完的样子两头都在；或者只有一头在（作者在另一头动过手），改之前的样子两头都不在。
     let right = asked.into_iter().filter(|one| {
         // 和账上一条一字不差的，只认两头都在。换上的字包着原字的，单看一边说明不了什么。
@@ -901,9 +929,9 @@ fn local<'a>(
     document: &Parted<'_>,
     old: &[OldParagraph<'_>],
     ledger: &'a [Row],
-    original: &[Hunk],
+    revised: Vec<usize>,
 ) -> HashMap<usize, Vec<&'a Row>> {
-    if original.is_empty() || ledger.is_empty() {
+    if revised.is_empty() || ledger.is_empty() {
         return HashMap::new();
     }
     let number: HashMap<ParagraphId, usize> = old
@@ -923,86 +951,126 @@ fn local<'a>(
     if rows.is_empty() {
         return HashMap::new();
     }
-    // 只读带修订的段。两种排法有许多相同的字，按一份的大小预留索引。
-    let revised = original
-        .chunk_by(|a, b| a.paragraph == b.paragraph)
-        .map(|group| {
-            let paragraph = group[0].paragraph;
-            let length = runs(document, paragraph)
-                .map(|run| run.text.chars().count())
-                .sum::<usize>();
-            (paragraph, length + 1)
-        })
-        .collect::<Vec<_>>();
-    let capacity = revised.iter().map(|&(_, length)| length).sum();
-    // 旧段只用来判断这四个字是否常见，只有带账的段才需要保存段号。
-    #[derive(Default)]
-    struct Hits {
-        last: usize,
-        count: usize,
-        marked: usize,
-    }
-    // 每一段两种样子的字：修订全采纳的、全不采纳的。
-    let mut asked = Vec::with_capacity(revised.len());
-    let mut found = HashMap::with_capacity(capacity);
-    let mut hits = Vec::with_capacity(capacity);
-    // 下标 0 共用空表，没碰到账上段落的四字组只存一个下标。
-    let mut marked_hits = vec![Vec::new()];
-    for (paragraph, length) in revised {
-        let mut mine = Vec::with_capacity(length * 2);
-        for accepted in [true, false] {
-            let kept = runs(document, paragraph).filter(|run| match accepted {
-                true => run.revised.deleted.is_none(),
-                false => run.revised.inserted.is_none(),
-            });
-            for gram in windows(kept.flat_map(|run| run.text.chars())) {
-                let index = found.entry(gram).or_insert_with(|| {
-                    hits.push(Hits::default());
-                    hits.len() - 1
-                });
-                mine.push(*index);
-            }
+    let count = rows
+        .keys()
+        .map(|&at| old[at].text.chars().count() + 1)
+        .sum();
+    let marked = GramFilter::with_capacity(
+        count,
+        rows.keys().flat_map(|&at| windows(old[at].text.chars())),
+    );
+    let mut out = HashMap::with_capacity(revised.len());
+    let mut todo = revised;
+    // 所有带账旧段的四字组都查，位图只能多选。另取每种排法的第一个完整窗口
+    // （前两个有段首填充），常能直接证明原段存在但没有账。未获任何证据的段
+    // 再查全部窗口，避免把无账的段误作来历不明。两轮都在整份旧稿里计频。
+    for exhaustive in [false, true] {
+        if todo.is_empty() {
+            break;
         }
-        asked.push((paragraph, mine));
-    }
-    let filter = GramFilter::new(found.keys().copied());
-    for (at, one) in old.iter().enumerate() {
-        let marked = rows.contains_key(&at);
-        for gram in windows(one.text.chars()).filter(|&gram| filter.may_contain(gram)) {
-            let Some(&index) = found.get(&gram) else {
-                continue;
-            };
-            let hit = &mut hits[index];
-            if hit.count <= COMMON && (hit.count == 0 || hit.last != at) {
-                hit.last = at;
-                hit.count += 1;
-                if marked {
-                    if hit.marked == 0 {
-                        hit.marked = marked_hits.len();
-                        marked_hits.push(Vec::new());
+        #[derive(Default)]
+        struct Hits {
+            last: Option<usize>,
+            count: usize,
+            marked: Vec<usize>,
+        }
+        let mut found = HashMap::with_capacity(todo.len());
+        let mut hits = Vec::with_capacity(todo.len());
+        let mut asked = Vec::with_capacity(todo.len());
+        for paragraph in todo.drain(..) {
+            let mut mine = Vec::new();
+            let mut omitted = false;
+            for accepted in [true, false] {
+                let kept = runs(document, paragraph).filter(|run| match accepted {
+                    true => run.revised.deleted.is_none(),
+                    false => run.revised.inserted.is_none(),
+                });
+                for (pos, gram) in windows(kept.flat_map(|run| run.text.chars())).enumerate() {
+                    if !exhaustive && pos != 2 && !marked.may_contain(gram) {
+                        omitted = true;
+                        continue;
                     }
-                    marked_hits[hit.marked].push(at);
+                    let index = found.entry(gram).or_insert_with(|| {
+                        hits.push(Hits::default());
+                        hits.len() - 1
+                    });
+                    mine.push(*index);
+                }
+            }
+            asked.push((paragraph, mine, omitted));
+        }
+        let filter = GramFilter::new(found.keys().copied());
+        for (at, one) in old.iter().enumerate() {
+            let has_rows = rows.contains_key(&at);
+            for gram in windows(one.text.chars()).filter(|&gram| filter.may_contain(gram)) {
+                let Some(&index) = found.get(&gram) else {
+                    continue;
+                };
+                let hit = &mut hits[index];
+                if hit.count <= COMMON && hit.last != Some(at) {
+                    hit.last = Some(at);
+                    hit.count += 1;
+                    if has_rows {
+                        hit.marked.push(at);
+                    }
                 }
             }
         }
-    }
-    let mut out = HashMap::with_capacity(asked.len());
-    for (paragraph, mine) in asked {
-        let mut matches = mine
-            .into_iter()
-            .filter(|&index| (1..=COMMON).contains(&hits[index].count))
-            .peekable();
-        // 能认出原段但没有账，与完全认不出原段要分开。
-        if matches.peek().is_some() {
-            let near: BTreeSet<usize> = matches
-                .flat_map(|index| &marked_hits[hits[index].marked])
-                .copied()
-                .collect();
-            let mine = near.iter().flat_map(|at| &rows[at]);
-            out.insert(paragraph, mine.copied().collect());
+        for (paragraph, mine, omitted) in asked {
+            let mut matches = mine
+                .into_iter()
+                .map(|i| &hits[i])
+                .filter(|hit| (1..=COMMON).contains(&hit.count))
+                .peekable();
+            if matches.peek().is_some() {
+                let near: BTreeSet<usize> = matches.flat_map(|hit| &hit.marked).copied().collect();
+                out.insert(
+                    paragraph,
+                    near.iter().flat_map(|at| &rows[at]).copied().collect(),
+                );
+            } else if omitted {
+                todo.push(paragraph);
+            }
         }
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn local_distinguishes_unmarked_from_unknown_and_keeps_late_candidates() {
+    let old = ["甲乙丙丁戊己庚辛", "春夏秋冬", "风霜雨雪"].map(|text| OldParagraph {
+        id: ParagraphId::random(),
+        text,
+    });
+    let ledger = [1, 2].map(|at| Row {
+        paragraph: old[at].id,
+        removed: Some(old[at].text.into()),
+        inserted: None,
+        mark: Some(MarkId::random()),
+        reply: None,
+        comment: None,
+        quote: old[at].text.into(),
+        before: String::new(),
+        after: String::new(),
+    });
+    let document = Document {
+        paragraphs: ["壹贰叁肆戊己庚辛", "壹贰叁肆", "甲乙丙丁风霜雨雪春夏秋冬"]
+            .into_iter()
+            .map(|text| Paragraph {
+                content: vec![Inline::Text(Run {
+                    text: text.into(),
+                    ..Default::default()
+                })],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let local = local(&Parted::new(&document), &old, &ledger, vec![0, 1, 2]);
+    assert!(local[&0].is_empty());
+    assert!(!local.contains_key(&1));
+    assert_eq!(local[&2], [&ledger[0], &ledger[1]]);
 }
 
 /// 只删的一处旁边紧挨着打上去的字，只插的一处旁边紧挨着删掉的字。账上哪条建议要删、要换上的
@@ -1292,7 +1360,11 @@ impl<'a> Draft<'a> {
         for paragraph in 0..document.paragraphs.len() {
             hunks(&parted, paragraph, &no_breaks, signers, &mut original);
         }
-        let local = local(&parted, old, ledger, &original);
+        let revised = original
+            .chunk_by(|a, b| a.paragraph == b.paragraph)
+            .map(|group| group[0].paragraph)
+            .collect();
+        let local = local(&parted, old, ledger, revised);
         let empty = Words::new(std::iter::empty());
         let nearby: HashMap<usize, Words> = local
             .iter()

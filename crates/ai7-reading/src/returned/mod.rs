@@ -296,7 +296,7 @@ pub struct Report {
 /// 对回。`pairing` 是旧稿各段和 `draft.texts()` 的配对。
 pub fn reconcile(input: &Input<'_>, draft: &Draft<'_>, pairing: &Pairing<'_>) -> Report {
     let carry = carry::Carry::new(input.old, draft, pairing);
-    let chapters = chapters::changes(input, draft, pairing);
+    let chapters = chapters::changes(input, &carry.new, pairing);
     let numbering = chapters::numbering(input.new_chapters);
     let comments = comments::fates(&carry, input.digest);
     let (responses, revisions, held) = carry.settle(input.held, &comments);

@@ -24,7 +24,7 @@ struct Joined {
 pub(super) struct Carry<'a> {
     old: &'a [OldParagraph<'a>],
     pub draft: &'a Draft<'a>,
-    new: Vec<&'a str>,
+    pub(super) new: Vec<&'a str>,
     pairing: &'a Pairing<'a>,
     number: HashMap<ParagraphId, usize>,
     /// 旧稿第几段在哪一组配对里。
@@ -904,7 +904,14 @@ impl<'a> Carry<'a> {
             }
             return lost;
         }
-        if let Some(at) = self.still(old, span.range) {
+        // 单段改写后连引文字面都不在，locate 不可能给出原样位置。
+        // 仍走 region 计算改写范围；拆并段和有多个候选的段保留原定位流程。
+        let absent = self.link_of(old).is_some_and(|(_, link)| {
+            link.kind == LinkKind::Edited
+                && link.new.len() == 1
+                && !self.new[link.new[0]].contains(&span.quote)
+        });
+        if !absent && let Some(at) = self.still(old, span.range) {
             return (Place::Kept(at), Some(span.quote.clone()));
         }
         match self.region(old, span.range) {
@@ -1112,8 +1119,8 @@ impl<'a> Carry<'a> {
                     && (edit.old.start == region.exact.start || edit.old.start == region.exact.end);
                 outside || at_an_end && !cut(&joined.new, edit.new).contains(inserted)
             });
-        if let Some(at) = self.still(old, range)
-            && (region.now == removed || beside)
+        if (region.now == removed || beside)
+            && let Some(at) = self.still(old, range)
         {
             // 两边只看一个字时照改后的写法也在（换上的字包着原文），或者这里冒出了旧稿里没有的
             // 整个建议：说不清。
