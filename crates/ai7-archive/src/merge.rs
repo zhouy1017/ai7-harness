@@ -6,14 +6,22 @@
 //! 所以撤掉一条重算，就和从没有过它一样。
 //! 拿不准就不合。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::LazyLock,
+};
+
+use ai7_text::Lexicon;
 
 use crate::{
-    Attribute, Candidate, DecidedBy, Fact, Link, Mention, MentionKey, MergeDecision, Person,
+    Attribute, Candidate, DecidedBy, Fact, Hints, Link, Mention, MentionKey, MergeDecision, Person,
     Resolution, Verdict, Why,
-    names::{NameKind, classify_all},
+    names::{NameKind, classify_all, is_common, normal_name},
     tuning::MAX_SAME_SURNAME,
 };
+
+/// 程序记账时写的依据，后面跟着凭的那个全名。
+pub(crate) const SAME_NAME: &str = "全名相同：";
 
 /// 记录在 `mentions` 里的序号对，小的在前。
 type Pair = (usize, usize);
@@ -26,10 +34,20 @@ fn ordered(one: usize, other: usize) -> Pair {
 }
 
 /// 一个记录身上定得住身份的叙述事实。
-type Identity = BTreeSet<(Attribute, String)>;
+pub(crate) type Identity = BTreeSet<(Attribute, String)>;
+
+/// 一条事实定不定得住身份：叙述里说的出生、籍贯、身份。
+pub(crate) fn identifying(fact: &Fact) -> Option<(Attribute, String)> {
+    let decisive = matches!(
+        fact.attribute,
+        Attribute::Birth | Attribute::Origin | Attribute::Role
+    );
+    let value = fact.normalized.as_ref().unwrap_or(&fact.value);
+    (decisive && fact.is_narrated()).then(|| (fact.attribute, value.clone()))
+}
 
 /// 两边都说了同一项、说的没有一个相同。
-fn conflict(one: &Identity, other: &Identity) -> bool {
+pub(crate) fn conflict(one: &Identity, other: &Identity) -> bool {
     one.iter().any(|(attribute, _)| {
         let values = |all: &Identity| -> BTreeSet<String> {
             let same = all.iter().filter(|(a, _)| a == attribute);
@@ -94,19 +112,37 @@ pub fn resolve(
     together: &[Vec<MentionKey>],
     decisions: &[MergeDecision],
 ) -> Resolution {
+    resolve_with(mentions, facts, together, decisions, &Hints::default())
+}
+
+/// 和 [`resolve`] 一样，另外带上规则指定的标准名和原文写明的别名。
+pub fn resolve_with(
+    mentions: &[Mention],
+    facts: &[Fact],
+    together: &[Vec<MentionKey>],
+    decisions: &[MergeDecision],
+    hints: &Hints,
+) -> Resolution {
+    resolve_reopening(mentions, facts, together, decisions, hints, &[])
+}
+
+/// 和 [`resolve_with`] 一样，`reopened` 是依据过时、要重问的几对，没说过“不是”的列成候选。
+pub(crate) fn resolve_reopening(
+    mentions: &[Mention],
+    facts: &[Fact],
+    together: &[Vec<MentionKey>],
+    decisions: &[MergeDecision],
+    hints: &Hints,
+    reopened: &[(MentionKey, MentionKey)],
+) -> Resolution {
     let places: HashMap<MentionKey, usize> =
         (0..).zip(mentions).map(|(at, one)| (one.key, at)).collect();
     let pair_of = |a: &MentionKey, b: &MentionKey| Some(ordered(*places.get(a)?, *places.get(b)?));
 
     let mut identities = vec![Identity::new(); mentions.len()];
-    for fact in facts.iter().filter(|fact| fact.is_narrated()) {
-        let decisive = matches!(
-            fact.attribute,
-            Attribute::Birth | Attribute::Origin | Attribute::Role
-        );
-        if let (true, Some(&at)) = (decisive, places.get(&fact.mention)) {
-            let value = fact.normalized.as_ref().unwrap_or(&fact.value);
-            identities[at].insert((fact.attribute, value.clone()));
+    for fact in facts {
+        if let (Some(held), Some(&at)) = (identifying(fact), places.get(&fact.mention)) {
+            identities[at].insert(held);
         }
     }
 
@@ -116,8 +152,9 @@ pub fn resolve(
     let mut apart = Pairs::new();
     // 编辑和模型没撤的话，各带它是第几条。撤掉的当没有过。
     let mut editor: BTreeMap<Pair, (usize, bool)> = BTreeMap::new();
-    let mut model_no: BTreeMap<Pair, usize> = BTreeMap::new();
-    let (mut model_same, mut ruled_out) = (Vec::new(), Pairs::new());
+    // 模型对一对的话以最后一条为准（先前拿不准，不挡后来的“同一人”）；说过“不是”的一直算。
+    let mut model: BTreeMap<Pair, (usize, Verdict)> = BTreeMap::new();
+    let mut ruled_out = Pairs::new();
     for (at, decision) in decisions.iter().enumerate() {
         let Some(pair) = pair_of(&decision.first, &decision.second) else {
             continue;
@@ -133,6 +170,8 @@ pub fn resolve(
                 }
             }
             _ if decision.revoked => {}
+            // 编辑说拿不准，当没说过：不算说过“不是”。
+            DecidedBy::Editor if decision.verdict == Verdict::Unsure => {}
             DecidedBy::Editor => {
                 // 同一句说两遍，从头一遍算起；改了口才以后一条为准。
                 let said = editor.entry(pair).or_insert((at, same));
@@ -140,15 +179,27 @@ pub fn resolve(
                     *said = (at, same);
                 }
             }
-            DecidedBy::Model if same => model_same.push(pair),
             DecidedBy::Model => {
-                model_no.entry(pair).or_insert(at);
-                if decision.verdict == Verdict::Different {
-                    ruled_out.insert(pair);
+                let said = model.entry(pair).or_insert((at, decision.verdict));
+                if said.1 != Verdict::Different && said.1 != decision.verdict {
+                    *said = (at, decision.verdict);
                 }
             }
         }
     }
+    let mut model_no: BTreeMap<Pair, usize> = BTreeMap::new();
+    let mut model_same = Vec::new();
+    for (pair, (at, verdict)) in model {
+        if verdict == Verdict::Same {
+            model_same.push((at, pair));
+            continue;
+        }
+        model_no.insert(pair, at);
+        if verdict != Verdict::Unsure {
+            ruled_out.insert(pair);
+        }
+    }
+    model_same.sort_unstable();
     for group in together {
         let seen: Vec<usize> = group
             .iter()
@@ -198,7 +249,7 @@ pub fn resolve(
                 second: mentions[other].key,
                 verdict: Verdict::Same,
                 by: DecidedBy::Program,
-                basis: format!("全名相同：{name}"),
+                basis: format!("{SAME_NAME}{name}"),
                 revoked: false,
             });
         }
@@ -231,14 +282,17 @@ pub fn resolve(
         }
     }
     join_namesakes(&mut clusters, &full, &identities, cannot);
-    for (one, other) in model_same {
+    for (_, (one, other)) in model_same {
         clusters.join(one, other, cannot);
     }
 
     ruled_out.extend(editor_no);
+    let reopened: Vec<Pair> = reopened.iter().filter_map(|(a, b)| pair_of(a, b)).collect();
     Resolution {
-        people: people(mentions, facts, &places, &clusters, &kinds),
-        candidates: candidates(mentions, &clusters, &ruled_out, &kinds),
+        people: people(mentions, facts, &places, &clusters, &kinds, hints),
+        candidates: candidates(
+            mentions, facts, &places, &clusters, &ruled_out, &kinds, hints, &reopened,
+        ),
         decisions: program,
     }
 }
@@ -349,6 +403,7 @@ fn people(
     places: &HashMap<MentionKey, usize>,
     clusters: &Clusters,
     kinds: &Kinds,
+    hints: &Hints,
 ) -> Vec<Person> {
     let mut held: Vec<Vec<usize>> = vec![Vec::new(); mentions.len()];
     for (at, fact) in facts.iter().enumerate() {
@@ -360,46 +415,72 @@ fn people(
     filled
         .filter(|(members, _)| !members.is_empty())
         .map(|(members, facts)| {
-            // 出现章数最多的全名，并列取先出现的；没有全名就用最早的称呼。
-            let mut chapters: Vec<(&str, BTreeSet<_>)> = Vec::new();
-            let mut names = BTreeSet::new();
-            for &at in members {
-                for name in &mentions[at].names {
-                    names.insert(name.clone());
-                    if !matches!(kinds[name.as_str()], NameKind::Full { .. }) {
-                        continue;
-                    }
-                    let chapter = mentions[at].key.chapter;
-                    match chapters.iter_mut().find(|one| one.0 == name) {
-                        Some(one) => {
-                            one.1.insert(chapter);
-                        }
-                        None => chapters.push((name, [chapter].into())),
-                    }
-                }
-            }
-            let most = chapters.iter().rev().max_by_key(|one| one.1.len());
-            let first = mentions[members[0]].names.first().map(String::as_str);
+            let members: Vec<&Mention> = members.iter().map(|&at| &mentions[at]).collect();
+            let names = members.iter().flat_map(|one| &one.names).cloned().collect();
             Person {
-                name: most
-                    .map(|one| one.0)
-                    .or(first)
-                    .unwrap_or_default()
-                    .to_owned(),
+                name: standard_name(&members, kinds, hints),
                 names,
-                mentions: members.iter().map(|&at| mentions[at].key).collect(),
+                mentions: members.iter().map(|one| one.key).collect(),
                 facts,
             }
         })
         .collect()
 }
 
+/// 标准名：规则指定的；没有就取出现章数最多的拿得准的全名（并列取先出现的）；再没有就用最早的称呼。
+fn standard_name(members: &[&Mention], kinds: &Kinds, hints: &Hints) -> String {
+    let used = |name: &str| {
+        members
+            .iter()
+            .any(|one| one.names.iter().any(|n| n == name))
+    };
+    if let Some(name) = hints.standard.iter().find(|name| used(name)) {
+        return name.clone();
+    }
+    let mut chapters: Vec<(&str, BTreeSet<_>)> = Vec::new();
+    for mention in members {
+        for name in &mention.names {
+            if !matches!(kinds[name.as_str()], NameKind::Full { sure: true, .. }) {
+                continue;
+            }
+            let chapter = mention.key.chapter;
+            match chapters.iter_mut().find(|one| one.0 == name) {
+                Some(one) => {
+                    one.1.insert(chapter);
+                }
+                None => chapters.push((name, [chapter].into())),
+            }
+        }
+    }
+    let most = chapters.iter().rev().max_by_key(|one| one.1.len());
+    let first = members
+        .first()
+        .and_then(|one| one.names.first())
+        .map(String::as_str);
+    most.map(|one| one.0)
+        .or(first)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// 只给了记录时的标准名。归并后又拿掉了几条记录的，照剩下的重取。
+pub(crate) fn name_of(members: &[&Mention], hints: &Hints) -> String {
+    let names = members.iter().flat_map(|one| &one.names);
+    let kinds = classify_all(names.map(String::as_str));
+    standard_name(members, &kinds, hints)
+}
+
 /// 没合上、但可能是同一个人的，连得起来的算一组。
+#[allow(clippy::too_many_arguments)]
 fn candidates(
     mentions: &[Mention],
+    facts: &[Fact],
+    places: &HashMap<MentionKey, usize>,
     clusters: &Clusters,
     ruled_out: &Pairs,
     kinds: &Kinds,
+    hints: &Hints,
+    reopened: &[Pair],
 ) -> Vec<Candidate> {
     let mut named: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, mention) in mentions.iter().enumerate() {
@@ -492,6 +573,56 @@ fn candidates(
         }
     }
 
+    // 下面几样只列候选，从不自动合。写法不同只是全半角、简繁的。
+    let mut normal: BTreeMap<String, Vec<(&str, usize)>> = BTreeMap::new();
+    for &(name, _, ref people) in &names {
+        let held = normal.entry(normal_name(name)).or_default();
+        held.extend(people.iter().map(|&one| (name, one)));
+    }
+    for held in normal.values() {
+        for (place, &(name, one)) in held.iter().enumerate() {
+            for &(other, two) in &held[place + 1..] {
+                if name != other {
+                    link(one, two, Why::Variant, false);
+                }
+            }
+        }
+    }
+    // 去掉头一两个字正好是另一个称呼（两字以上，代词和称谓不算），不靠姓氏表。
+    let plain: BTreeMap<&str, &BTreeSet<usize>> = names
+        .iter()
+        .filter(|one| !matches!(one.1, NameKind::Titled { .. }))
+        .map(|one| (one.0, &one.2))
+        .collect();
+    for (&name, &people) in &plain {
+        for (start, _) in name.char_indices().skip(1).take(2) {
+            let rest = &name[start..];
+            let Some(others) = plain.get(rest).filter(|_| rest.chars().count() >= 2) else {
+                continue;
+            };
+            for &one in people {
+                for &two in *others {
+                    link(one, two, Why::Suffix, false);
+                }
+            }
+        }
+    }
+    for (one, other) in &hints.aliases {
+        let (Some(first), Some(second)) = (named.get(one.as_str()), named.get(other.as_str()))
+        else {
+            continue;
+        };
+        for &a in first {
+            for &b in second {
+                link(person(a), person(b), Why::Alias, false);
+            }
+        }
+    }
+    shared_rare(facts, places, &names, person, &mut link);
+    for &(one, other) in reopened {
+        link(person(one), person(other), Why::Reopened, true);
+    }
+
     // 簇的号换成在 `people` 里排第几。
     let mut order = vec![0; mentions.len()];
     let filled = clusters.members.iter().enumerate();
@@ -520,6 +651,52 @@ fn candidates(
                 .collect(),
         })
         .collect()
+}
+
+/// 不带书里名称的分词词典，只用来切身份的说法。
+static WORDS: LazyLock<Lexicon> = LazyLock::new(|| Lexicon::new([""; 0]));
+
+/// 称呼里有同一个不常见的字，两边身份、籍贯、亲属的说法里又有同一个词的。
+fn shared_rare(
+    facts: &[Fact],
+    places: &HashMap<MentionKey, usize>,
+    names: &[(&str, NameKind, BTreeSet<usize>)],
+    person: impl Fn(usize) -> usize,
+    link: &mut impl FnMut(usize, usize, Why, bool) -> bool,
+) {
+    let mut said: HashMap<usize, BTreeSet<&str>> = HashMap::new();
+    for fact in facts.iter().filter(|fact| fact.is_narrated()) {
+        let identity = matches!(
+            fact.attribute,
+            Attribute::Role | Attribute::Origin | Attribute::Kinship
+        );
+        let (true, Some(&at)) = (identity, places.get(&fact.mention)) else {
+            continue;
+        };
+        let value = fact.normalized.as_ref().unwrap_or(&fact.value);
+        let words = WORDS.words(value).into_iter();
+        let words = words.filter_map(|range| range.slice(value).ok());
+        let words = words.filter(|word| word.chars().count() > 1);
+        said.entry(person(at)).or_default().extend(words);
+    }
+    let mut rare: BTreeMap<char, BTreeSet<usize>> = BTreeMap::new();
+    for (name, _, people) in names {
+        for c in name.chars().filter(|&c| !is_common(c)) {
+            rare.entry(c).or_default().extend(people);
+        }
+    }
+    for people in rare.values().filter(|one| one.len() <= MAX_SAME_SURNAME) {
+        for (place, &one) in people.iter().enumerate() {
+            for &two in people.iter().skip(place + 1) {
+                let alike = |at| said.get(&at);
+                if let (Some(a), Some(b)) = (alike(one), alike(two))
+                    && !a.is_disjoint(b)
+                {
+                    link(one, two, Why::SharedRare, false);
+                }
+            }
+        }
+    }
 }
 
 /// 三个字以上、等长、只差一个字。

@@ -26,12 +26,14 @@ const HONORIFICS: &[&str] = &[
     "藩台", "臬台", "制台", "镇台", "押司",
 ];
 
-/// 按职业和身份叫人的泛称，归并时和称谓一样看。只列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的。
-/// 它们不是称谓，改动碰到不算碰到关键词。
+/// 按职业、身份、年纪叫人的泛称，归并时和称谓一样看。列像“姓加名”、末字又不在 [`GENERIC_ENDS`] 里的，和
+/// 词典里不是一个现成词也要这样看的。它们不是称谓，改动碰到不算碰到关键词。
 #[rustfmt::skip]
 const CALLINGS: &[&str] = &[
     "和尚", "师太", "居士", "方丈", "童生", "公差", "强盗", "管家", "房东", "门房", "门卫",
-    "司机", "司令", "单身汉", "方士",
+    "司机", "司令", "单身汉", "方士", "掌柜的", "老板娘", "老汉", "老头", "警察", "女人", "男人",
+    "孩子", "老人", "小伙子", "丫头", "丫鬟", "年轻人", "那人", "众人", "老者", "少年", "道士",
+    "店主", "店小二", "伙计", "老伴", "婆婆", "船夫", "车夫", "士兵", "媒婆", "厨子",
 ];
 
 /// 以这些字收尾的像泛称（“车夫”“杭州人”），也可能真是名字（“周树人”）：程序不自己合，只列候选。
@@ -66,13 +68,54 @@ const SURNAMES: &str = concat!(
     "宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝封谈匡",
     "鞠惠荆乐冀郁胥南班储原栗燕楚鄢劳谌奚皮蔺楼盘满闻位厉伊仝区郜海阚花权强帅屠豆朴盖练廉禹井祖漆巴丰支卿国狄",
     "平计索宣晋相初门云容敬来扈晁芮都普阙浦戈伏鹿薄邸雍辜羊乌母裘亓修邰赫杭况宿鲜印逯隆茹诸战慕危玉银亢嵇公",
-    "哈湛宾戎勾茅利于呼居揭干但尉冶斯元束檀衣信展阴昝智幸奉植衡富尧闭由"
+    "哈湛宾戎勾茅利于呼居揭干但尉冶斯元束檀衣信展阴昝智幸奉植衡富尧闭由",
+    "洪荀凤铁蘧弘缑郏訾毋乜蒯竺桓濮厍蓟牧暨庹"
 );
 
 const COMPOUND_SURNAMES: &[&str] = &[
     "欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉迟", "公孙", "慕容", "长孙", "宇文", "司徒",
     "令狐", "夏侯", "轩辕", "独孤", "南宫", "西门", "端木", "呼延",
 ];
+
+/// 称呼里常见的繁体字和它的简体，一对一对挨着写。只收名字、姓和称谓里常见的，不是整套简繁表。
+const TRADITIONAL: &str = concat!(
+    "張张劉刘陳陈楊杨黃黄趙赵吳吴孫孙馬马鄭郑謝谢韓韩馮冯鄧邓許许蕭肖葉叶蘇苏呂吕盧卢蔣蒋賈贾韋韦",
+    "鄒邹閻阎龍龙賀贺顧顾龔龚萬万錢钱嚴严湯汤溫温齊齐喬乔龐庞顏颜莊庄聶聂魯鲁嶽岳歐欧關关蘭兰",
+    "紀纪畢毕盧卢駱骆藍蓝遊游華华鮑鲍費费繆缪簡简車车項项連连衛卫鄔邬鄧邓歷历勞劳諶谌藺蔺樓楼盤盘",
+    "滿满聞闻厲厉陽阳韓韩寶宝鳳凤鐵铁閔闵欒栾榮荣濟济澤泽潔洁瑩莹穎颖麗丽紅红雲云飛飞國国",
+    "強强偉伟軍军東东興兴慶庆貴贵發发財财壽寿義义禮礼實实寧宁靜静蓮莲鶯莺鵑鹃嬌娇嬰婴媽妈爺爷",
+    "嬸婶兒儿孫孙婦妇師师長长員员書书記记縣县鎮镇學学醫医護护會会計计廠厂處处總总經经",
+    "親亲聲声業业雙双靈灵憲宪賢贤鈺钰銘铭錦锦鋒锋璽玺瓊琼璣玑"
+);
+
+/// 全半角、简繁归成一种写法的称呼。只用来认“是不是同一个称呼”，不改原写法。
+pub(crate) fn normal_name(name: &str) -> String {
+    static SIMPLIFIED: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+        let mut chars = TRADITIONAL.chars();
+        std::iter::from_fn(|| Some((chars.next()?, chars.next()?))).collect()
+    });
+    let simple = |c| SIMPLIFIED.get(&c).copied().unwrap_or(c);
+    folded(name).chars().map(simple).collect()
+}
+
+/// 名字里常见的字。同一个常见字说明不了什么。
+const COMMON: &str = concat!(
+    "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面",
+    "而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实量都两体制机当使点从业本去",
+    "把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但",
+    "质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式",
+    "活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回",
+    "则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己",
+    "美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空",
+    "元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周",
+    "王李赵刘陈杨黄吴徐孙朱胡郭何罗郑梁谢宋唐韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶苏魏吕丁任沈姚卢姜崔钟谭陆",
+    "汪范金石廖贾夏韦付傅方白邹孟熊秦邱江尹薛闫阎段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤爷奶爸妈哥姐",
+    "弟妹叔伯姨舅姑嫂翁婆公父母儿女先生太夫少师傅阿小老大二三四五六七八九"
+);
+
+pub(crate) fn is_common(c: char) -> bool {
+    COMMON.contains(c) || !('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
 
 /// 一本书的分词和关键词：`names` 是事实表里的名称和别名，常用称谓表一起放进去。
 ///
@@ -95,6 +138,20 @@ pub(crate) fn is_accidental(text: &str, hit: TextRange) -> bool {
             word.start < hit.start && hit.start < word.end && word.end < hit.end
                 || hit.start < word.start && word.start < hit.end && hit.end < word.end
         })
+}
+
+/// 整个是词典里的一个现成词。
+pub(crate) fn worded(text: &str) -> bool {
+    text.chars().count() > 1 && DICTIONARY.words(text).len() == 1
+}
+
+/// “老张”“大张”这样排行加姓的叫法。词典认得，可是叫的是某一个人。
+pub(crate) fn is_ranked_surname(name: &str) -> bool {
+    let mut chars = name.chars();
+    let (Some(rank), Some(surname), None) = (chars.next(), chars.next(), chars.next()) else {
+        return false;
+    };
+    "大小老阿".contains(rank) && SURNAMES.contains(surname)
 }
 
 /// 称呼属于哪一类。看全书的用 [`classify_all`]。
@@ -176,8 +233,6 @@ fn classify(name: &str) -> NameKind<'_> {
     }
     let office = given.chars().count() == 1 && OFFICES.contains(given);
     let ranked = given.chars().all(|c| RANKS.contains(c));
-    // 整个是词典里的一个词。
-    let worded = |text: &str| text.chars().count() > 1 && DICTIONARY.words(text).len() == 1;
     let post = given.ends_with(|c| POST_ENDS.contains(c)) && worded(given);
     if is_title(given) || office || ranked || post {
         return NameKind::Titled { surname };

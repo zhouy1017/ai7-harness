@@ -16,3 +16,6 @@ pub(crate) const MAJOR_PERCENT: usize = 20;
 pub(crate) const MAJOR_CHAPTERS_PERCENT: usize = 20;
 /// 一个姓下面的全名超过这么多个，带姓称谓就太泛了，不拿它出候选。
 pub(crate) const MAX_SAME_SURNAME: usize = 50;
+
+/// 一章多少秒内还改过，就不进自动刷新。
+pub(crate) const QUIET_SECONDS: i64 = 10 * 60;
