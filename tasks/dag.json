@@ -2438,7 +2438,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast store::bypass::",
       "card_path": "tasks/cards/T-412.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-413",
