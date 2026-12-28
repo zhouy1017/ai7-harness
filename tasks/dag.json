@@ -3132,7 +3132,8 @@
       "depends_on": [
         "T-425",
         "T-446",
-        "T-450"
+        "T-450",
+        "T-452"
       ],
       "allowed_write_paths": [
         "crates/ai7-text/**",
@@ -4652,7 +4653,7 @@
         "Cargo.toml",
         "tests/Cargo.toml",
         "tools/novel-tests/README.md",
-        "governance/assumptions.md#~193. Owner,~196. 远端"
+        "governance/assumptions.md#~196. 远端"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
       "card_path": "tasks/cards/T-448.md",
@@ -4756,7 +4757,9 @@
         "tests/Cargo.toml",
         "tools/novel-tests/README.md",
         "docs/0.9/research/11-gaps.md#§返稿里的批注和修订",
-        "crates/ai7-text/src/pair.rs"
+        "crates/ai7-text/src/pair.rs",
+        "tests/fast/text/novels.rs",
+        "tools/novel-tests/run.py"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc::",
       "card_path": "tasks/cards/T-451.md",
@@ -4775,7 +4778,9 @@
       "allowed_write_paths": [
         "crates/ai7-reading/src/returned/**",
         "tests/fast/returned_calc/**",
-        "tools/novel-tests/**"
+        "tools/novel-tests/**",
+        "crates/ai7-text/src/pair.rs",
+        "tests/fast/text/identity.rs"
       ],
       "read_only_refs": [
         "governance/assumptions.md#~187. T-439,~193. Owner,~194. 返稿确认,~195. 新版本",
@@ -4793,10 +4798,9 @@
         "tasks/cards/T-540.md",
         "tasks/cards/T-543.md",
         "tasks/cards/T-308.md",
-        "crates/ai7-text/src/pair.rs",
         "crates/ai7-runtime/src/lib.rs"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
+      "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-452.md",
       "status": "pending"
     }
