@@ -1,7 +1,15 @@
 //! 用自己编的假客户端测，不碰本机真的 `claude`、`codex`、`agy`。
 //! 样例标了出处：“文档”是照抄官方页面，“合成”是照公开的字段自拟。
 
-use std::{sync::OnceLock, time::Duration};
+mod doings;
+mod fake;
+mod finding;
+mod leftovers;
+mod proof;
+mod seats;
+mod self_check;
+
+use std::time::Duration;
 
 use super::*;
 use crate::send::{
@@ -13,68 +21,33 @@ use crate::send::{
 const MANUSCRIPT: &str = "他把那封信压在镇纸底下，谁也没告诉。";
 const SECRET: &str = "sk-fake-for-test";
 const MODEL: &str = "m-1";
+const EMAIL: &str = "wanghai@example.com";
 const ALL: [OfficialClient; 3] = [
     OfficialClient::Claude,
     OfficialClient::Codex,
     OfficialClient::Agy,
 ];
 
-/// 编译一次，各条测试共用。
-fn compiled() -> &'static Path {
-    static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        let program = ai7_tests::shared_data(ai7_tests::new_data_dir)
-            .join("fake")
-            .with_extension(std::env::consts::EXE_EXTENSION);
-        let status = std::process::Command::new("rustc")
-            .args(["--edition", "2024", "-o"])
-            .arg(&program)
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/cli/fake_client.rs"
-            ))
-            .status()
-            .unwrap();
-        assert!(status.success(), "假客户端编不过");
-        program
-    })
-}
-
+/// 一家假客户端，和给它的一次请求。
 struct Fake {
     client: OfficialClient,
-    home: PathBuf,
-    program: PathBuf,
+    fake: fake::Fake,
+}
+
+impl std::ops::Deref for Fake {
+    type Target = fake::Fake;
+
+    fn deref(&self) -> &fake::Fake {
+        &self.fake
+    }
 }
 
 impl Fake {
     fn new(client: OfficialClient, output: &str, code: i32) -> Self {
-        let home = ai7_tests::new_data_dir();
-        let name = client.program_name().to_owned() + std::env::consts::EXE_SUFFIX;
-        let program = home.join(name);
-        // 用硬链接，不重新写一遍程序文件：刚写完就运行，在 Linux 上偶尔会报“文件正忙”。
-        fs::hard_link(compiled(), &program).unwrap();
-        let fake = Self {
-            client,
-            home,
-            program,
-        };
-        fs::create_dir(fake.home.join("script")).unwrap();
+        let fake = fake::Fake::new(client.program_name());
         fake.set("output", output);
         fake.set("code", &code.to_string());
-        fake.set("then", "");
-        fake
-    }
-
-    fn set(&self, name: &str, value: &str) {
-        fs::write(self.home.join("script").join(name), value).unwrap();
-    }
-
-    fn started(&self) -> bool {
-        self.home.join("seen").exists()
-    }
-
-    fn seen(&self, name: &str) -> String {
-        fs::read_to_string(self.home.join("seen").join(name)).unwrap()
+        Self { client, fake }
     }
 
     fn request(&self) -> Request {
@@ -89,9 +62,55 @@ impl Fake {
         }
     }
 
+    fn around(&self) -> Surroundings {
+        Surroundings {
+            work_root: self.home.join("work"),
+            environment: self.environment(),
+        }
+    }
+
     async fn run(&self) -> Settled {
         run(self.request()).await
     }
+
+    /// 问它登录状态时，说登录好了。
+    fn signed_in(self) -> Self {
+        match self.client {
+            OfficialClient::Claude => {
+                let said = claude_login(EMAIL, "org-1", "claude.ai").to_string();
+                self.answers("auth status", &said, "", 0);
+            }
+            OfficialClient::Codex => {
+                self.answers("login status", "", "Logged in using ChatGPT\n", 0);
+            }
+            OfficialClient::Agy => self.answers("login --status", "", "", 0),
+        }
+        self
+    }
+
+    /// 它报的版本，三家各照自己的写法。
+    fn versioned(self, version: &str) -> Self {
+        let said = match self.client {
+            OfficialClient::Claude => format!("{version} (Claude Code)\n"),
+            OfficialClient::Codex => format!("codex-cli {version}\n"),
+            OfficialClient::Agy => format!("{version}\n"),
+        };
+        self.answers("--version", &said, "", 0);
+        self
+    }
+
+    /// 在它自己那台“电脑”上找到它。
+    async fn found(&self) -> Installed {
+        let mut found = find::find_with(self.client, &self.around(), &[]).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
+    }
+}
+
+/// 官方页面写了 `loggedIn`、`authMethod`；`email`、`orgId` 没写，是照猜的。【待验】
+fn claude_login(email: &str, organization: &str, method: &str) -> Value {
+    json!({"loggedIn":true,"authMethod":method,"apiProvider":"firstParty",
+        "configDirectory":"某个目录","email":email,"orgId":organization})
 }
 
 async fn run(request: Request) -> Settled {
@@ -100,6 +119,27 @@ async fn run(request: Request) -> Settled {
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
     prepared.run(departure).await.settle().await.unwrap()
+}
+
+/// 登记、放行、跑完，连它自己做了什么一起交回。
+async fn depart(prepared: Prepared) -> (Settled, Behaviour) {
+    let ledger = FakeLedger::new("p1");
+    let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
+    let departure = registered.depart().await.unwrap();
+    let (arrived, behaviour) = prepared.run_and_watch(departure).await;
+    (arrived.settle().await.unwrap(), behaviour)
+}
+
+fn manuscript() -> Manuscript {
+    Manuscript {
+        model: MODEL.into(),
+        text: MANUSCRIPT.into(),
+        room: Room {
+            window: 1_000_000,
+            reserved_output: 1_000,
+        },
+        timeouts: Timeouts::default(),
+    }
 }
 
 fn lines(events: &[Value]) -> String {
@@ -206,6 +246,15 @@ fn good(client: OfficialClient, text: &str) -> Vec<Value> {
     }
 }
 
+/// 同上，而且说工具一样也没开。
+fn toolless(client: OfficialClient, text: &str) -> Vec<Value> {
+    let mut events = good(client, text);
+    if client == OfficialClient::Agy {
+        events[0]["init"]["tools"] = json!([]);
+    }
+    events
+}
+
 #[tokio::test]
 async fn the_manuscript_goes_only_through_standard_input() {
     for client in ALL {
@@ -245,6 +294,8 @@ async fn the_manuscript_goes_only_through_standard_input() {
                 .iter()
                 .any(|name| name.ends_with("_API_KEY") || name.ends_with("_BASE_URL"))
         );
+        // 测试程序自己一定有这个变量。它跟过去了，就是没有先清空。
+        assert!(!names.iter().any(|name| name == "AI7_TASK_ID"));
         for kept in ["PATH", "HTTPS_PROXY", "CODEX_HOME"] {
             assert!(names.iter().any(|name| name == kept), "{kept}");
         }
