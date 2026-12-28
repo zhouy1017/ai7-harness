@@ -11,7 +11,7 @@ use crate::{
     nearby::{Nearby, in_order},
     tuning::{
         MAX_LOOKUPS_PER_CHAR, MAX_RIVALS, MOVED_CHARS, MOVED_LEAD_PERCENT, MOVED_PERCENT,
-        MOVED_SHARED_PERCENT, SWAP_REACH,
+        MOVED_SHARED_PERCENT, SIMILAR_PERCENT, SWAP_REACH,
     },
 };
 
@@ -145,23 +145,22 @@ impl<'a> Search<'a> {
         near
     }
 
-    /// `item` 可能在哪几段：八成像的；`inside` 时一段整个装在另一段里的也算。最多列 [`SWAP_REACH`] 段。
+    /// `item` 可能在哪几段：短的那段有六成的字按先后出自长的那段，和配段、拆并用的是同一条线。
+    /// `counts` 说哪几段算数。最多列 [`SWAP_REACH`] 段。
     /// 只用来说明它还在、分不清是哪一段，不拿来认挪动，所以多短都找。
-    pub(crate) fn whereabouts(&mut self, item: &Item, inside: bool) -> Vec<usize> {
+    pub(crate) fn whereabouts(
+        &mut self,
+        item: &Item,
+        counts: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
         let own = item.key().len();
-        let least = |their: usize| {
-            let whole = if inside {
-                2 * own.min(their)
-            } else {
-                own + their
-            };
-            (MOVED_PERCENT * whole).div_ceil(200)
-        };
-        let (worth, _) = self.likely(item, |their| own.min(their) >= least(their));
+        let least = |their: usize| (SIMILAR_PERCENT * own.min(their)).div_ceil(100);
+        let (worth, _) = self.likely(item, |_| true);
         let mut counter = None;
         let alike = |&at: &usize| {
             let least = least(self.nearby.length(at));
-            self.nearby.most_shared(item, at) >= least
+            counts(at)
+                && self.nearby.most_shared(item, at) >= least
                 && same_in_order(&mut counter, item, self.items[at], least).is_some()
         };
         worth.into_iter().filter(alike).take(SWAP_REACH).collect()

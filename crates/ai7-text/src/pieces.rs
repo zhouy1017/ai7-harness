@@ -27,8 +27,6 @@ pub(crate) struct Whole<'w, 'n> {
     tails: Sums,
     /// 单独一小段按先后有几个字也在这一段里；不够六成的是 `None`。
     alone: QuickMap<usize, Option<usize>>,
-    /// 次数用完停下时，还没看的第一处。
-    pub(crate) unread: Option<usize>,
 }
 
 impl<'w, 'n> Whole<'w, 'n> {
@@ -48,7 +46,6 @@ impl<'w, 'n> Whole<'w, 'n> {
             heads: Sums::default(),
             tails: Sums::default(),
             alone: QuickMap::default(),
-            unread: None,
         }
     }
 
@@ -57,16 +54,16 @@ impl<'w, 'n> Whole<'w, 'n> {
     }
 
     /// 找出所有的拆法，连同相同的字数交给 `found`。`near` 是可能出自这一段的，拆开的第一小段从里面找。
+    /// 返回看了 `near` 里的几个：次数用完就停。
     pub(crate) fn divided(
         &mut self,
         near: &[usize],
         effort: &mut Effort,
         mut found: impl FnMut(Range<usize>, usize),
-    ) {
+    ) -> usize {
         for (done, &start) in near.iter().enumerate() {
             if !effort.allows(done) {
-                self.unread = Some(start);
-                break;
+                return done;
             }
             self.from(start, effort, &mut found);
             // 只有一个字的段没有“连着的两个字”，由它后面那段带出来。
@@ -74,6 +71,7 @@ impl<'w, 'n> Whole<'w, 'n> {
                 self.from(start - 1, effort, &mut found);
             }
         }
+        near.len()
     }
 
     /// 第一小段是 `start` 的拆法。

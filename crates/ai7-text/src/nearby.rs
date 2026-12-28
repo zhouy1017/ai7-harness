@@ -3,21 +3,19 @@
 use std::ops::Range;
 
 use crate::{
-    course::Home,
     like::{Item, count_work, counted, most_shared},
     quick::QuickMap,
-    tuning::{MAX_NEARBY, MAX_NEARBY_PER_CHAR, NARROW_LOOKUPS_PER_CHAR},
 };
 
-/// 每一种“连着的 `N` 个字”出现在哪些段。
-pub(crate) struct Index<const N: usize>(QuickMap<[char; N], Vec<u32>>);
+/// 每一种“连着的两个字”出现在哪些段。
+struct Index(QuickMap<[char; 2], Vec<u32>>);
 
-impl<const N: usize> Index<N> {
-    pub(crate) fn new(items: &[&Item]) -> Self {
+impl Index {
+    fn new(items: &[&Item]) -> Self {
         let mut index: QuickMap<_, Vec<u32>> = QuickMap::default();
         for (number, item) in items.iter().enumerate() {
             let number = number as u32;
-            for run in item.key().array_windows::<N>().filter(|_| !item.wordless) {
+            for run in item.key().array_windows().filter(|_| !item.wordless) {
                 let found = index.entry(*run).or_default();
                 if found.last() != Some(&number) {
                     found.push(number);
@@ -28,8 +26,8 @@ impl<const N: usize> Index<N> {
     }
 
     /// `item` 里每一种各出现在哪些段。
-    pub(crate) fn lists(&self, item: &Item) -> impl Iterator<Item = &[u32]> {
-        let mut runs: Vec<_> = item.key().array_windows::<N>().collect();
+    fn lists(&self, item: &Item) -> impl Iterator<Item = &[u32]> {
+        let mut runs: Vec<_> = item.key().array_windows().collect();
         runs.sort_unstable();
         runs.dedup();
         runs.into_iter()
@@ -37,14 +35,14 @@ impl<const N: usize> Index<N> {
             .filter(|list| !list.is_empty())
     }
 
-    fn of(&self, run: &[char; N]) -> &[u32] {
+    fn of(&self, run: &[char; 2]) -> &[u32] {
         self.0.get(run).map_or(&[], Vec::as_slice)
     }
 }
 
 /// 一批段，按“连着的两个字”查。没有任何两个连着的字相同的，不算像。
 pub(crate) struct Nearby {
-    pub(crate) index: Index<2>,
+    index: Index,
     /// 每一段有几个字、它的记号在 `sketches` 里到哪里为止；最前面多一项。挨着存，连着看很多段时才快。
     briefs: Vec<(u32, u32)>,
     sketches: Vec<u64>,
@@ -93,64 +91,43 @@ impl Nearby {
         lists
     }
 
-    /// 查一遍 `item` 的字要看多少处。
-    pub(crate) fn lookups(&self, item: &Item) -> usize {
+    /// 在 `range` 这几段里查一遍 `item` 的字要看多少处。
+    pub(crate) fn lookups(&self, item: &Item, range: &Range<usize>) -> usize {
         let twos = item.key().array_windows();
-        twos.map(|two| self.index.of(two).len()).sum()
+        twos.map(|two| self.within(two, range).len()).sum()
     }
 
-    /// 和 `item` 有两字相连相同的段，不保证排好次序。
-    ///
-    /// 给了 `home` 时，到处都像的段只在那前后找 [`MAX_NEARBY`] 段。返回的第二项是这样少找时，
-    /// 前后各找了几段。
-    pub(crate) fn near(
-        &self,
-        item: &Item,
-        home: Option<Home>,
-        seen: &mut Seen,
-    ) -> (Vec<u32>, Option<usize>) {
-        if item.wordless {
-            return (Vec::new(), None);
-        }
-        let all = 0..self.len();
-        let Some(Home { at, scale, .. }) = home else {
-            return (self.within(item, &all, seen), None);
-        };
-        let reach = MAX_NEARBY / 2 * scale;
-        let close = at.saturating_sub(reach)..at + reach;
-        let most = item.key().len() * scale;
-        if self.lookups(item) > most * NARROW_LOOKUPS_PER_CHAR {
-            return (self.within(item, &close, seen), Some(reach));
-        }
-        let mut found = self.within(item, &all, seen);
-        if found.len() <= (most * MAX_NEARBY_PER_CHAR).max(2 * reach) {
-            return (found, None);
-        }
-        found.retain(|&at| close.contains(&(at as usize)));
-        (found, Some(reach))
-    }
-
-    fn within(&self, item: &Item, range: &Range<usize>, seen: &mut Seen) -> Vec<u32> {
+    /// `ranges` 这几片里和 `item` 有两字相连相同的段，不保证排好次序。
+    pub(crate) fn near(&self, item: &Item, ranges: &[Range<usize>], seen: &mut Seen) -> Vec<u32> {
         let mut found = Vec::new();
+        if item.wordless {
+            return found;
+        }
         seen.now += 1;
         seen.times.resize(self.len(), 0);
         for two in item.key().array_windows() {
-            let mut list = self.index.of(two);
-            if range.len() < self.len() {
-                let place = |at: usize| list.partition_point(|&other| (other as usize) < at);
-                list = &list[place(range.start)..place(range.end)];
-            }
-            count_work(list.len());
-            for &other in list {
-                let time = &mut seen.times[other as usize];
-                if *time != seen.now {
-                    *time = seen.now;
-                    found.push(other);
+            for list in ranges.iter().map(|range| self.within(two, range)) {
+                count_work(list.len());
+                for &other in list {
+                    let time = &mut seen.times[other as usize];
+                    if *time != seen.now {
+                        *time = seen.now;
+                        found.push(other);
+                    }
                 }
             }
         }
         in_order(&mut found, self.len(), |at| seen.times[at] == seen.now);
         found
+    }
+
+    fn within(&self, two: &[char; 2], range: &Range<usize>) -> &[u32] {
+        let list = self.index.of(two);
+        if range.len() == self.len() {
+            return list;
+        }
+        let place = |at: usize| list.partition_point(|&other| (other as usize) < at);
+        &list[place(range.start)..place(range.end)]
     }
 }
 
@@ -339,10 +316,17 @@ mod tests {
             let twos: Vec<_> = item.key().windows(2).collect();
             let linked = |other: &&Item| other.key().windows(2).any(|two| twos.contains(&two));
             let expected: Vec<_> = (0..items.len()).filter(|&at| linked(&items[at])).collect();
-            let (found, cut) = nearby.near(item, None, &mut seen);
-            let mut found: Vec<_> = found.into_iter().map(|at| at as usize).collect();
-            found.sort_unstable();
-            assert_eq!((found, cut), (expected, None));
+            let mut look = |ranges: &[Range<usize>]| {
+                let found = nearby.near(item, ranges, &mut seen);
+                let mut found: Vec<_> = found.into_iter().map(|at| at as usize).collect();
+                found.sort_unstable();
+                found
+            };
+            let some = [20..50, 40..90, 150..160];
+            let inside = |at: &usize| some.iter().any(|range| range.contains(at));
+            assert_eq!(look(std::slice::from_ref(&(0..items.len()))), expected);
+            let expected: Vec<_> = expected.into_iter().filter(inside).collect();
+            assert_eq!(look(&some), expected);
             for sweep in [false, true] {
                 common.set(numbers.of(at));
                 if sweep {

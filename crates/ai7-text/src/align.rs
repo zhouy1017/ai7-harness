@@ -27,8 +27,8 @@ pub(crate) struct Alignment {
     pub(crate) groups: Vec<Group>,
     /// 分不清的：这些旧段和这些新段之间有对应，但不止一种说法。
     pub(crate) unclear: Vec<Unclear>,
-    /// 太多段都长得差不多、只比了附近的：这些旧段、这些新段还有像的没有比。
-    pub(crate) skipped: Unclear,
+    /// 太多段都长得差不多，这些旧段、这些新段没有全都比，只比了估的那几处。
+    pub(crate) narrowed: Unclear,
 }
 
 /// `old_break`、`new_break` 是接起来的两截之间的分界，拆段并段不跨过它。`spare` 是比较次数的余量，见 [`Gap::options`]。
@@ -44,8 +44,8 @@ pub(crate) fn align(
     }
     let Options {
         mut links,
+        narrowed,
         doubtful,
-        skipped,
     } = Gap::new(old, new, old_break, new_break).options(spare);
     let mut ties = Ties::new(old.len(), new.len());
     for at in doubtful {
@@ -53,7 +53,9 @@ pub(crate) fn align(
     }
     links.sort_unstable_by_key(|link| (link.old, link.new));
     let mut result = choose(old, new, &links, ties);
-    result.skipped = skipped;
+    if narrowed {
+        result.narrowed = ((0..old.len()).collect(), (0..new.len()).collect());
+    }
     result
 }
 
@@ -112,14 +114,18 @@ impl Link {
         }
     }
 
-    /// 一条线索：第 `old` 段大约在对面第 `new` 段里。对面同一段可以接连装着好几段。
-    pub(crate) fn clue(old: usize, new: usize, weight: u32) -> Self {
+    /// 一条线索：第 `old` 段大约占着对面从第几个字到第几个字。
+    pub(crate) fn clue(old: usize, new: Range<usize>, weight: u32) -> Self {
         Self {
             old: Span::new(old..old + 1),
-            new: Span::new(new..new),
+            new: Span::new(new),
             weight,
             exact: false,
         }
+    }
+
+    pub(crate) fn ranges(&self) -> (Range<usize>, Range<usize>) {
+        (self.old.range(), self.new.range())
     }
 
     /// 旧段、新段各从第几段起。
@@ -258,7 +264,7 @@ fn choose(old: &[&Item], new: &[&Item], links: &[Link], mut ties: Ties) -> Align
     Alignment {
         groups,
         unclear,
-        skipped: Unclear::default(),
+        ..Default::default()
     }
 }
 

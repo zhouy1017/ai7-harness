@@ -458,9 +458,21 @@ fn ordinary_edits_stay_paired() {
     }
 }
 
-/// 大片段落都长得差不多、又每段都改过的稿子。T-425 以前两两细比，下面这两篇都要两分钟以上，所以另开一个线程等，
-/// 等太久就算没过。现在十秒左右，限的时间放得宽，慢机器也够；封没封住，`ai7-text` 里另有数次数的用例盯着。
-///
+/// T-425 以前两两细比要几分钟，另开线程，超时立即报错。比较次数的增长另由单元测试逐次计数。
+fn timed_pair(old: Vec<String>, new: Vec<String>) -> (Vec<ai7_text::Link>, std::time::Duration) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let pairing = pair(&old, &new);
+        let elapsed = started.elapsed();
+        let _ = done.send((pairing.links().to_vec(), elapsed));
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(100))
+        .expect("成片相似的段落没有封住，一百秒还没配完")
+}
+
 /// `home[i]` 是旧稿第 i 段在新稿里的真正位置，删掉了的是 `None`。返回认出几段、说不清几段；
 /// 认错一段、把还在的说成删了，都不过。
 fn pair_look_alikes(
@@ -468,16 +480,7 @@ fn pair_look_alikes(
     new: Vec<String>,
     home: Vec<Option<usize>>,
 ) -> (usize, usize) {
-    let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let old: Vec<&str> = old.iter().map(String::as_str).collect();
-        let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        // 等的那边已经放弃了，就没有人收了。
-        let _ = done.send(pair(&old, &new).links().to_vec());
-    });
-    let links = wait
-        .recv_timeout(std::time::Duration::from_secs(100))
-        .expect("成片相似的段落没有封住，一百秒还没配完");
+    let (links, _) = timed_pair(old, new);
     let (mut right, mut waiting) = (0, 0);
     for link in &links {
         for &at in &link.old {
@@ -506,6 +509,118 @@ fn numbered_clauses_finish_without_a_wrong_guess() {
     let home = (0..old.len()).map(Some).collect();
     let (right, waiting) = pair_look_alikes(old, new, home);
     assert_eq!(right + waiting, 1_500);
+}
+
+fn clauses(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| format!("第{n:04}条，本条所称事项由主管部门按规定程序办理登记备案。"))
+        .collect()
+}
+
+/// 一大截整块删掉，留下的每条又改一个字。删掉的条文也很像，不能拿它顶替还在的。
+#[test]
+fn a_large_cut_does_not_shift_the_remaining_numbers() {
+    let old = clauses(3_000);
+    let mut dice = Dice(4251);
+    let mut home = vec![None; old.len()];
+    let mut new = Vec::new();
+    for at in (0..700).chain(2_300..old.len()) {
+        home[at] = Some(new.len());
+        new.push(garble(&mut dice, &old[at], 1));
+    }
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert!(right + waiting >= 1_400);
+}
+
+/// 每条都改了三成，仍超过配对的六成线。两半对调后不能只按认挪动的八成线找回漏比的条文。
+#[test]
+fn changing_thirty_percent_does_not_erase_whole_clauses() {
+    let mut old = clauses(2_000);
+    let mut dice = Dice(4252);
+    let mut new: Vec<_> = old.iter().map(|s| garble(&mut dice, s, 30)).collect();
+    new.rotate_left(1_000);
+    // 这一条挪过未改的附录标题，局部一定没比过，只有全书找回时用六成线才不会算删。
+    let note = "甲乙丙丁戊己庚辛壬癸春夏秋冬东西南北上下";
+    old.push(note.to_owned());
+    old.push("附录材料清单".to_owned());
+    new.push("附录材料清单".to_owned());
+    new.push(garble(&mut dice, note, 30));
+    let old: Vec<_> = old.iter().map(String::as_str).collect();
+    let new: Vec<_> = new.iter().map(String::as_str).collect();
+    for link in pair(&old, &new).links() {
+        assert!(
+            !matches!(link.kind, LinkKind::Removed | LinkKind::Added),
+            "{link:?}"
+        );
+    }
+}
+
+/// 删去一大块，余下每四条并排印成一段。找不到单独的一条时，也得查它是不是并进了长段。
+#[test]
+fn merged_survivors_of_a_large_cut_are_not_removed() {
+    let old = clauses(3_200);
+    let mut dice = Dice(4253);
+    let mut home = vec![None; old.len()];
+    let mut new = Vec::new();
+    for at in (0..1_200).chain(2_000..old.len()).step_by(4) {
+        home[at..at + 4].fill(Some(new.len()));
+        new.push(garble(&mut dice, &old[at..at + 4].concat(), 1));
+    }
+    let (right, waiting) = pair_look_alikes(old, new, home);
+    assert!(right + waiting >= 2_400);
+}
+
+/// 一万条只差编号的条文，每条改字，另有拆并和整块挪动。只计配对，造稿和核对都不算。
+#[test]
+fn mixed_edits_to_three_hundred_thousand_characters_stay_bounded() {
+    let old = clauses(10_000);
+    assert_eq!(
+        old.iter().map(|s| s.chars().count()).sum::<usize>(),
+        300_000
+    );
+    let mut dice = Dice(4254);
+    let mut new = Vec::new();
+    let mut home = vec![0..0; old.len()];
+    let mut order: Vec<_> = (0..old.len()).step_by(10).collect();
+    order[200..800].rotate_left(100);
+    for start in order {
+        for at in start..start + 10 {
+            let mut text = garble(&mut dice, &old[at], 1);
+            let first = new.len();
+            match at % 10 {
+                0 => {
+                    let rest = text.split_off(text.char_indices().nth(15).unwrap().0);
+                    new.extend([text, rest]);
+                }
+                5 => {
+                    new.last_mut().unwrap().push_str(&text);
+                    home[at] = first - 1..first;
+                    continue;
+                }
+                _ => new.push(text),
+            }
+            home[at] = first..new.len();
+        }
+    }
+    let (links, elapsed) = timed_pair(old, new);
+    eprintln!("30 万字成片相似，改字、拆并和挪动：{elapsed:?}");
+    if !cfg!(debug_assertions) {
+        assert!(elapsed <= std::time::Duration::from_secs(5), "{elapsed:?}");
+    }
+    for link in &links {
+        assert!(
+            !matches!(link.kind, LinkKind::Removed | LinkKind::Added),
+            "{link:?}"
+        );
+        if link.kind != LinkKind::Unclear {
+            for &at in &link.old {
+                assert!(
+                    home[at].clone().eq(link.new.iter().copied()),
+                    "第 {at} 条认错了：{link:?}"
+                );
+            }
+        }
+    }
 }
 
 /// 名录：句子的骨架都一样，靠姓名、籍贯认得出。删掉一截、每段又改了字，收窄以后也还要认得出。

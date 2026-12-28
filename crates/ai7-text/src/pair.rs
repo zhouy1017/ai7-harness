@@ -141,30 +141,35 @@ pub fn pair<'a>(old: &[&'a str], new: &[&'a str]) -> Pairing<'a> {
 }
 
 /// `spare` 是比较次数的余量，见 [`SPARE_WORK`]。测试里给得少，段数不多也能看出封没封住。
-fn pair_within<'a>(old: &[&'a str], new: &[&'a str], spare: usize) -> Pairing<'a> {
+fn pair_within<'a>(old: &[&'a str], new: &[&'a str], mut spare: usize) -> Pairing<'a> {
     let (olds, news) = (Side::new(old), Side::new(new));
     let mut anchors = anchors(&olds, &news);
     anchors.extend(loose_anchors(&olds, &news, &anchors));
     let Alignment {
         mut groups,
         unclear,
-        mut skipped,
-    } = fill(&olds, &news, &anchors, spare);
+        mut narrowed,
+    } = fill(&olds, &news, &anchors, None, &mut spare);
     groups.extend(anchors.into_iter().map(one_to_one));
     let (mut groups, mut unclear) = settle(&olds, &news, groups, unclear);
-    recheck(&olds, &news, &mut groups, &mut unclear, &skipped);
-    if find_moved(&olds, &news, &mut groups, &mut unclear, &mut skipped, spare) {
+    recheck(&olds, &news, &mut groups, &mut unclear, &narrowed);
+    if find_moved(
+        &olds,
+        &news,
+        &mut groups,
+        &mut unclear,
+        &mut narrowed,
+        &mut spare,
+    ) {
         // 又配上了一些，再核一遍。
-        recheck(&olds, &news, &mut groups, &mut unclear, &skipped);
+        recheck(&olds, &news, &mut groups, &mut unclear, &narrowed);
     }
 
     let mut ties = Ties::new(olds.items.len(), news.items.len());
     for (old, new) in unclear {
         ties.tie(old, new);
     }
-    if narrowed(&skipped) {
-        tie_whereabouts(&olds, &news, &groups, &skipped, &mut ties);
-    }
+    tie_whereabouts(&olds, &news, &groups, &narrowed, &mut ties);
     tie_leftover_copies(&olds, &news, &groups, &mut ties);
     let (mut groups, unclear) = ties.settle(groups);
     groups.sort_by_key(|group| group.old.start);
@@ -302,23 +307,18 @@ fn settle(
     ties.settle(groups)
 }
 
-/// 收窄过：有像的段没有比。
-fn narrowed(skipped: &Unclear) -> bool {
-    !skipped.0.is_empty() || !skipped.1.is_empty()
-}
-
 /// 长得像的几段换了位置的，换过来；说不清的归进分不清的里面。
 fn recheck(
     old: &Side,
     new: &Side,
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
-    skipped: &Unclear,
+    narrowed: &Unclear,
 ) {
-    let lookups_per_char = if narrowed(skipped) {
-        NARROW_LOOKUPS_PER_CHAR
-    } else {
+    let lookups_per_char = if narrowed.0.is_empty() {
         MAX_LOOKUPS_PER_CHAR
+    } else {
+        NARROW_LOOKUPS_PER_CHAR
     };
     swapped::recheck(&old.items, &new.items, groups, unclear, lookups_per_char);
     let (kept, doubtful) = settle(old, new, mem::take(groups), mem::take(unclear));
@@ -334,8 +334,8 @@ fn find_moved(
     new: &Side,
     groups: &mut Vec<Group>,
     unclear: &mut Vec<Unclear>,
-    skipped: &mut Unclear,
-    spare: usize,
+    narrowed: &mut Unclear,
+    spare: &mut usize,
 ) -> bool {
     let (left_old, left_new) = leftovers(old, new, groups, unclear);
     let numbers =
@@ -364,8 +364,8 @@ fn find_moved(
     let anchors: Vec<_> = single
         .map(|group| (group.old.start, group.new.start))
         .collect();
-    let more = fill(old, new, &anchors, spare);
-    join(skipped, more.skipped);
+    let more = fill(old, new, &anchors, Some(&moved), spare);
+    join(narrowed, more.narrowed);
 
     let (left_old, left_new) = leftovers(old, new, groups, unclear);
     let (free_old, free_new) = leftovers(old, new, groups, &[]);
@@ -440,16 +440,44 @@ fn leftovers(
 ///
 /// 两头对得上的空当只有一种看法。挪动过的地方，旧稿的一处空当在新稿里对着两处（前一段的后面、
 /// 后一段的前面），反过来也是；从旧稿看和从新稿看得到同一个结果才算数，否则分不清。
-fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)], mut spare: usize) -> Alignment {
+///
+/// 给了 `moved` 时，只配边上有这些段的空当：别处的看法没有变，不用再配一遍。
+fn fill(
+    old: &Side,
+    new: &Side,
+    anchors: &[(usize, usize)],
+    moved: Option<&[(usize, usize)]>,
+    spare: &mut usize,
+) -> Alignment {
     let old_gaps = Gaps::new(anchors.iter().copied(), old.items.len());
     let turned = anchors.iter().map(|&(old, new)| (new, old));
     let new_gaps = Gaps::new(turned, new.items.len());
+
+    let fresh_old: Option<HashSet<usize>> =
+        moved.map(|moved| moved.iter().map(|one| one.0).collect());
+    let fresh_new: Option<HashSet<usize>> =
+        moved.map(|moved| moved.iter().map(|one| one.1).collect());
+    // 三处空当边上的已配段落，`gaps` 里的本稿编号。
+    let settled = |gaps: [&Gap; 3], fresh: [&Option<HashSet<usize>>; 3]| {
+        let mut edges = gaps.into_iter().zip(fresh).flat_map(|(gap, fresh)| {
+            [gap.left, gap.right]
+                .into_iter()
+                .flatten()
+                .map(move |edge| (edge.0, fresh))
+        });
+        edges.all(|(own, fresh)| fresh.as_ref().is_some_and(|fresh| !fresh.contains(&own)))
+            && moved.is_some()
+    };
 
     let mut all = Alignment::default();
     let (mut from_old, mut from_new) = (Vec::new(), Vec::new());
     for gap in &old_gaps.0 {
         let own: Vec<_> = (gap.start..gap.end).collect();
         let (after, before) = (new_gaps.after(gap.left), new_gaps.before(gap.right));
+        if settled([gap, after, before], [&fresh_old, &fresh_new, &fresh_new]) {
+            continue;
+        }
+        let (after, before) = (after.numbers(), before.numbers());
         let closed = after == before;
         let result = view(
             old,
@@ -457,10 +485,10 @@ fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)], mut spare: usize) ->
             &own,
             &after,
             if closed { &[] } else { &before },
-            &mut spare,
+            spare,
         );
         all.unclear.extend(result.unclear);
-        join(&mut all.skipped, result.skipped);
+        join(&mut all.narrowed, result.narrowed);
         if closed {
             all.groups.extend(result.groups);
         } else {
@@ -470,11 +498,15 @@ fn fill(old: &Side, new: &Side, anchors: &[(usize, usize)], mut spare: usize) ->
     for gap in &new_gaps.0 {
         let own: Vec<_> = (gap.start..gap.end).collect();
         let (after, before) = (old_gaps.after(gap.left), old_gaps.before(gap.right));
+        if settled([gap, after, before], [&fresh_new, &fresh_old, &fresh_old]) {
+            continue;
+        }
+        let (after, before) = (after.numbers(), before.numbers());
         if after != before {
-            let result = view(new, old, &own, &after, &before, &mut spare);
+            let result = view(new, old, &own, &after, &before, spare);
             let turned = |(new, old): Unclear| (old, new);
             all.unclear.extend(result.unclear.into_iter().map(turned));
-            join(&mut all.skipped, turned(result.skipped));
+            join(&mut all.narrowed, turned(result.narrowed));
             from_new.extend(result.groups.into_iter().map(|group| Group {
                 old: group.new,
                 new: group.old,
@@ -530,7 +562,7 @@ fn view(
             })
             .collect(),
         unclear: result.unclear.into_iter().map(home).collect(),
-        skipped: home(result.skipped),
+        narrowed: home(result.narrowed),
     }
 }
 
@@ -548,6 +580,12 @@ struct Gap {
     end: usize,
     left: Edge,
     right: Edge,
+}
+
+impl Gap {
+    fn numbers(&self) -> Vec<usize> {
+        (self.start..self.end).collect()
+    }
 }
 
 struct Gaps(Vec<Gap>);
@@ -578,50 +616,50 @@ impl Gaps {
         Self(gaps)
     }
 
-    fn numbers(&self, at: usize) -> Vec<usize> {
-        (self.0[at].start..self.0[at].end).collect()
-    }
-
     /// 对面那个已配段落（`None` 是开头）在本稿里，后面紧跟的空当。
-    fn after(&self, edge: Edge) -> Vec<usize> {
-        let place = edge.map_or(0, |(_, own)| self.0.partition_point(|gap| gap.start <= own));
-        self.numbers(place)
+    fn after(&self, edge: Edge) -> &Gap {
+        &self.0[edge.map_or(0, |(_, own)| self.0.partition_point(|gap| gap.start <= own))]
     }
 
     /// 对面那个已配段落（`None` 是结尾）在本稿里，前面紧挨的空当。
-    fn before(&self, edge: Edge) -> Vec<usize> {
-        let place = edge.map_or(self.0.len() - 1, |(_, own)| {
-            self.0.partition_point(|gap| gap.end < own)
-        });
-        self.numbers(place)
+    fn before(&self, edge: Edge) -> &Gap {
+        let last = self.0.len() - 1;
+        &self.0[edge.map_or(last, |(_, own)| self.0.partition_point(|gap| gap.end < own))]
     }
 }
 
-/// 有一处收窄过，没有去处的段就不能说是删了、新加的：真正的去处可能没有比过，也可能在别处被归进了分不清的里面。
-/// 所以拿全书还没有配准的段再找一遍，找得到像的就归到那一处分不清里。
-///
-/// 自己就漏比过的（`skipped`），一段整个装在另一段里的也算：那是拆并没有认出来。
-fn tie_whereabouts(old: &Side, new: &Side, groups: &[Group], skipped: &Unclear, ties: &mut Ties) {
+/// 收窄过的地方（`narrowed`），没有去处的段不能就说是删了、新加的：真正的去处可能没有比过，也可能在别处被归进了
+/// 分不清的里面。所以拿全书还没有配准的段再找一遍，找得到像的就归到那一处分不清里。
+fn tie_whereabouts(old: &Side, new: &Side, groups: &[Group], narrowed: &Unclear, ties: &mut Ties) {
+    if narrowed.0.is_empty() {
+        return;
+    }
+    let marked = |numbers: &[usize], length: usize| -> Vec<bool> {
+        let mut marked = vec![false; length];
+        numbers.iter().for_each(|&at| marked[at] = true);
+        marked
+    };
+    let narrow_old = marked(&narrowed.0, old.items.len());
+    let narrow_new = marked(&narrowed.1, new.items.len());
     let (left_old, left_new) = leftovers(old, new, groups, &[]);
     let open = |left: &[bool]| -> Vec<usize> { (0..left.len()).filter(|&at| left[at]).collect() };
     let (olds, news) = (open(&left_old), open(&left_new));
-    let lost_old: Vec<_> = olds.iter().map(|&at| !ties.has_old(at)).collect();
-    let lost_new: Vec<_> = news.iter().map(|&at| !ties.has_new(at)).collect();
-    let find = |own: (&Side, &[usize], &[bool], &[usize]), other: (&Side, &[usize])| {
-        let (side, mine, lost, skipped) = own;
-        let mut unread = vec![false; side.items.len()];
-        skipped.iter().for_each(|&at| unread[at] = true);
-        let theirs: Vec<_> = other.1.iter().map(|&at| &other.0.items[at]).collect();
+    let lost_old: Vec<_> = olds.iter().filter(|&&at| !ties.has_old(at)).collect();
+    let lost_new: Vec<_> = news.iter().filter(|&&at| !ties.has_new(at)).collect();
+    let find = |lost: &[&usize], own: (&Side, &[bool]), other: (&Side, &[bool], &[usize])| {
+        let theirs: Vec<_> = other.2.iter().map(|&at| &other.0.items[at]).collect();
         let mut search = Search::new(&theirs, NARROW_LOOKUPS_PER_CHAR);
         let mut found = Vec::new();
-        for (&at, _) in mine.iter().zip(lost).filter(|one| *one.1) {
-            let places = search.whereabouts(&side.items[at], unread[at]);
-            found.extend(places.into_iter().map(|place| (at, other.1[place])));
+        for &&at in lost {
+            let places = search.whereabouts(&own.0.items[at], |place| {
+                own.1[at] || other.1[other.2[place]]
+            });
+            found.extend(places.into_iter().map(|place| (at, other.2[place])));
         }
         found
     };
-    let from_old = find((old, &olds, &lost_old, &skipped.0), (new, &news));
-    let from_new = find((new, &news, &lost_new, &skipped.1), (old, &olds));
+    let from_old = find(&lost_old, (old, &narrow_old), (new, &narrow_new, &news));
+    let from_new = find(&lost_new, (new, &narrow_new), (old, &narrow_old, &olds));
     for (at, other) in from_old {
         ties.tie([at], [other]);
     }

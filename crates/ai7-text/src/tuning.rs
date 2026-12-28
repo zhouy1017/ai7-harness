@@ -69,12 +69,6 @@ pub(crate) const NARROW_WORK_PER_CHAR: usize = 4_000;
 /// 收窄以后，一段平均每个字最多记这么多种配法。
 pub(crate) const OPTIONS_PER_CHAR: usize = 8;
 
-/// 收窄以后，到处都像的段最多在对面连着的这么多段里找。
-pub(crate) const MAX_NEARBY: usize = 512;
-
-/// 收窄以后，一段平均每个字最多先筛这么多段。再多就算到处都像。
-pub(crate) const MAX_NEARBY_PER_CHAR: usize = 64;
-
 /// 收窄时，连着这么多段一起认在对面的哪里。
 pub(crate) const COURSE_RUN: usize = 8;
 
