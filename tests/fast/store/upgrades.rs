@@ -1,9 +1,15 @@
-//! 从 R1 的格式换到 R2 的：原有的行一条不少，新的列算得对，新的账只能加。
+//! 换格式：原有的行一条不少，新的列算得对，新的账只能加。
 
-use std::path::Path;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use ai7_store::migrate::{self, BOOK, Format, LIBRARY, Target};
 use rusqlite::{Connection, types::FromSql};
+
+use super::tables::{before_stage_three, dump, tables};
+use crate::restore::{Machine, shelf};
 
 /// R1 结束时的两种库。
 const OLD_LIBRARY: Format = Format {
@@ -225,4 +231,114 @@ fn a_restore_is_returned_from_once() {
     ] {
         assert!(book.execute_batch(&refused).is_err(), "{refused}");
     }
+}
+
+/// 把 `source` 里的内容照第三阶段以前的格式装一份，放在 `one.sqlite`。
+pub fn older(source: &Path, format: &Format) -> (PathBuf, Connection) {
+    let dir = ai7_tests::new_data_dir();
+    let old = open(&dir, &before_stage_three(format));
+    let triggers = "SELECT 'DROP TRIGGER \"' || name || '\"', sql FROM main.sqlite_schema
+                    WHERE type = 'trigger'";
+    let triggers: Vec<(String, String)> = old
+        .prepare(triggers)
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    old.execute("ATTACH DATABASE ?1 AS now", [source.to_str().unwrap()])
+        .unwrap();
+    old.execute_batch("PRAGMA foreign_keys = OFF; BEGIN")
+        .unwrap();
+    for (drop, _) in &triggers {
+        old.execute_batch(drop).unwrap();
+    }
+    for table in &tables(&old) {
+        let columns: String = one(
+            &old,
+            &format!(
+                "SELECT group_concat(name) FROM pragma_table_xinfo('{table}', 'main') WHERE hidden = 0"
+            ),
+        );
+        old.execute_batch(&format!(
+            "DELETE FROM main.{table};
+             INSERT INTO main.{table} ({columns}) SELECT {columns} FROM now.{table}"
+        ))
+        .unwrap();
+    }
+    for (_, create) in &triggers {
+        old.execute_batch(create).unwrap();
+    }
+    old.execute_batch("COMMIT; DETACH now").unwrap();
+    (dir, old)
+}
+
+/// 照以前的格式装一份再升上来：原有的表一行不变，新表都空着，样子和从头新建的一样。
+fn stage_three_leaves_everything(source: &Path, format: &Format) {
+    let (dir, old) = older(source, format);
+    let kept = tables(&old);
+    // 升级时自己记一笔留过副本，不算内容。
+    let contents = |connection: &Connection| -> Vec<_> {
+        let kept = kept.iter().filter(|table| *table != "copy_points");
+        kept.map(|table| (table.clone(), dump(connection, table)))
+            .collect()
+    };
+    let before = contents(&old);
+    old.close().unwrap();
+
+    let new = open(&dir, format);
+    for ((table, was), (_, now)) in before.iter().zip(contents(&new)) {
+        assert!(*was == now, "{} 的 {table} 变了", source.display());
+    }
+    for table in tables(&new).iter().filter(|table| !kept.contains(table)) {
+        assert!(dump(&new, table).is_empty(), "{table} 不是空的");
+    }
+    migrate::check(&new).unwrap();
+    let shape =
+        "SELECT group_concat(sql, x'0A') FROM (SELECT sql FROM sqlite_schema ORDER BY type, name)";
+    let fresh = open(&ai7_tests::new_data_dir(), format);
+    assert_eq!(one::<String>(&new, shape), one::<String>(&fresh, shape));
+}
+
+/// 一个数据目录里的本社库和每一本书。返回升了几本。
+fn a_whole_folder(dir: &Path) -> usize {
+    stage_three_leaves_everything(&dir.join("library.sqlite"), &LIBRARY);
+    let books = fs::read_dir(dir.join("books")).unwrap();
+    books
+        .map(|book| book.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|end| end == "sqlite"))
+        .map(|path| stage_three_leaves_everything(&path, &BOOK))
+        .count()
+}
+
+/// 空的库、有几本书的、从 0.8.2 导来的，升到第三阶段都不丢不改。
+#[test]
+fn stage_three_only_adds_tables() {
+    for format in [&LIBRARY, &BOOK] {
+        let dir = ai7_tests::new_data_dir();
+        open(&dir, format).close().unwrap();
+        stage_three_leaves_everything(&dir.join("one.sqlite"), format);
+    }
+
+    let mut machine = Machine::with_two_books();
+    machine.edit(
+        0,
+        "UPDATE paragraphs SET text = '改过一次。' WHERE id = '段0-0';
+         DELETE FROM paragraphs WHERE id = '段0-1';
+         INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body)
+             VALUES ('标0', '稿0', 'note', '段0-2', 0, 1, '第', '便签')",
+    );
+    machine.close();
+    assert_eq!(a_whole_folder(&machine.dir), 2);
+
+    let (old, dir) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let archive = fs::File::open(ai7_tests::fixture("legacy/0.8.2.zip")).unwrap();
+    zip::ZipArchive::new(archive)
+        .unwrap()
+        .extract(&old)
+        .unwrap();
+    let imported = shelf(&dir, None);
+    ai7_legacy_import::core::import(&imported, &old).unwrap();
+    drop(imported);
+    assert!(a_whole_folder(&dir) > 0);
 }

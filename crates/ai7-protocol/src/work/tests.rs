@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    archive::*, inputs::*, keys::*, order::*, samples::*, standard::*, status::*, terms::*,
+    archive::*, inputs::*, keys::*, norm::*, order::*, samples::*, standard::*, status::*, terms::*,
 };
 use crate::ids::{BookId, ChapterId, DocumentId, ParagraphId};
 
@@ -198,13 +198,19 @@ fn a_digest_holds_nothing_but_a_digest() {
 /// 不判断对错、因此不带审阅标准的，只有这几种。出处是 FR-REF-065、066：别的都要先有标准。
 ///
 /// 照需求写死，不问 `judges()`：它和类型出自同一份名单，放错了组会跟着改口。
-const WITHOUT_STANDARD: [WorkKind; 5] = [
+const WITHOUT_STANDARD: [WorkKind; 11] = [
     // 定标准这件事自己不能要求先有标准，不然谁也开不了头。
     WorkKind::SetStandard,
     WorkKind::BuildArchive,
     WorkKind::RewriteComments,
     WorkKind::DerivedDocument,
     WorkKind::Plan,
+    WorkKind::SeriesArchive,
+    WorkKind::Translate,
+    WorkKind::ArrangeWords,
+    WorkKind::DraftSkill,
+    WorkKind::Learn,
+    WorkKind::Converse,
 ];
 
 /// 要判断对错的工作，存着的、模型写来的，没有审阅标准都读不进来。
@@ -680,8 +686,19 @@ fn archive_entries_survive_being_stored() {
         first: who(1),
         second: who(2),
         verdict: Verdict::Unsure,
+        revealed: None,
         by: DecidedBy::Model,
         basis: "称呼不同，拿不准".into(),
+        revoked: false,
+    });
+    kept(MergeDecision {
+        id: 7,
+        first: who(1),
+        second: who(2),
+        verdict: Verdict::SameFrom,
+        revealed: Some(at()),
+        by: DecidedBy::Model,
+        basis: "摆渡人自己说破了身份".into(),
         revoked: false,
     });
 }
@@ -694,4 +711,147 @@ fn there_is_no_score_for_how_sure() {
     let mut filter = serde_json::to_value(FindingFilter::default()).unwrap();
     filter["min_confidence"] = 80.into();
     refused::<FindingFilter>(filter);
+}
+
+/// 读好的值写出来再认，还是它自己；差一点的都认不出，不猜。
+#[test]
+fn settled_values_read_back_as_written() {
+    let name = || "怀表".to_owned();
+    let date = |text: &str| Date::parse(text).unwrap();
+    let mut said = vec![
+        (Attribute::Age, Said::Age(17, 17)),
+        (Attribute::Age, Said::Age(40, 49)),
+        (Attribute::Birth, Said::Born(date("1911"), date("1911"))),
+        (
+            Attribute::Birth,
+            Said::Born(date("农历1911-11"), date("农历1912-01")),
+        ),
+        (Attribute::Whereabouts, Said::Where(vec!["茶馆".into()])),
+        (
+            Attribute::Whereabouts,
+            Said::Where(vec!["上海".into(), "闸北".into()]),
+        ),
+        (Attribute::Role, Said::Role("教员".into(), None)),
+        (Attribute::Address, Said::Called(None, Some(3))),
+    ];
+    let life = Life::ALL.iter();
+    said.extend(life.map(|one| (Attribute::Alive, Said::Life(*one))));
+    let body = Body::ALL.iter();
+    said.extend(body.map(|one| (Attribute::Health, Said::Body("左腿".into(), *one))));
+    let hold = Hold::ALL.iter();
+    said.extend(hold.map(|one| (Attribute::Possession, Said::Hold(name(), *one))));
+    let kin = Kin::ALL.iter();
+    said.extend(kin.map(|one| (Attribute::Kinship, Said::Kin(*one, "周敏".into()))));
+    let tense = Tense::ALL.iter();
+    said.extend(tense.map(|one| (Attribute::Role, Said::Role("教员".into(), Some(*one)))));
+    let root = Root::ALL.iter();
+    said.extend(root.map(|one| (Attribute::Origin, Said::Root(*one, "绍兴".into()))));
+    let sex = Sex::ALL.iter();
+    said.extend(sex.map(|one| (Attribute::Address, Said::Called(Some(*one), None))));
+    let mut seen = BTreeSet::new();
+    for (attribute, said) in said {
+        for corrects in [false, true] {
+            let said = said.clone();
+            let norm = Norm { corrects, said };
+            let text = norm.to_string();
+            assert_eq!(Norm::parse(attribute, &text), Some(norm), "{text}");
+            assert!(seen.insert((attribute, text.clone())), "写重了：{text}");
+        }
+    }
+    let written = BTreeSet::from_iter(Kin::ALL.iter().map(|one| one.word()));
+    assert_eq!(written.len(), Kin::ALL.len());
+
+    use Attribute as A;
+    for (attribute, text) in [
+        (A::Age, "十七"),
+        (A::Age, "+17"),
+        (A::Age, "49-40"),
+        (A::Age, "17|周岁"),
+        (A::Age, ""),
+        (A::Birth, "1911-13"),
+        (A::Birth, "1911年"),
+        (A::Alive, "没抢救过来"),
+        (A::Alive, "死亡|战死"),
+        (A::Health, "左腿"),
+        (A::Health, "|失去"),
+        (A::Health, "左腿|截肢"),
+        (A::Possession, "怀表|不明"),
+        (A::Possession, "怀表|失去|1937"),
+        (A::Kinship, "周敏的父亲"),
+        (A::Kinship, "父亲"),
+        (A::Kinship, "父亲|不明"),
+        (A::Whereabouts, "上海//闸北"),
+        (A::Role, "教员|以前"),
+        (A::Address, "不明|不明"),
+        (A::Address, "女"),
+        (A::Origin, "绍兴"),
+        (A::Appearance, "高个子"),
+        (A::Knowledge, "知道"),
+        (A::Other, "别的"),
+    ] {
+        assert_eq!(Norm::parse(attribute, text), None, "{text}");
+    }
+}
+
+#[test]
+fn moments_read_back_as_written() {
+    for text in [
+        "1937",
+        "-221",
+        "1937-07",
+        "1937-07-07",
+        "1937-07-07 上午",
+        "民国26-07",
+        "光绪27-08-03",
+        "农历1937-12-08",
+        "农历1937-闰03",
+        "农历民国26-闰03-08 深夜",
+        "+3天",
+        "-2年",
+        "+0天",
+        "+10个月@7",
+        "+5小时",
+    ] {
+        let moment = Moment::parse(text);
+        let written = moment.map(|one| one.to_string());
+        assert_eq!(written.as_deref(), Some(text));
+    }
+    for one in Unit::ALL {
+        let moment = Moment::Since {
+            count: 2,
+            unit: *one,
+            anchor: None,
+        };
+        assert_eq!(Moment::parse(&moment.to_string()), Some(moment));
+    }
+    for one in Part::ALL {
+        let text = format!("1937-07-07 {}", one.word());
+        assert_eq!(Date::parse(&text).unwrap().part, Some(*one));
+    }
+    assert_eq!(
+        Moment::parse("1937-7-7").map(|one| one.to_string()),
+        Some("1937-07-07".into())
+    );
+    for text in [
+        "",
+        "三天后",
+        "3天",
+        "+天",
+        "+-3天",
+        "+3周",
+        "+3天@",
+        "1937@7",
+        "1937-07 上午",
+        "1937-07-07 茶时",
+        "1937-闰03",
+        "1937-00",
+        "1937-07-32",
+        "1937-07-07-01",
+        "民国",
+        "民国-5",
+        "0",
+        "几天前",
+    ] {
+        assert_eq!(Moment::parse(text), None, "{text}");
+    }
 }

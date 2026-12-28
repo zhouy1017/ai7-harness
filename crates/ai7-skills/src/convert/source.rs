@@ -43,7 +43,7 @@ pub enum Why {
     BadName,
     /// 名字的编码认不出。
     UnknownName,
-    /// 和另一个名字只差大小写，或一个既是文件又是目录。
+    /// 和另一个名字只差大小写、编码或看不见的字，或一个既是文件又是目录。
     CaseClash,
     /// 包里套着压缩包。
     Nested,
@@ -68,7 +68,9 @@ impl Why {
             Self::Reserved => "名字是 Windows 保留给设备用的",
             Self::BadName => "名字里有两种系统上不能通用的字",
             Self::UnknownName => "文件名的编码认不出",
-            Self::CaseClash => "和包里另一个名字只差大小写，或既当文件又当目录",
+            Self::CaseClash => {
+                "和包里另一个名字看起来一样（只差大小写、字的编码或看不见的字），或既当文件又当目录"
+            }
             Self::Nested => "是压缩包套压缩包，不拆",
             Self::Encrypted => "加了密",
             Self::Special => "不是普通文件",
@@ -140,14 +142,25 @@ impl Package {
 
 /// 包内路径能不能收。只看字，不看当前是什么系统：两边的坏名字在哪边都拒。
 pub fn name_refusal(path: &str) -> Option<Why> {
-    let mut chars = path.chars();
-    if chars.next().is_some_and(|one| one.is_ascii_alphabetic()) && chars.next() == Some(':') {
-        return Some(Why::Drive);
+    // 盘符、绝对路径、`..` 和保留名，照看起来的样子认：全角当半角，看不见的字当没有。
+    let seen = folded(path);
+    let mut chars = seen.chars();
+    let lettered = chars.next().is_some_and(|one| one.is_ascii_alphabetic());
+    if lettered && chars.next() == Some(':') {
+        // `A：甲方.md` 这样的中文书名号式写法不算盘符。
+        let wide = path.chars().take(2).any(|one| !one.is_ascii());
+        let after = chars.next();
+        if !wide
+            || after.is_none_or(|one| one.is_ascii())
+            || path.starts_with(|one| one > '\u{ff00}')
+        {
+            return Some(Why::Drive);
+        }
     }
-    if path.starts_with(['/', '\\']) {
+    if seen.starts_with(['/', '\\']) {
         return Some(Why::Absolute);
     }
-    if path.split(['/', '\\']).any(|step| step == "..") {
+    if seen.split(['/', '\\']).any(|step| step == "..") {
         return Some(Why::Escapes);
     }
     if path.len() > MAX_PATH_BYTES {
@@ -157,14 +170,84 @@ pub fn name_refusal(path: &str) -> Option<Why> {
         let bad = |one: char| {
             one.is_control() || r#"\:*?"<>|"#.contains(one) || super::check::reorders(one)
         };
-        if step.is_empty() || step.len() > 255 || step.ends_with(['.', ' ']) || step.contains(bad) {
+        let seen = folded(step);
+        if seen.is_empty() || step.len() > 255 || seen.ends_with(['.', ' ']) || step.contains(bad) {
             return Some(Why::BadName);
         }
-        if reserved(step) {
+        if reserved(&seen) {
             return Some(Why::Reserved);
         }
     }
     None
+}
+
+/// 全角换成半角，看不见的字拿掉。
+fn folded(text: &str) -> String {
+    text.chars()
+        .filter(|&one| !super::check::hidden(one))
+        .map(|one| match one {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(one) - 0xfee0).unwrap_or(one),
+            _ => one,
+        })
+        .collect()
+}
+
+/// 带附加符号的字母，按附加符号分行：左边是拼好的字，右边是底下的字母。
+const COMPOSED: [(char, &str, &str); 12] = [
+    ('\u{300}', "àèìòùǹǜ", "aeiounü"),
+    ('\u{301}', "áéíóúýćĺńŕśźǘḿ", "aeiouyclnrszüm"),
+    ('\u{302}', "âêîôûĉĝĥĵŝŵŷ", "aeioucghjswy"),
+    ('\u{303}', "ãñõĩũ", "anoiu"),
+    ('\u{304}', "āēīōūǖ", "aeiouü"),
+    ('\u{306}', "ăĕğĭŏŭ", "aegiou"),
+    ('\u{307}', "ċėġż", "cegz"),
+    ('\u{308}', "äëïöüÿ", "aeiouy"),
+    ('\u{30a}', "åů", "au"),
+    ('\u{30c}', "čďěľňřšťžǎǐǒǔǚ", "cdelnrstzaiouü"),
+    ('\u{327}', "çģķļņŗşţ", "cgklnrst"),
+    // 这两个假名和底下的字不挨着编号。
+    ('\u{3099}', "ゔヴ", "うウ"),
+];
+
+/// 查重名用的样子：小写，拼好的字拆开，看不见的字拿掉。同一个名字的两种编码拆出来一样。
+/// ponytail: 只拆拉丁字母、假名和谚文，别的文字要拆得引入归一化的库。
+fn clash_key(part: &str) -> String {
+    fn apart(one: char, out: &mut String) {
+        let code = u32::from(one);
+        // 假名的浊点和半浊点。
+        let voiced =
+            "がぎぐげござじずぜぞだぢづでどばびぶべぼガギグゲゴザジズゼゾダヂヅデドバビブベボ";
+        let semi = "ぱぴぷぺぽパピプペポ";
+        if voiced.contains(one) {
+            out.extend(char::from_u32(code - 1));
+            out.push('\u{3099}');
+        } else if semi.contains(one) {
+            out.extend(char::from_u32(code - 2));
+            out.push('\u{309a}');
+        } else if (0xac00..=0xd7a3).contains(&code) {
+            let at = code - 0xac00;
+            out.extend(char::from_u32(0x1100 + at / 588));
+            out.extend(char::from_u32(0x1161 + at % 588 / 28));
+            if !at.is_multiple_of(28) {
+                out.extend(char::from_u32(0x11a7 + at % 28));
+            }
+        } else if let Some((mark, base)) = COMPOSED.iter().find_map(|&(mark, whole, bases)| {
+            let at = whole.chars().position(|known| known == one)?;
+            Some((mark, bases.chars().nth(at)?))
+        }) {
+            apart(base, out);
+            out.push(mark);
+        } else {
+            out.push(one);
+        }
+    }
+    let mut out = String::with_capacity(part.len());
+    for one in part.to_lowercase().chars() {
+        if !super::check::hidden(one) {
+            apart(one, &mut out);
+        }
+    }
+    out
 }
 
 fn damaged(name: &str) -> Problem {
@@ -254,7 +337,7 @@ impl Intake {
     }
 
     fn finish(mut self, name: &str) -> Package {
-        // 目录和文件一起按小写归堆：同一堆里写法不止一种，或又是目录又是文件，整堆不要。
+        // 目录和文件一起按看起来的样子归堆：同一堆里写法不止一种，或又是目录又是文件，整堆不要。
         let mut seen: BTreeMap<String, (BTreeSet<&str>, bool, bool)> = BTreeMap::new();
         let files = self.files.iter().map(|file| (file.path.as_str(), true));
         let dirs = self.dirs.iter().map(|dir| (dir.as_str(), false));
@@ -262,7 +345,7 @@ impl Intake {
             let ends = path.match_indices('/').map(|(at, _)| at);
             for end in ends.chain([path.len()]) {
                 let part = &path[..end];
-                let one = seen.entry(part.to_lowercase()).or_default();
+                let one = seen.entry(clash_key(part)).or_default();
                 one.0.insert(part);
                 if is_file && end == path.len() {
                     one.1 = true;
@@ -277,7 +360,7 @@ impl Intake {
             .map(|(key, _)| key)
             .collect();
         let hit = |path: &str| {
-            let lower = path.to_lowercase();
+            let lower = clash_key(path);
             let ends = lower.match_indices('/').map(|(at, _)| at);
             ends.chain([lower.len()])
                 .any(|end| clashing.contains(&lower[..end]))

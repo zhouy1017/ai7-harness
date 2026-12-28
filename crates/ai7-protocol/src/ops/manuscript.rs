@@ -98,9 +98,15 @@ pub enum Anchored {
         note: ParagraphId,
     },
     /// 图片。`original` 是在哪一份原件里：稿次不止一个时，各稿的编号会重。内容用 [`ReadImage`] 取。
+    ///
+    /// `nth`：同一份原件的正文、脚注或尾注里，同一个 `source` 的第几处，从 0 数。同一张图可以用好几处，大小、裁剪
+    /// 各不相同，导出时照它认回原来的那一处。收稿时编好，以后谁也不改。空着的是编号以前收的稿。
     Image {
         source: String,
         original: SourceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        nth: Option<u32>,
     },
     /// 域，如页码、目录。`end` 以前是它显示的文字。
     Field {
@@ -127,9 +133,15 @@ pub enum Anchored {
     CommentEnd {
         source: String,
     },
-    /// 别的认不出或不能编辑的，如文本框、公式。
+    /// 别的认不出或不能编辑的，如文本框、公式。`original` 和 `nth` 同 [`Image`](Self::Image)。
     Other {
         source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        original: Option<SourceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        nth: Option<u32>,
     },
 }
 

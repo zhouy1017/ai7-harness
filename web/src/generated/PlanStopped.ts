@@ -3,4 +3,4 @@
 /**
  * 到点了，为什么没有继续。
  */
-export type PlanStopped = "too_late" | "grant_changed" | "round_changed" | "account_changed" | "client_changed" | "rolled_back" | "no_progress" | "still_busy" | "no_reset_time" | "probe_refused" | "result_unknown" | "nothing_left";
+export type PlanStopped = "too_late" | "grant_changed" | "round_changed" | "account_changed" | "client_changed" | "rolled_back" | "no_progress" | "still_busy" | "no_reset_time" | "probe_refused" | "result_unknown" | "nothing_left" | "restored";
