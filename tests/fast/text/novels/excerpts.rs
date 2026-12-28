@@ -543,5 +543,31 @@ fn a_deletion_between_rewrites_does_not_confirm_the_copy() {
                 }
             }
         }
+
+        // 删后另插一段，不能因两稿段数一样把旧段交给书末重抄本。
+        new.insert(7, "新增的交接说明，仅供本次核对使用。");
+        for (p, back) in [(pair(old, &new), false), (pair(&new, old), true)] {
+            for (i, choices) in [(6, &[6, 24][..]), (7, &[25][..]), (8, &[8, 26][..])] {
+                let one = &[i][..];
+                let (from, to) = if back { (choices, one) } else { (one, choices) };
+                assert!(
+                    p.links()
+                        .iter()
+                        .any(|l| l.kind == LinkKind::Unclear && l.old == from && l.new == to),
+                    "{book} {part} {back} {i}"
+                );
+                for &k in from {
+                    assert_eq!(p.heir(k), None);
+                }
+            }
+            assert!(
+                p.links().iter().any(|l| if back {
+                    l.kind == LinkKind::Removed && l.old == [7]
+                } else {
+                    l.kind == LinkKind::Added && l.new == [7]
+                }),
+                "{book} {part} {back}"
+            );
+        }
     });
 }

@@ -1154,3 +1154,84 @@ fn an_abridged_passage_may_still_have_a_second_copy() {
         }
     }
 }
+
+/// 一列是原样重抄，另一列有改写。删节后插入多少新段都不能
+/// 让抄本自动继承旧批注，连续添了引语也不能掩盖中间的删节。
+#[test]
+fn edits_and_insertions_do_not_prove_the_copy_is_the_original() {
+    // 0 为无关新段，其余编号指向旧段；首尾各有一段稳定正文。
+    for (n, rows, prefix) in [
+        (3, vec![1, 0, 3], 0),
+        (3, vec![1, 0, 0, 3], 0),
+        (4, vec![1, 2, 4], 2),
+        (5, vec![1, 2, 4, 5], 5),
+        (37, (1..=37).step_by(2).collect(), 0),
+        (35, (10..=26).collect(), 0),
+        (2, vec![1], 0),
+        (4, vec![3, 2], 0),
+    ] {
+        let line = |i: usize| {
+            (0..42)
+                .map(|j| char::from_u32(0x4e00 + (i * 42 + j) as u32).unwrap())
+                .collect::<String>()
+        };
+        let text = (0..=n + 1).map(line).collect::<Vec<_>>();
+        let old = text.iter().map(String::as_str).collect::<Vec<_>>();
+        let edited = rows
+            .iter()
+            .enumerate()
+            .map(|(h, &i)| {
+                if i == 0 {
+                    line(n + 2 + h)
+                } else if i <= prefix {
+                    format!("{}{}", if i == 1 { "他想起" } else { "听说" }, old[i])
+                } else {
+                    old[i]
+                        .chars()
+                        .enumerate()
+                        .map(|(j, c)| if j % 3 == 0 { '改' } else { c })
+                        .collect()
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut new = vec![old[0]];
+        new.extend(edited.iter().map(String::as_str));
+        new.push(old[n + 1]);
+        new.extend_from_slice(&old[1..=n]);
+        for (p, back) in [(pair(&old, &new), false), (pair(&new, &old), true)] {
+            for i in 1..=n {
+                let copy = rows.len() + 1 + i;
+                let home = rows.iter().position(|&x| x == i).map(|j| j + 1);
+                let l = p
+                    .links()
+                    .iter()
+                    .find(|l| {
+                        if back {
+                            l.new.contains(&i)
+                        } else {
+                            l.old.contains(&i)
+                        }
+                    })
+                    .unwrap();
+                let actual = if back { &l.old } else { &l.new };
+                assert_eq!(
+                    p.heir(if back { copy } else { i }),
+                    None,
+                    "{n} {i} {back} {l:?}"
+                );
+                assert_eq!(l.kind, LinkKind::Unclear);
+                let want = home.into_iter().chain([copy]).collect::<Vec<_>>();
+                assert_eq!(actual, &want, "{n} {i} {back}");
+            }
+            for (h, &i) in rows.iter().enumerate() {
+                if i == 0 {
+                    assert!(p.links().iter().any(|l| if back {
+                        l.kind == LinkKind::Removed && l.old == [h + 1]
+                    } else {
+                        l.kind == LinkKind::Added && l.new == [h + 1]
+                    }));
+                }
+            }
+        }
+    }
+}
