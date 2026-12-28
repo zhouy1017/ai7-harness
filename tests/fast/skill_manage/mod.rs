@@ -2092,21 +2092,24 @@ fn the_usual_ways_of_declaring_a_tool_are_all_read() {
     }
 }
 
-/// 八个 2 MiB 的空行文件、很短的行：用时随字节数走，不随行数平方。
+/// 空行、很短的行：用时随字节数走，不随行数平方。比的是两种大小的用时，和机器快慢无关：
+/// 大小差四倍，照字节数走是四倍上下，照行数平方走是十六倍。
 #[test]
 fn many_empty_or_short_lines_are_checked_quickly() {
-    let names: Vec<String> = (0..8).map(|at| format!("{at}.md")).collect();
+    let quickest = |line: &str, bytes: usize| {
+        let text = line.repeat(bytes / line.len());
+        let source = package(&[("a.md", text.as_bytes())]);
+        let once = || {
+            let started = Instant::now();
+            assert!(check(&source).unwrap().is_empty());
+            started.elapsed()
+        };
+        (0..3).map(|_| once()).min().unwrap()
+    };
     for line in ["\n", "x\n", " \r\n"] {
-        let text = line.repeat(MAX_FILE_BYTES as usize / line.len());
-        let files: Vec<(&str, &[u8])> = names
-            .iter()
-            .map(|name| (name.as_str(), text.as_bytes()))
-            .collect();
-        let source = package(&files);
-        let started = Instant::now();
-        assert!(check(&source).unwrap().is_empty());
-        let took = started.elapsed();
-        assert!(took.as_secs() < 10, "{line:?} {took:?}");
+        let whole = MAX_FILE_BYTES as usize;
+        let (small, large) = (quickest(line, whole / 4), quickest(line, whole));
+        assert!(large < small * 9, "{line:?} {small:?} {large:?}");
     }
     // 短行记下来的结果，照样分代码框里外。
     let source = package(&[("a.md", "x\n```\nx\n```\nx\n".as_bytes())]);
