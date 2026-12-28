@@ -1881,7 +1881,7 @@ fn proposals() -> Vec<Proposal> {
 }
 
 fn corrections() -> Vec<ArchiveCorrection> {
-    use ai7_protocol::work::archive::MentionKey;
+    use ai7_protocol::position::MentionKey;
     let first = MentionKey {
         chapter: n(10),
         number: 1,
@@ -1919,6 +1919,24 @@ fn corrections() -> Vec<ArchiveCorrection> {
         undone: at == 1,
     })
     .collect()
+}
+
+#[test]
+fn a_correction_names_two_mentions_without_their_archive_entries() {
+    use ai7_protocol::ids::ChapterId;
+    use serde_json::json;
+
+    let mut value = serde_json::to_value(&corrections()[0].receipt.recorded).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "kind": "same_person",
+            "first": { "chapter": n::<ChapterId>(10), "number": 1 },
+            "second": { "chapter": n::<ChapterId>(11), "number": 2 }
+        })
+    );
+    value["first"]["summary"] = json!("仅供模型使用的档案内容");
+    assert!(serde_json::from_value::<ArchiveDecision>(value).is_err());
 }
 
 /// 读操作的样例应答：哪一份，和它的内容。名字不和第三阶段的重。

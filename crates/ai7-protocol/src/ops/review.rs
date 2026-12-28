@@ -10,7 +10,7 @@ use crate::{
     message::DataVersion,
     ops::findings::CoverageState,
     page::Cursor,
-    work::archive::MentionKey,
+    position::MentionKey,
     work::standard::{Level, SetBy},
 };
 
