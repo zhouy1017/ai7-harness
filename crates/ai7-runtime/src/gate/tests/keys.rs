@@ -788,9 +788,11 @@ fn a_batch_is_known_by_its_items_in_any_work() {
         let (two, _) = keys(&[result("二")]);
         assert_ne!(one.purpose, two.purpose);
         assert_eq!(one.series, two.series, "只有问的那几条不同");
-        // 发送账认的两把键，两种算法是同一把。
         let plain = plain.unwrap();
-        assert_eq!((one.result, one.send), (plain.result, plain.send));
+        let same = matches!(setup.order.work, Work::Recheck { .. });
+        assert_eq!(one.purpose == plain.purpose, same);
+        assert_eq!(one.result == plain.result, same);
+        assert_eq!(one.send == plain.send, same);
     }
 }
 

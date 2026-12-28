@@ -6,6 +6,7 @@ use ai7_protocol::{
     error::{ErrorKind, ServiceError},
     ids::{AttemptId, ServiceEpoch},
     ops::{
+        findings::Standing,
         settings::{Route, Track},
         tasks::{SentContent, UsedVersion},
     },
@@ -283,7 +284,7 @@ fn enter(
     subscribe(write, &key, &step)?;
     if open.resends.is_some() {
         // 替的那一次结果不明的，任务页上少一处。
-        relist(write, &step)?;
+        relist(write, attempt)?;
     }
     changed(write)?;
     Ok(Answered::Go((number.ok_or_else(broken)?, open)))
@@ -420,6 +421,13 @@ fn judge(
     let place = place.ok_or_else(broken)?;
     let mut shelf = Shelf::new(book, order, &piece.draft, Some(&keys.send.spans), now);
     let sent = facts::sent(book, &result_key, &send_text(&keys.send), now)?;
+    // 异键的同意不能用于本次发送。先让两次判断都能返回等待或取回执。
+    let consent: Vec<_> = piece
+        .agreed
+        .iter()
+        .copied()
+        .filter(|id| sent.iter().any(|one| one.attempt == *id))
+        .collect();
     let ask = Ask {
         task: order.task,
         purpose: &keys.purpose,
@@ -430,7 +438,7 @@ fn judge(
         at: now.at,
         kept: None,
         sent: &sent,
-        agreed: &piece.agreed,
+        agreed: &consent,
     };
 
     // 先按结果键找；没有的，再找改稿以前对着同一处下的结论。
@@ -439,7 +447,12 @@ fn judge(
     let mut here = Vec::new();
     if same_key.is_empty() {
         for mut past in shelf.same_purpose(&keys)? {
-            if shelf.here(&mut past, &place)? {
+            let same_place = shelf.here(&mut past, &place)?;
+            // 显式更新的旧版本和改动都在结果键里。键不同只能作为待更新的依据，不能当作更新成果。
+            if piece.update.is_some() && past.kept.standing != Some(Standing::Update) {
+                continue;
+            }
+            if same_place {
                 here.push(past);
             } else {
                 others.push(past);
@@ -459,6 +472,10 @@ fn judge(
         ..ask
     };
     let old_id = old.map(|past| past.artifact.clone());
+    // 旧账若出现同键不同用途，不能把已经落库的材料交给调用方再存一遍。
+    if old.is_some_and(|past| past.kept.same_key && past.kept.purpose != keys.purpose) {
+        return no(Refused::unsaid(Denial::StaleResult));
+    }
     let (resends, not_reused, whole) = match decide(&ask) {
         Verdict::Reuse => {
             let artifact = old_id.ok_or_else(broken)?;
@@ -484,13 +501,28 @@ fn judge(
     let ask_near = Ask {
         kept: None,
         sent: &near,
+        agreed: &[],
         ..ask
     };
     match decide(&ask_near) {
         Verdict::Wait { attempt } => return Ok(Answered::Wait { attempt }),
         Verdict::Collect { attempt } => return Ok(Answered::Collect { attempt }),
         Verdict::Refused(refused) => return no(refused),
-        Verdict::Send { .. } | Verdict::Reuse => {}
+        Verdict::Send {
+            resends: Some(_), ..
+        } => {
+            return no(Refused::told(
+                Denial::ResultUnknown,
+                GapWhy::ResultUnknown {},
+            ));
+        }
+        Verdict::Send { resends: None, .. } | Verdict::Reuse => {}
+    }
+    if !piece.agreed.is_empty() && consent.is_empty() {
+        return no(Refused::told(
+            Denial::ResultUnknown,
+            GapWhy::ResultUnknown {},
+        ));
     }
     let errors = counts::errors(book, order.task)?;
     let stopped = counts::tally(book, order.task, &order.key)?;

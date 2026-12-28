@@ -689,7 +689,14 @@ fn an_unknown_result_holds_whoever_asks_again() {
                 case.agreed = vec![case.sent[1].attempt];
                 assert_eq!(case.verdict(), unknown_result());
                 case.agreed = vec![one.attempt];
-                assert_eq!(case.verdict(), sends_again(&one));
+                assert_eq!(
+                    case.verdict(),
+                    if same_send {
+                        sends_again(&one)
+                    } else {
+                        unknown_result()
+                    }
+                );
             }
         }
     }

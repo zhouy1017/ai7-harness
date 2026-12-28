@@ -342,9 +342,18 @@ pub(super) fn nearby(
     let step = mine.step.trim_end_matches(|one: char| one.is_ascii_digit());
     // “0”紧跟在“/”后面，所以这一段正好是以它打头的全部。
     let end = format!("{}0", step.trim_end_matches('/'));
+    // 从发送步骤和订阅步骤出发，沿替代链找其他任务代发的那几次。用 UNION 去重。
     // 上一个进程登记了没有发的，收拾的时候就取消，替不掉原来那一次。
     let sql = format!(
-        "{SENT} sent.step >= ?3 AND sent.step < ?4 AND key.result_key <> ?5
+        "WITH RECURSIVE related(id) AS (
+            SELECT id FROM attempts WHERE step >= ?3 AND step < ?4
+            UNION
+            SELECT id FROM attempts WHERE send_key IN (
+                SELECT send_key FROM subscriptions WHERE step >= ?3 AND step < ?4)
+            UNION
+            SELECT child.id FROM related JOIN attempts AS child ON child.resends = related.id
+        )
+        {SENT} sent.id IN (SELECT id FROM related) AND key.result_key <> ?5
             AND (sent.stage IN ('registered', 'maybe_sent')
                 OR sent.outcome IN ('completed', 'truncated', 'unknown'))
             AND NOT EXISTS (SELECT 1 FROM artifacts WHERE id = sent.id)

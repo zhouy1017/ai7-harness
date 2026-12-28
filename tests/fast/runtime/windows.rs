@@ -166,7 +166,25 @@ fn one_consent_sends_once_however_the_windows_change() {
         piece.agreed = vec![lost];
         piece
     };
-    let again = desk.send(&agreed(3), &line).attempt();
+    for (last, model) in [(3, "甲模型"), (4, "乙模型")] {
+        assert_eq!(
+            denied(desk.register(&agreed(last), &through(model))),
+            Denial::ResultUnknown
+        );
+    }
+    let again = desk.send(&agreed(4), &line).attempt();
+    assert_eq!(
+        desk.all("SELECT number || ' ' || coalesce(resends, '-') FROM attempts ORDER BY seq"),
+        [String::from("1 -"), format!("2 {lost}")]
+    );
+    assert_eq!(
+        desk.all("SELECT id FROM attempts_replaced"),
+        [lost.to_string()]
+    );
+    assert_eq!(
+        desk.count("SELECT count(DISTINCT send_key) FROM attempts"),
+        1
+    );
     for last in 3..8 {
         waits(desk.register(&agreed(last), &line), again);
     }
@@ -179,5 +197,49 @@ fn one_consent_sends_once_however_the_windows_change() {
     // 迟到的应答来了：查清了，取来用。
     desk.receive(again, receipt(SendOutcome::Completed));
     collects(desk.register(&agreed(7), &line), again);
+    desk.keep(&agreed(4), again, None);
+    assert_eq!(
+        denied(desk.register(&agreed(6), &line)),
+        Denial::ResultUnknown
+    );
+    assert_eq!(
+        desk.all("SELECT id FROM attempts_replaced"),
+        [lost.to_string()]
+    );
+    assert_eq!(sends(&desk), 2);
+}
+
+#[test]
+fn subscribers_follow_unknown_windows_after_restart() {
+    let mut desk = Desk::new();
+    let line = through("甲模型");
+    let a = desk.open(1);
+    let b = desk.open(2);
+    let lost = desk.send(&desk.window(&a, 0, 0, 4), &line).attempt();
+    waits(desk.register(&desk.window(&b, 0, 0, 4), &line), lost);
+    desk.restart();
+    let other = desk.window(&b, 1, 2, 5);
+    assert_eq!(
+        denied(desk.register(&other, &through("乙模型"))),
+        Denial::ResultUnknown
+    );
+    assert_eq!(sends(&desk), 1);
+}
+
+#[test]
+fn original_step_follows_another_tasks_replacement() {
+    let desk = Desk::new();
+    let line = through("甲模型");
+    let a = desk.open(2);
+    let mut b = desk.window(&desk.open(1), 0, 0, 4);
+    let lost = desk.send(&desk.window(&a, 0, 0, 4), &line).attempt();
+    desk.receive(lost, receipt(SendOutcome::Unknown));
+    b.agreed = vec![lost];
+    let again = desk.send(&b, &line).attempt();
+    desk.receive(again, receipt(SendOutcome::Unknown));
+    assert_eq!(
+        denied(desk.register(&desk.window(&a, 1, 2, 5), &through("乙模型"))),
+        Denial::ResultUnknown
+    );
     assert_eq!(sends(&desk), 2);
 }

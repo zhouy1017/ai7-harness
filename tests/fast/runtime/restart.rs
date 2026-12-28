@@ -65,17 +65,18 @@ fn maybe_sent_hangs_until_the_editor_agrees() {
 
     let mut agreed = piece.clone();
     agreed.agreed = vec![lost];
-    // 换了模型的是另一把键，从头数；同一把键的号加一。都写明替哪一次。
-    let other = go(desk.register(&agreed, &through("乙模型")));
-    assert_eq!(other.open().resends, Some(lost));
-    other.cancel(&desk.store()).unwrap();
+    // 同意只允许按原键重发，换模型不会多登记一次。
+    assert_eq!(
+        denied(desk.register(&agreed, &through("乙模型"))),
+        Denial::ResultUnknown
+    );
     let again = go(desk.register(&agreed, &line));
     assert_eq!(again.open().resends, Some(lost));
     let again = again.depart(&desk.store(), &line, &request(), 0).unwrap();
     assert_eq!(again.number(), 2);
     let store = desk.store();
     let nth = guard::nth(&store.read().unwrap(), again.attempt()).unwrap();
-    assert_eq!(nth, 3, "界面上的“第几次”，换模型的那一次也数");
+    assert_eq!(nth, 2, "被拦下的换模型请求不计次数");
 }
 
 /// 应答已经存下、还没有取用就关掉：重启后取来用，不再问一遍。

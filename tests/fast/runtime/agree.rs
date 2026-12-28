@@ -4,12 +4,12 @@
 //! 再问一次，分同一个模型和另一个模型、同一个任务和另一个任务、编辑同意过重发没有、旧结果作废了没有。
 //!
 //! 1. 轻门放行的，照它说的登记，表一定收。
-//! 2. 轻门不放、表却肯收的，只有一种：另一个模型的那一次正在发，或者它的应答已经在本机。
+//! 2. 另一个模型的在途请求、本机应答、已存半截和过期的同意，表不能替轻门把关。
 //! 3. 有结果不明、还没有处理的，表的视图和轻门说的一样。
 //! 4. 上一个进程没收尾的，收拾以前和收拾以后，轻门说的一样。
 //! 5. 从库里取出来判的，和照手里这份历史直接判的一样。
 //! 6. 同一步换了分窗、重新分了批再问，两把键都变了，表一概肯收，全靠轻门：问到过一样的，没有收尾的一样等着、
-//!    挂起、先取用；一样的也没有的，不管前一次怎么样都照发。
+//!    挂起、先取用；不沾着的正常发，但不能带着别的请求的重发同意。
 
 use ai7_protocol::{
     ids::{AttemptId, TaskId},
@@ -369,9 +369,18 @@ fn agree(write: &mut Write<'_>, scene: &Scene, sent: &[Sent], next: Next) -> Res
     };
     let hung = matches!(&after, Answered::Refused { refused, .. } if refused.denial == Denial::ResultUnknown);
     let consented = |id: &String| piece.agreed.iter().any(|one| one.to_string() == *id);
-    let waiting = unhandled.iter().any(|id| !consented(id));
+    let waiting = unhandled.iter().any(|id| {
+        !consented(id)
+            || mine
+                .iter()
+                .any(|one| one.attempt.to_string() == *id && !one.same_send)
+    });
+    let spent = next.agreed && unhandled.is_empty();
     let quiet = matches!(after, Answered::Wait { .. } | Answered::Reuse { .. });
-    if hung != waiting && !(waiting && quiet) {
+    if (waiting && !quiet && !hung)
+        || (hung && !waiting && !spent)
+        || (spent && matches!(after, Answered::Go(_)))
+    {
         return Err(format!("视图里还有 {unhandled:?}，轻门说 {}", told(&after)));
     }
 
@@ -406,6 +415,18 @@ fn agree(write: &mut Write<'_>, scene: &Scene, sent: &[Sent], next: Next) -> Res
         }
         // 旧结果直接用、按同样的错停下的，表不知道。别的都要拦得住。
         Answered::Reuse { .. } => {}
+        Answered::Refused { .. } if spent && hung => {}
+        Answered::Refused { refused, .. } if refused.denial == Denial::AlreadyDone => {
+            let cut = mine.iter().any(|one| {
+                one.task == piece.order.task
+                    && one.answer == Answer::Taken
+                    && one.outcome == Some(SendOutcome::Truncated)
+                    && !one.same_send
+            });
+            if takes(None) && !cut {
+                return Err(format!("表肯收且没有异键截断结果，轻门说 {}", told(&after)));
+            }
+        }
         other => {
             if takes(None) {
                 return Err(format!("表肯收，轻门说 {}", told(other)));
@@ -435,13 +456,17 @@ fn elsewhere(sent: &[Sent], agreed: bool) -> &'static str {
         return "等";
     }
     let unclear = |one: &Sent| one.stage == MaybeSent || one.outcome == Some(SendOutcome::Unknown);
-    if !agreed && left().any(unclear) {
+    if left().any(unclear) {
         return "不行";
     }
     if left().any(|one| !unclear(one) && one.answer == Answer::Unread) {
         return "取";
     }
-    "发"
+    if agreed && !sent.is_empty() {
+        "不行"
+    } else {
+        "发"
+    }
 }
 
 /// 换了分窗：还是这一窗少问几段，另一窗沾着几段，另一窗一段也不沾。
@@ -527,6 +552,8 @@ fn never_slips(desk: &Desk, whole: &Piece, pieces: [(Piece, bool); 3]) {
                     };
                     let wanted = if *same {
                         elsewhere(&sent, agreed)
+                    } else if agreed && !sent.is_empty() {
+                        "不行"
                     } else {
                         "发"
                     };

@@ -12,7 +12,7 @@ use ai7_protocol::{
         inputs::{Input, Seen, Weight},
         keys::Digest,
         order::Span,
-        status::{AttemptStage, SendOutcome, UnknownWhy},
+        status::{SendOutcome, UnknownWhy},
         terms::{Artifact, Tags},
     },
 };
@@ -65,7 +65,7 @@ pub(super) fn cancel(write: &mut Write<'_>, attempt: AttemptId) -> Result<bool, 
     if done > 0 {
         let sent = Sent::of(write, attempt)?;
         if sent.resends {
-            relist(write, &sent.step)?;
+            relist(write, attempt)?;
         }
         changed(write)?;
     }
@@ -105,11 +105,12 @@ const NO_ENDING: &str = r#"{"kind":"refused","class":"unknown","reason":{"kind":
 pub fn settle(write: &mut Write<'_>, process: ServiceEpoch) -> Result<usize, ServiceError> {
     let left = all(
         write,
-        "SELECT step, stage FROM attempts INDEXED BY attempts_in_flight
-            WHERE stage IN ('registered', 'maybe_sent') AND process <> ?1",
+        "SELECT sent.step, original.step FROM attempts AS sent INDEXED BY attempts_in_flight
+            LEFT JOIN attempts AS original ON original.id = sent.resends
+            WHERE sent.stage IN ('registered', 'maybe_sent') AND sent.process <> ?1",
         [process.to_string()],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        |(step, stage)| Ok((step, named::<AttemptStage>(stage)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        Ok,
     )?;
     if left.is_empty() {
         return Ok(0);
@@ -131,7 +132,8 @@ pub fn settle(write: &mut Write<'_>, process: ServiceEpoch) -> Result<usize, Ser
     )?;
     let tasks: BTreeSet<TaskId> = left
         .iter()
-        .map(|(step, _)| task_of(step))
+        .flat_map(|(step, original)| std::iter::once(step).chain(original))
+        .map(|step| task_of(step))
         .collect::<Result<_, _>>()?;
     for task in tasks {
         listing::post(write, task)?;
@@ -180,7 +182,7 @@ pub fn receive(
     }
     // 不明的多了一处，或者重发的没有被受理、原来那一处又回来了，或者不明的查清了。
     if sent.resends || sent.unknown || receipt.outcome == SendOutcome::Unknown {
-        relist(write, &sent.step)?;
+        relist(write, attempt)?;
     }
     changed(write)
 }
@@ -341,8 +343,18 @@ pub fn unusable(write: &mut Write<'_>, attempt: AttemptId) -> Result<(), Service
 }
 
 /// 任务页上看得见的变了，再送一份去本社库。
-pub(super) fn relist(write: &mut Write<'_>, step: &str) -> Result<(), ServiceError> {
-    listing::post(write, task_of(step)?)
+pub(super) fn relist(write: &mut Write<'_>, attempt: AttemptId) -> Result<(), ServiceError> {
+    let tasks = all(
+        write,
+        "SELECT step FROM attempts WHERE id = ?1 OR id = (SELECT resends FROM attempts WHERE id = ?1)",
+        [attempt.to_string()],
+        |row| row.get::<_, String>(0),
+        |step| task_of(&step),
+    )?;
+    for task in tasks.into_iter().collect::<BTreeSet<_>>() {
+        listing::post(write, task)?;
+    }
+    Ok(())
 }
 
 /// 读过的那一样，当时的摘要。没有搜到的没有。

@@ -176,7 +176,7 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
     let mut agreed = None;
     for one in &sent {
         let Some(why) = one.unclear() else { continue };
-        if !ask.agreed.contains(&one.attempt) {
+        if !one.same_send || !ask.agreed.contains(&one.attempt) {
             return Verdict::Refused(Refused::told(Denial::ResultUnknown, why));
         }
         agreed = agreed.or(Some(one.attempt));
@@ -187,7 +187,18 @@ pub fn decide(ask: &Ask<'_>) -> Verdict {
             attempt: one.attempt,
         };
     }
-    for one in sent.iter().filter(|one| one.same_send && one.answered()) {
+    // 同意只管仍在等处理的原请求。迟到的回执可以取，不能再据此登记一次。
+    if !ask.agreed.is_empty() && agreed.is_none() {
+        return Verdict::Refused(Refused::told(
+            Denial::ResultUnknown,
+            GapWhy::ResultUnknown {},
+        ));
+    }
+    for one in sent.iter().filter(|one| {
+        one.answered()
+            && (one.same_send
+                || (one.answer == Answer::Taken && one.outcome == Some(SendOutcome::Truncated)))
+    }) {
         if one.task == ask.task
             && let Some(refused) = one.no_use_asking(ask.sent)
         {

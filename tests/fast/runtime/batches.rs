@@ -146,7 +146,7 @@ fn holds(
         assert_eq!(denied(desk.register(piece, &other)), Denial::ResultUnknown);
         let mut agreed = piece.clone();
         agreed.agreed = vec![sent];
-        go(desk.look(&agreed, &line));
+        assert_eq!(denied(desk.look(&agreed, &line)), Denial::ResultUnknown);
     }
     all_free(&desk);
     assert_eq!(sends(&desk), 1);
@@ -451,4 +451,19 @@ fn an_answer_about_the_older_draft_can_still_be_kept() {
     };
     let draft = desk.draft();
     assert_eq!(spans, [span(&draft, (2, 0), (2, u32::MAX))]);
+}
+
+#[test]
+fn report_batch_and_skill_make_distinct_materials() {
+    let desk = Desk::new();
+    let line = through(LINE);
+    let ask = |op| asking(desk.whole(&open(&desk, report, op)), (0..8).map(candidate));
+    let batch = ask(Operator::LlmJudgeBatch);
+    let skill = ask(Operator::LlmRunSkill);
+    let first = desk.done(&batch, &line);
+    let second = desk.done(&skill, &line);
+    assert_ne!(first, second);
+    assert!(
+        matches!(desk.look(&skill, &line), Answered::Reuse { artifact, .. } if artifact == second.to_string())
+    );
 }

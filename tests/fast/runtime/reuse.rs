@@ -125,6 +125,18 @@ fn after_an_edit_each_verdict_opens_its_own_door() {
     reuses(desk.register(&update, &through("乙模型")), updated);
     reuses(desk.register(&piece, &line), updated);
 
+    for old_changed in [true, false] {
+        let mut changed = update.clone();
+        let input = changed.update.as_mut().unwrap();
+        if old_changed {
+            input.old[0].1 = text_digest("另一版结论");
+        } else {
+            input.changes[0].before = Some(text_digest("另一版原文"));
+        }
+        assert_ne!(keys(&changed), keys(&update));
+        go(desk.look(&changed, &line));
+    }
+
     // 又改了一稿，以前比的不作数。
     desk.compared(done, "keep");
     desk.edit(5, "第五天，渡船也来了。");
@@ -574,6 +586,11 @@ fn a_cut_off_answer_is_only_filled_in() {
         [span(&draft, (3, 0), (9, u32::MAX))],
         "写了一半的那一段不算"
     );
+    assert_eq!(
+        denied(desk.register(&piece, &through("乙模型"))),
+        Denial::AlreadyDone
+    );
+    assert_eq!(desk.count("SELECT count(*) FROM attempts"), 1);
     let rest = Piece {
         spans: left,
         ..desk.window(&order, 1, 0, 0)
@@ -689,7 +706,7 @@ fn an_unknown_result_is_not_washed_off_by_new_windows_or_edits() {
         );
         let mut agreed = piece.clone();
         agreed.agreed = vec![lost];
-        go(desk.look(&agreed, &line));
+        assert_eq!(denied(desk.look(&agreed, &line)), Denial::ResultUnknown);
     };
     // 换了分窗：沾着的挂起，不沾着的照发。
     hangs(&desk, &desk.window(&order, 1, 3, 6));
@@ -708,13 +725,12 @@ fn an_unknown_result_is_not_washed_off_by_new_windows_or_edits() {
     };
     go(desk.look(&voted(1), &line));
     hangs(&desk, &voted(0));
-    // 编辑同意以后重发，发成了：核过的地方直接用它的结果。沾着的别的地方，要一直带着编辑同意过的那几次来，
-    // 键变了，表里记不下是谁替了谁。
-    let mut agreed = desk.window(&order, 0, 0, 4);
-    agreed.agreed = vec![lost];
-    let done = desk.done(&agreed, &line);
+    // 改了稿不能替原键重发。原请求迟到的回执查清后才解挂。
+    desk.receive(lost, receipt(SendOutcome::Completed));
+    desk.write(move |write| guard::unusable(write, lost));
+    let done = desk.done(&desk.window(&order, 0, 0, 4), &line);
     reuses(desk.look(&desk.window(&order, 2, 0, 0), &line), done);
-    hangs(&desk, &desk.window(&order, 1, 3, 6));
+    go(desk.look(&desk.window(&order, 1, 3, 6), &line));
 }
 
 /// 读过哪几段，照输入表找得到，也只有那几段的；材料记着哪个模型、什么标签、正文的摘要。

@@ -206,7 +206,13 @@ impl Question<'_> {
             versions.insert(digest("rules", self.rules));
         }
         // 给谁看、写哪种文档不同，写出来的就不是一样东西，不能互相顶替。
-        let made_for = digest("made_for", &(order.channel, order.document));
+        let mut made_for = digest("made_for", &(order.channel, order.document));
+        // 分批判定与普通成稿即使读了完全一样的材料，问的也不是一件事。
+        if matches!(by_item, Some(ByItem::Batch))
+            && !matches!(self::by_item(order.work.kind()), Some(ByItem::Batch))
+        {
+            made_for = digest("judge_batch", &made_for);
+        }
         let mut asks = vec![made_for];
         let mut grounds = Vec::new();
         let mut every = BTreeSet::new();

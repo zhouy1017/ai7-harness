@@ -217,3 +217,35 @@ fn a_late_recount_does_not_undo_a_newer_change() {
     assert_eq!(deliver(&desk), 2);
     assert_eq!(row(&desk, order.task, "done_steps"), ["1"]);
 }
+
+#[test]
+fn another_tasks_resend_refreshes_the_original_task() {
+    let mut desk = Desk::new();
+    let a = desk.open(1);
+    let mut b = desk.whole(&desk.open(1));
+    let line = through("甲模型");
+    let lost = desk.send(&desk.whole(&a), &line).attempt();
+    desk.receive(lost, receipt(SendOutcome::Unknown));
+    b.agreed = vec![lost];
+    let check = |desk: &Desk, value: &str| {
+        deliver(desk);
+        assert_eq!(row(desk, a.task, UNKNOWN), [value]);
+    };
+    check(&desk, "1");
+    let permit = go(desk.register(&b, &line));
+    check(&desk, "0");
+    permit.cancel(&desk.store()).unwrap();
+    check(&desk, "1");
+    let again = desk.send(&b, &line).attempt();
+    check(&desk, "0");
+    desk.receive(again, receipt(SendOutcome::RateLimited));
+    check(&desk, "1");
+    let _permit = go(desk.register(&b, &line));
+    check(&desk, "0");
+    desk.restart();
+    let process = desk.process;
+    desk.write(move |write| guard::settle(write, process));
+    check(&desk, "1");
+    desk.done(&b, &line);
+    check(&desk, "0");
+}
