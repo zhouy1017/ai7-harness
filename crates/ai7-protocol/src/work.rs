@@ -9,11 +9,13 @@
 //! - [`keys`]：发送键和结果键。
 //! - [`inputs`]：一条结果是看着什么得出来的。
 //! - [`archive`]：档案里要让程序对账的条目。
+//! - [`norm`]：那些条目里读好的值怎么写。
 //! - [`samples`]：样例工单和应有的回执，后端和页面共用。
 
 pub mod archive;
 pub mod inputs;
 pub mod keys;
+pub mod norm;
 pub mod order;
 pub mod samples;
 pub mod standard;

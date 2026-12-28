@@ -2544,7 +2544,8 @@
         "T-544",
         "T-436",
         "T-437",
-        "T-443"
+        "T-443",
+        "T-444"
       ],
       "allowed_write_paths": [
         "crates/ai7-reading/Cargo.toml",
@@ -3038,6 +3039,33 @@
       "acceptance_cmd": "cargo test --locked -p ai7-reading windows:: && cargo test --locked -p ai7-tests --test fast windows::",
       "card_path": "tasks/cards/T-443.md",
       "status": "in_progress"
+    },
+    {
+      "id": "T-444",
+      "title": "读一章交回什么：固定写法、格式说明和更正",
+      "phase": "r3_core",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-412",
+        "T-413"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-archive/**",
+        "assets/skills/reading.cast.md",
+        "assets/skills/reading.plot.md",
+        "tests/fast/archive/**",
+        "tests/fast/builtin_skills/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/research/02-map-extraction.md#§一次请求进什么、出什么,§数据结构,§时间和年龄",
+        "docs/0.9/adr/0011-archive-three-layers-for-the-model-only.md",
+        "docs/0.9/srs/functions-a.md#FR-REV-125",
+        "docs/0.9/research/00-selection-proposal.md#§落地约定"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
+      "card_path": "tasks/cards/T-444.md",
+      "status": "pending"
     },
     {
       "id": "T-438",
@@ -4185,7 +4213,8 @@
         "T-560",
         "T-570",
         "T-429",
-        "T-558"
+        "T-558",
+        "T-444"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/**",
