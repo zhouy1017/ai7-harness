@@ -30,7 +30,7 @@ pub(crate) fn dates<'a>(held: &[&'a Paragraph]) -> Vec<Dated<'a>> {
             start += line.len();
             let line = text[range.clone()].trim();
             let (dated, today) = evidence(line);
-            if !dated || (paragraph.form == Form::Note && !today) {
+            if !dated {
                 continue;
             }
             let closing = Some(nth) == last && paragraph.form == Form::Prose && start >= last_end;

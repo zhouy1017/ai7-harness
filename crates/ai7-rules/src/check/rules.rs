@@ -58,7 +58,7 @@ impl Ruled {
 
 /// 两条规则说到同一处时谁让谁。
 pub(crate) struct Precedence<'a> {
-    literal: HashMap<RuleId, &'a Rule>,
+    by_id: HashMap<RuleId, &'a Rule>,
     pub conflicts: Vec<(RuleId, RuleId)>,
     /// 同一层打架的两条争的写法，两条都不用它。
     disputed: HashSet<(RuleId, &'a str)>,
@@ -73,7 +73,11 @@ impl<'a> Precedence<'a> {
             .collect();
         let (conflicts, disputed) = conflicting(&literal);
         Self {
-            literal: literal.iter().map(|one| (one.rule.id, &one.rule)).collect(),
+            by_id: rules
+                .in_force
+                .iter()
+                .map(|one| (one.rule.id, &one.rule))
+                .collect(),
             conflicts,
             disputed,
         }
@@ -87,7 +91,8 @@ impl<'a> Precedence<'a> {
     pub fn narrower(&self, one: &InForce) -> Vec<&'a Rule> {
         one.yields_to
             .iter()
-            .filter_map(|id| self.literal.get(id).copied())
+            .filter_map(|id| self.by_id.get(id).copied())
+            .filter(|lower| lower.kind.is_literal() == one.rule.kind.is_literal())
             .filter(|lower| lower.scope.as_deref().map(Scope::read) != Some(Scope::Unknown))
             .collect()
     }
@@ -104,7 +109,7 @@ pub(crate) fn taken(
 ) -> bool {
     narrower.iter().any(|lower| {
         writings(lower).any(|said| said == writing)
-            && reaches(lower, paragraph, spans, present, start)
+            && reaches(lower, paragraph, present, spans.at(start))
     })
 }
 
@@ -135,7 +140,7 @@ pub(super) fn scan(
             let text = view.paragraph.text.as_str();
             for writing in writings(rule) {
                 for (start, matched) in text.match_indices(writing) {
-                    if !reaches(rule, view.paragraph, &view.spans, &view.conditions, start)
+                    if !reaches(rule, view.paragraph, &view.conditions, view.spans.at(start))
                         || taken(
                             &narrower,
                             writing,

@@ -222,7 +222,7 @@ fn things_of_today_are_written_down_with_their_chapter_and_change_nothing() {
 }
 
 #[test]
-fn every_modern_year_line_is_quoted_in_place_even_when_the_year_repeats() {
+fn every_dated_line_including_early_notes_is_quoted_in_place() {
     let long = format!("{MORE}{MORE}{MORE}二〇二二年他又读了一遍。{MORE}");
     let lines = [
         "1979 年 1 月起不再加印。",
@@ -244,14 +244,33 @@ fn every_modern_year_line_is_quoted_in_place_even_when_the_year_repeats() {
     let found = judge(&texts);
     assert_eq!(found.standard.book.level, Level::Light);
     let dated = dated_lines(&found);
-    assert_eq!(dated.len(), lines.len() + 3);
-    for (says, quote) in dated {
+    assert_eq!(dated.len(), texts.len());
+    for (says, _) in dated {
         assert!(says.starts_with("“二〇二二年版前言”"));
-        assert_ne!(quote, "一九二七年初版。");
     }
-    for one in &texts[..texts.len() - 1] {
+    for one in &texts {
         assert!(shows(&found, &one.text));
     }
+    let note = texts.last().unwrap();
+    let basis = found
+        .standard
+        .book
+        .basis
+        .iter()
+        .find(|basis| {
+            basis
+                .seen
+                .as_ref()
+                .is_some_and(|seen| seen.at.paragraph == note.id)
+        })
+        .expect("旧版日期也要带上注释原文和位置");
+    assert_eq!(
+        basis.says,
+        "“二〇二二年版前言”里有一行写着日期，看不出是谁写的"
+    );
+    let seen = basis.seen.as_ref().unwrap();
+    assert_eq!(seen.quote, "一九二七年初版。");
+    assert_eq!(seen.at.start..seen.at.end, 0..8);
     for line in ["编号12022.10", "书号 9787200000002022", "2101", "1 9 7 9"] {
         assert!(!shows(&judge(&[paragraph(line)]), line), "{line}");
     }

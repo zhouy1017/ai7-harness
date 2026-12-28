@@ -100,25 +100,22 @@ impl Scope {
     }
 }
 
-/// 这条规则管不管得到这一段里这个字节位置。认不出的范围算管得到。
+/// 这条规则管不管得到这一段里的这个语境。认不出的范围算管得到。
 pub(crate) fn reaches(
     rule: &Rule,
     paragraph: &Paragraph,
-    spans: &Spans,
     present: &[Condition],
-    byte: usize,
+    context: Context,
 ) -> bool {
     if rule.applies_when.is_some_and(|one| !present.contains(&one)) {
         return false;
     }
     match rule.scope.as_deref().map(Scope::read) {
         None | Some(Scope::Everywhere | Scope::Unknown) => true,
-        Some(Scope::Dialogue) => spans.at(byte) == Context::Dialogue,
-        Some(Scope::Quotation) => spans.at(byte) == Context::Quotation,
-        Some(Scope::Verse) => spans.at(byte) == Context::Verse,
-        Some(Scope::Narration) => {
-            spans.at(byte) == Context::Narration && paragraph.form != Form::Heading
-        }
+        Some(Scope::Dialogue) => context == Context::Dialogue,
+        Some(Scope::Quotation) => context == Context::Quotation,
+        Some(Scope::Verse) => context == Context::Verse,
+        Some(Scope::Narration) => context == Context::Narration && paragraph.form != Form::Heading,
         Some(Scope::Note) => paragraph.form == Form::Note,
         Some(Scope::Heading) => paragraph.form == Form::Heading,
     }

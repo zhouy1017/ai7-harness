@@ -231,6 +231,33 @@ fn repeated_runs_of_thirty_characters_are_listed_with_both_places() {
 }
 
 #[test]
+fn overlapping_runs_with_different_sources_keep_both_pairs_of_positions() {
+    let [a, b, c] = ["甲", "乙", "丙"].map(|one| one.repeat(15));
+    let texts = paragraphs(&[&format!("{a}{b}丁{b}{c}戊{a}{b}{c}")]);
+    let report = check_with(&texts, &standard(Level::Original), &rules(vec![]), &[], &[]);
+    let pairs: Vec<_> = report
+        .duplicates
+        .iter()
+        .map(|one| {
+            assert_eq!(one.chars, 30);
+            assert_eq!(one.kind, Repeat::Text);
+            let [first] = one.first.as_slice() else {
+                panic!("第一处应在一段内")
+            };
+            let [second] = one.second.as_slice() else {
+                panic!("第二处应在一段内")
+            };
+            assert_eq!(
+                (first.paragraph, second.paragraph),
+                (texts[0].id, texts[0].id)
+            );
+            (first.start..first.end, second.start..second.end)
+        })
+        .collect();
+    assert_eq!(pairs, [(0..30, 62..92), (31..61, 77..107)]);
+}
+
+#[test]
 fn a_scan_can_be_cancelled_and_gives_the_same_answer_twice() {
     let texts = paragraphs(&["帐本,笔划…身分。"; 20]);
     let standard = standard(Level::Contemporary);
@@ -329,6 +356,78 @@ fn only_rules_that_bear_on_the_window_are_picked_and_long_lists_are_batched() {
     let window = paragraphs(&["他说：“王冕来了。”"]);
     let picked = ai7_rules::select(&all, &window);
     assert_eq!(picked.batches.iter().map(Vec::len).sum::<usize>(), 31);
+}
+
+#[test]
+fn narration_preferences_need_narration_in_the_window() {
+    let mut narrative = rule(Layer::House, Kind::Preference, "叙述尽量简短", &[]);
+    narrative.rule.scope = Some("叙述".to_owned());
+    let all = rules(vec![narrative]);
+    for text in [
+        Paragraph {
+            form: Form::Quotation,
+            ..paragraph("引来的话")
+        },
+        Paragraph {
+            form: Form::Verse,
+            ..paragraph("山外有青山")
+        },
+        paragraph("“你来了。”"),
+    ] {
+        assert!(ai7_rules::select(&all, &[text]).batches.is_empty());
+    }
+    assert_eq!(
+        ai7_rules::select(&all, &paragraphs(&["他说：“你来了。”"]))
+            .batches
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_preference_yields_only_where_the_lower_preference_applies() {
+    let mut book = rule(Layer::Book, Kind::Preference, "引文照录", &[]);
+    book.rule.scope = Some("引文".to_owned());
+    let mut house = rule(Layer::House, Kind::Preference, "统一数字写法", &[]);
+    for one in [&mut book, &mut house] {
+        one.rule.topic = Some("数字".to_owned());
+    }
+    let (lower, upper) = (book.rule.id, house.rule.id);
+    house.yields_to.push(lower);
+    let mut all = rules(vec![book, house]);
+    let quote = Paragraph {
+        form: Form::Quotation,
+        ..paragraph("十里长街")
+    };
+    let picked = ai7_rules::select(&all, std::slice::from_ref(&quote));
+    assert_eq!(
+        picked.batches[0]
+            .iter()
+            .map(|one| one.rule.id)
+            .collect::<Vec<_>>(),
+        [lower]
+    );
+    assert_eq!(picked.covered, [(upper, lower)]);
+    let mixed = ai7_rules::select(&all, &paragraphs(&["书上写着“十里长街”。"]));
+    assert_eq!(
+        mixed.batches[0]
+            .iter()
+            .map(|one| one.rule.id)
+            .collect::<Vec<_>>(),
+        [lower, upper]
+    );
+    assert!(mixed.covered.is_empty());
+
+    all.in_force[0].rule.applies_when = Some(Condition::HasForeign);
+    let picked = ai7_rules::select(&all, &[quote]);
+    assert_eq!(
+        picked.batches[0]
+            .iter()
+            .map(|one| one.rule.id)
+            .collect::<Vec<_>>(),
+        [upper]
+    );
+    assert!(picked.covered.is_empty());
 }
 
 #[test]

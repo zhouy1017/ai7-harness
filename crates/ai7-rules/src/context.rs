@@ -52,6 +52,27 @@ impl Spans {
             .map_or(Context::Narration, |(_, context)| *context)
     }
 
+    /// 这一段实际有哪些语境。整段有样式时和 at 一样，以整段为准。
+    pub fn contexts(&self, text: &str) -> Vec<Context> {
+        if let Some(whole) = self.whole {
+            return vec![whole];
+        }
+        let mut contexts = Vec::new();
+        let mut end = 0;
+        let mut narration = false;
+        for (range, context) in &self.quoted {
+            narration |= !text[end..range.start].trim().is_empty();
+            if !contexts.contains(context) {
+                contexts.push(*context);
+            }
+            end = range.end;
+        }
+        if narration || !text[end..].trim().is_empty() {
+            contexts.push(Context::Narration);
+        }
+        contexts
+    }
+
     pub fn has(&self, context: Context) -> bool {
         self.whole == Some(context) || self.quoted.iter().any(|(_, one)| *one == context)
     }

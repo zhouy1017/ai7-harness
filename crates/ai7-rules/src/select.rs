@@ -9,7 +9,7 @@ use ai7_protocol::{ids::RuleId, position::Position};
 use crate::{
     InForce, Rules,
     check::{Precedence, taken},
-    context::{Form, Paragraph, Spans, spans},
+    context::{Paragraph, Spans, spans},
     matching::{Text, conditions, reaches, writings},
     tuning::PREFERENCES_PER_BATCH,
 };
@@ -43,13 +43,23 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
         .map(|(one, spans)| conditions(one, spans))
         .collect();
 
+    let contexts: Vec<_> = window
+        .iter()
+        .zip(&quoted)
+        .map(|(one, spans)| spans.contexts(&one.text))
+        .collect();
+    let mut covered: Vec<_> = rules
+        .covered
+        .iter()
+        .map(|one| (one.rule.id, one.by))
+        .collect();
     let precedence = Precedence::new(rules);
     let mut literal = Vec::new();
     let mut preferences = Vec::new();
     for one in &rules.in_force {
+        let narrower = precedence.narrower(one);
         if one.rule.kind.is_literal() {
             let mut hits = Vec::new();
-            let narrower = precedence.narrower(one);
             for (nth, paragraph) in window.iter().enumerate() {
                 let (spans, present) = (&quoted[nth], &conditions[nth]);
                 for writing in writings(&one.rule) {
@@ -57,7 +67,7 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
                         continue;
                     }
                     for (start, _) in paragraph.text.match_indices(writing) {
-                        if reaches(&one.rule, paragraph, spans, present, start)
+                        if reaches(&one.rule, paragraph, present, spans.at(start))
                             && !taken(&narrower, writing, paragraph, spans, present, start)
                         {
                             hits.push(texts[nth].position(start..start + writing.len()));
@@ -69,14 +79,27 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
                 literal.push(Matched { rule: one, hits });
             }
         } else {
-            let here = window.iter().enumerate().any(|(nth, paragraph)| {
-                let rule = &one.rule;
-                rule.applies_when
-                    .is_none_or(|needs| conditions[nth].contains(&needs))
-                    && scope_present(rule.scope.as_deref(), paragraph, &quoted[nth])
+            // 混合窗口里，哪怕只剩一种语境没有让给下层，也还要带上这条偏好。
+            let mut by = Vec::new();
+            let needed = window.iter().enumerate().any(|(nth, paragraph)| {
+                contexts[nth].iter().any(|&context| {
+                    let applies = |rule| reaches(rule, paragraph, &conditions[nth], context);
+                    if !applies(&one.rule) {
+                        return false;
+                    }
+                    let Some(lower) = narrower.iter().find(|lower| applies(lower)) else {
+                        return true;
+                    };
+                    if !by.contains(&lower.id) {
+                        by.push(lower.id);
+                    }
+                    false
+                })
             });
-            if here {
+            if needed {
                 preferences.push(one);
+            } else {
+                covered.extend(by.into_iter().map(|id| (one.rule.id, id)));
             }
         }
     }
@@ -86,26 +109,8 @@ pub fn select<'a>(rules: &'a Rules, window: &[Paragraph]) -> Selection<'a> {
             .chunks(PREFERENCES_PER_BATCH)
             .map(<[_]>::to_vec)
             .collect(),
-        covered: rules
-            .covered
-            .iter()
-            .map(|one| (one.rule.id, one.by))
-            .collect(),
+        covered,
         conflicts: precedence.conflicts,
         unreadable: &rules.unreadable,
-    }
-}
-
-/// 适用范围在这一段里出现没有。认不出的范围当作出现了，交模型看。
-fn scope_present(scope: Option<&str>, paragraph: &Paragraph, spans: &Spans) -> bool {
-    use crate::{context::Context, matching::Scope};
-    match scope.map(Scope::read) {
-        None | Some(Scope::Everywhere | Scope::Unknown) => true,
-        Some(Scope::Dialogue) => spans.has(Context::Dialogue),
-        Some(Scope::Quotation) => spans.has(Context::Quotation),
-        Some(Scope::Verse) => spans.has(Context::Verse),
-        Some(Scope::Narration) => paragraph.form != Form::Heading,
-        Some(Scope::Note) => paragraph.form == Form::Note,
-        Some(Scope::Heading) => paragraph.form == Form::Heading,
     }
 }

@@ -85,22 +85,37 @@ pub(crate) fn duplicates(
     let chars: Vec<char> = units.iter().map(|one| one.one).collect();
     let mut seen: HashMap<&[char], usize> = HashMap::new();
     let mut found = Vec::new();
-    let mut at = 0;
-    // 登记到哪儿了：只登记整个在 `at` 前面的起点，两处就不会压在一起。
-    let mut indexed = 0;
-    while at + REPEAT_CHARS <= chars.len() {
-        if at % 1024 == 0 && cancelled() {
+    let mut source = 0..0;
+    let mut end = 0;
+    // 每个起点都看。只登记已经结束的窗口，同一对里的两处不能压在一起。
+    for (at, window) in chars.windows(REPEAT_CHARS).enumerate() {
+        if at.is_multiple_of(1024) && cancelled() {
             return None;
         }
-        while indexed + REPEAT_CHARS <= at {
-            seen.entry(&chars[indexed..indexed + REPEAT_CHARS])
-                .or_insert(indexed);
-            indexed += 1;
+        if at >= REPEAT_CHARS {
+            let start = at - REPEAT_CHARS;
+            seen.entry(&chars[start..at]).or_insert(start);
         }
-        let Some(&earlier) = seen.get(&chars[at..at + REPEAT_CHARS]) else {
-            at += 1;
+        let Some(&earlier) = seen.get(window) else {
             continue;
         };
+        // 同一对沿原位置平移不重报。紧挨着的连写也不逐字重报。
+        // 另一处来源仍要看，例如 AB 和 BC 在末尾的 ABC 中共用 B。
+        if at < end {
+            let previous = end - source.len();
+            let aligned = at - earlier == previous - source.start;
+            if aligned || (source.end == previous && source.contains(&earlier)) {
+                continue;
+            }
+            // 若无法越过上一处的末尾，不必重新逐字比对长串相同文字。
+            let overlap = end - at;
+            if end == chars.len()
+                || earlier + overlap >= at
+                || chars[earlier + overlap] != chars[end]
+            {
+                continue;
+            }
+        }
         let mut length = REPEAT_CHARS;
         while at + length < chars.len()
             && earlier + length < at
@@ -108,14 +123,18 @@ pub(crate) fn duplicates(
         {
             length += 1;
         }
-        let second = &units[at..at + length];
+        if at + length <= end {
+            continue;
+        }
+        source = earlier..earlier + length;
+        end = at + length;
+        let second = &units[at..end];
         found.push(Duplicate {
-            first: places(&units[earlier..earlier + length]),
+            first: places(&units[source.clone()]),
             second: places(second),
             chars: length,
-            kind: kind(&chars[at..at + length], second),
+            kind: kind(&chars[at..end], second),
         });
-        at += length;
     }
     Some(found)
 }
