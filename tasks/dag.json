@@ -2108,7 +2108,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-runtime && cargo test --locked -p ai7-tests --test fast runtime:: && cargo test --locked -p ai7-tests --test fast gate::",
       "card_path": "tasks/cards/T-401.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-402",
