@@ -3099,7 +3099,9 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-412",
-        "T-413"
+        "T-413",
+        "T-500",
+        "T-501"
       ],
       "allowed_write_paths": [
         "crates/ai7-archive/**",
@@ -3112,6 +3114,8 @@
         "docs/0.9/research/02-map-extraction.md#§一次请求进什么、出什么,§数据结构,§时间和年龄",
         "docs/0.9/adr/0011-archive-three-layers-for-the-model-only.md",
         "docs/0.9/srs/functions-a.md#FR-REV-125",
+        "crates/ai7-store/migrations/0042_archive_corrections.sql",
+        "crates/ai7-protocol/src/ops/review.rs",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
