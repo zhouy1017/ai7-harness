@@ -246,6 +246,7 @@ fn a_note_the_original_never_had_is_typed_again() {
         Anchored::Image {
             source: "rI404".into(),
             original: ai7_protocol::ids::SourceId::random(),
+            nth: None,
         },
     ];
     for what in strange {

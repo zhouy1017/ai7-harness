@@ -182,15 +182,9 @@
           "field": "reasoning.effort",
           "values": [
             "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
+            "high"
           ],
-          "default": "未知"
+          "default": "high"
         }
       ],
       "tools": true,
@@ -225,15 +219,9 @@
           "field": "reasoning.effort",
           "values": [
             "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
+            "high"
           ],
-          "default": "未知"
+          "default": "high"
         }
       ],
       "tools": true,
@@ -268,15 +256,9 @@
           "field": "reasoning.effort",
           "values": [
             "none",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "ultra"
+            "high"
           ],
-          "default": "未知"
+          "default": "high"
         }
       ],
       "tools": true,
@@ -385,18 +367,6 @@
         "pricing"
       ]
     },
-    "/models/0/effort/0/default": {
-      "pages": [
-        "models",
-        "chat",
-        "messages",
-        "responses",
-        "thinking",
-        "search",
-        "pricing"
-      ],
-      "note": "文档只说默认开启思考，没说默认等于哪一档"
-    },
     "/models/0/cache_min_tokens": {
       "pages": [
         "models",
@@ -408,18 +378,6 @@
         "pricing"
       ]
     },
-    "/models/1/effort/0/default": {
-      "pages": [
-        "models",
-        "chat",
-        "messages",
-        "responses",
-        "thinking",
-        "search",
-        "pricing"
-      ],
-      "note": "文档只说默认开启思考，没说默认等于哪一档"
-    },
     "/models/1/cache_min_tokens": {
       "pages": [
         "models",
@@ -430,18 +388,6 @@
         "search",
         "pricing"
       ]
-    },
-    "/models/2/effort/0/default": {
-      "pages": [
-        "models",
-        "chat",
-        "messages",
-        "responses",
-        "thinking",
-        "search",
-        "pricing"
-      ],
-      "note": "文档只说默认开启思考，没说默认等于哪一档"
     },
     "/models/2/cache_min_tokens": {
       "pages": [

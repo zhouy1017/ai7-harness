@@ -712,10 +712,13 @@ export class Model {
   #put(one: HalfComment): void {
     const { mark } = one;
     // 同一条再记一次也要是新的一份：排在清掉前面的旧的那次不能顶掉它。
-    const kept = this.#local.keepHalf({ ...one });
+    const kept = this.#local.keepHalf({ ...one }, () => {
+      this.#unstored.delete(mark);
+    });
     this.#storing = kept.then((stored) => {
       if (stored) this.#unstored.delete(mark);
-      else this.#unstored.add(mark);
+      // 结果回来时这一条可能已经清掉了：再记上就没有哪次写能去掉它。
+      else if (this.#kept.has(mark)) this.#unstored.add(mark);
     });
   }
 

@@ -5,7 +5,7 @@
   "credential": "zhipu-bigmodel",
   "billing": { "mode": "按量", "src": ["pricing", "keys"] },
   "terms": { "url": "https://docs.bigmodel.cn/cn/terms/user-agreement", "src": ["terms"] },
-  "note": "按用量计费，这里填按量付费的接口密钥。GLM Coding Plan 套餐只给官方支持的编程工具用，它的密钥不能和这里的混用；国际站的密钥也不能混用。",
+  "note": "按用量计费，这里填按量付费的接口密钥。GLM Coding Plan 套餐只给官方支持的编程工具用，它的密钥不能和这里的混用；国际站的密钥也不能混用。走 Responses 接口时，思考强度选“低”，智谱会按“高”来跑。",
   "verified": "未验证",
   "endpoints": [
     {

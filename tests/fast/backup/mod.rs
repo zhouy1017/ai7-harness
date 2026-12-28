@@ -34,6 +34,8 @@ use ai7_store::{
 };
 use rusqlite::Connection;
 
+use crate::store::rows;
+
 /// 两本书。同一个作者、同一份原件、同一个旧库来源，其余各是各的。
 struct Fixture {
     dir: PathBuf,
@@ -46,7 +48,7 @@ const BOOKS: [&str; 2] = [
     "00000000-0000-4000-8000-000000000002",
 ];
 /// 只属于某一本书的字，另一本的单书包里一处也不许有。
-const OWN: [[&str; 6]; 2] = [
+const OWN: [[&str; 7]; 2] = [
     [
         "甲书正文秋夜",
         "甲书书名",
@@ -54,6 +56,7 @@ const OWN: [[&str; 6]; 2] = [
         "甲书署名",
         "甲书责编",
         "甲书删掉的段",
+        "甲书任务里的字",
     ],
     [
         "乙书正文冬晨",
@@ -62,10 +65,16 @@ const OWN: [[&str; 6]; 2] = [
         "乙书署名",
         "乙书责编",
         "乙书删掉的段",
+        "乙书任务里的字",
     ],
 ];
 /// 只在本社库、几本书共用的字，单书包里不许有。
-const SHARED: [&str; 3] = ["本社规则措辞", "字表词条写法", "公用设置内容"];
+const SHARED: [&str; 4] = [
+    "本社规则措辞",
+    "字表词条写法",
+    "公用设置内容",
+    "技能配方经验",
+];
 const LOCAL: &str = "只留本机的设置内容";
 
 fn run(store: &Store, sql: String) {
@@ -101,18 +110,22 @@ impl Fixture {
                  INSERT INTO settings (id, value) VALUES ('偏好', '{}'), ('改过', '旧值');
                  UPDATE settings SET value = '新值' WHERE id = '改过';
                  INSERT INTO settings (id, value, local) VALUES ('本机', '{LOCAL}', 1);
-                 INSERT INTO service_runs (epoch) VALUES ('一次运行');",
-                SHARED[0], SHARED[1], SHARED[2]
+                 INSERT INTO service_runs (epoch) VALUES ('一次运行'); {}",
+                SHARED[0],
+                SHARED[1],
+                SHARED[2],
+                rows::library(SHARED[3])
             ),
         );
         let books = BOOKS.map(|id| id.parse::<BookId>().unwrap());
         for (at, id) in BOOKS.into_iter().enumerate() {
-            let [text, title, mark, authors, editor, gone] = OWN[at];
+            let [text, title, mark, authors, editor, gone, work] = OWN[at];
             let register = format!(
                 "INSERT INTO books (id, manuscript, title) VALUES ('{id}', '稿{at}', '{title}');
                  INSERT INTO book_people (id, book, person, role) VALUES ('任{at}', '{id}', '人', 'author');
                  INSERT INTO book_credits (id, book, authors, editors) VALUES ('署{at}', '{id}', '{authors}', '{editor}');
-                 INSERT INTO legacy_objects (source, domain, old_id, record) VALUES ('旧源', 'books', '旧{at}', '{id}');"
+                 INSERT INTO legacy_objects (source, domain, old_id, record) VALUES ('旧源', 'books', '旧{at}', '{id}'); {}",
+                rows::listed(at, id, work)
             );
             let fill = format!(
                 "INSERT INTO manuscripts (id, book) VALUES ('稿{at}', '{id}');
@@ -120,7 +133,8 @@ impl Fixture {
                      ('段{at}', '稿{at}', 0, '{text}'), ('删{at}', '稿{at}', 1, '{gone}');
                  DELETE FROM paragraphs WHERE id = '删{at}';
                  INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body)
-                     VALUES ('记{at}', '稿{at}', 'note', '段{at}', 0, 1, '甲', '{mark}');"
+                     VALUES ('记{at}', '稿{at}', 'note', '段{at}', 0, 1, '甲', '{mark}'); {}",
+                rows::book(at, work)
             );
             let hash = sha256(b"\xe8\x87\xaa\xe6\x8b\x9f\xe7\x9a\x84\xe5\x85\xb1\xe7\x94\xa8\xe5\x8e\x9f\xe4\xbb\xb6");
             shelf
@@ -265,7 +279,13 @@ fn a_library_package_holds_everything_but_what_stays_on_this_machine() {
 
     let into = unpacked(&package);
     let library = Connection::open(into.join("library.sqlite")).unwrap();
-    assert_eq!(one::<i64>(&library, "SELECT count(*) FROM service_runs"), 0);
+    for local in ["service_runs", "failure_counts", "quota_snapshots"] {
+        let left = format!("SELECT count(*) FROM {local}");
+        assert_eq!(one::<i64>(&library, &left), 0, "{local}");
+    }
+    // 连接只有说明，照样带走。
+    let accounts = "SELECT count(*) FROM model_accounts";
+    assert_eq!(one::<i64>(&library, accounts), 1);
     assert_eq!(one::<i64>(&library, "SELECT count(*) FROM settings"), 2);
     // 删掉本机设置不算编辑删的，不许留删除记号。
     assert_eq!(one::<i64>(&library, "SELECT count(*) FROM tombstones"), 0);
@@ -328,8 +348,10 @@ fn a_book_package_carries_nothing_of_the_other_book() {
         }
         // 反过来确认这样搜是搜得到的。
         let database = &files[&format!("books/{id}.sqlite")];
-        assert!(holds(database, OWN[at][0]) && holds(database, OWN[at][2]));
-        for text in [OWN[at][1], OWN[at][3], "共同作者"] {
+        for text in [OWN[at][0], OWN[at][2], OWN[at][6]] {
+            assert!(holds(database, text), "{text}");
+        }
+        for text in [OWN[at][1], OWN[at][3], OWN[at][6], "共同作者"] {
             assert!(holds(&files["library.sqlite"], text), "{text}");
         }
 
@@ -363,6 +385,14 @@ fn a_book_package_carries_nothing_of_the_other_book() {
             one::<i64>(&library, "SELECT count(*) FROM legacy_objects"),
             1
         );
+        // 这本书的任务、等着的那次修复和它修的是什么，跟着走；在做的都停下了。
+        let tasks = "SELECT group_concat(state) FROM (SELECT state FROM task_list ORDER BY task)";
+        assert_eq!(
+            one::<String>(&library, tasks),
+            "interrupted,done,interrupted"
+        );
+        let repairs = "SELECT count(*) FROM repair_queue JOIN revocations ON id = revocation";
+        assert_eq!(one::<i64>(&library, repairs), 1);
         assert_eq!(
             one::<String>(&library, "SELECT id FROM store_identity"),
             one::<String>(&source, "SELECT id FROM store_identity")

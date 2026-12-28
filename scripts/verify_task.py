@@ -69,8 +69,11 @@ def static_checks(files: list[str]) -> list[str]:
         if packages:
             cmds.append("cargo clippy --locked --all-targets " + " ".join(f"-p {p}" for p in sorted(packages)) + " -- -D warnings")
     web = [f.removeprefix("web/") for f in exist if f.startswith("web/") and f.endswith((".ts", ".tsx", ".css"))]
+    # 生成的文件写在 web/.prettierignore 里，传了也不查；一多，命令行就超过 Windows 的长度上限。
+    shown = [f for f in web if not f.startswith("src/generated/")]
+    if shown:
+        cmds.append("pnpm --dir web exec prettier --check " + " ".join(map(q, shown)))
     if web:
-        cmds.append("pnpm --dir web exec prettier --check " + " ".join(map(q, web)))
         if any(f.endswith((".ts", ".tsx")) for f in web):
             cmds.append("pnpm --dir web exec tsc --noEmit")
     cmds += [f"bash -n {q(f)}" for f in exist if f.endswith(".sh")]

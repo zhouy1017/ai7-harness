@@ -24,7 +24,7 @@
       "errors": {
         "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
-          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded", "needs_wait": true },
           { "status": 429, "field": "error.code", "equals": "slow_down" }
         ],
         "balance": [{"status": 429, "field": "error.code", "equals": "credit_balance_exhausted"}],
@@ -36,7 +36,7 @@
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "context_length_exceeded"}]
       },
-      "src": ["chat", "cache", "errors", "list"]
+      "src": ["chat", "cache", "errors", "limits", "list"]
     },
     {
       "format": "Responses",
@@ -55,7 +55,7 @@
       "errors": {
         "order": ["window", "balance", "context_too_long", "rate_limit"],
         "rate_limit": [
-          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded" },
+          { "status": 429, "field": "error.code", "equals": "rate_limit_exceeded", "needs_wait": true },
           { "status": 429, "field": "error.code", "equals": "slow_down" }
         ],
         "balance": [{"status": 429, "field": "error.code", "equals": "credit_balance_exhausted"}],
@@ -67,7 +67,7 @@
         ],
         "context_too_long": [{"status": 400, "field": "error.code", "equals": "context_length_exceeded"}]
       },
-      "src": ["reasoning", "cache", "errors", "list", "web"]
+      "src": ["reasoning", "cache", "errors", "limits", "list", "web"]
     }
   ],
   "models": [
@@ -188,6 +188,7 @@
     "selection": { "url": "https://developers.openai.com/api/docs/guides/model-selection", "read": "2026-12-27" },
     "cache": { "url": "https://developers.openai.com/api/docs/guides/prompt-caching", "read": "2026-12-27" },
     "errors": { "url": "https://developers.openai.com/api/docs/guides/error-codes", "read": "2026-12-27" },
+    "limits": { "url": "https://developers.openai.com/api/docs/guides/rate-limits", "read": "2026-12-27" },
     "chat": {
       "url": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create",
       "read": "2026-12-27"

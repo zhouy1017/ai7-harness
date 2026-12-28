@@ -39,17 +39,23 @@ impl ErrorNote {
     pub(super) fn read(status: u16, request_id: Option<String>, body: &[u8], key: &Secret) -> Self {
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
         let find = |places: &[&str]| {
-            places
-                .iter()
-                .find_map(|place| plain(body.pointer(place)?.as_str()?, key))
+            places.iter().find_map(|place| match body.pointer(place)? {
+                Value::String(text) => plain(text, key),
+                // 有几家的原因码是数字。和状态码一样的等于没说。
+                Value::Number(number) if number.as_u64() != Some(status.into()) => {
+                    plain(&number.to_string(), key)
+                }
+                _ => None,
+            })
         };
         Self {
             status,
             code: find(&[
                 "/error/details/error_code",
+                // Gemini 的 `code` 只是状态码，名字在 `status` 里。
+                "/error/status",
                 "/error/code",
                 "/error/type",
-                "/error/status",
                 "/response/error/code",
                 "/code",
             ]),

@@ -17,6 +17,8 @@ use crate::send::{
     register,
 };
 
+mod providers;
+
 const KEY: &str = "sk-假的-不是真钥匙";
 const HEADER_KEY: &str = "sk-fake-for-test";
 const MANUSCRIPT: &str = "他把那封信压在镇纸底下，谁也没告诉。";
@@ -37,17 +39,24 @@ struct Server {
 impl Server {
     /// 每来一个请求都回同样的字节。
     async fn start(reply: impl Into<Vec<u8>>, then: Then) -> Self {
+        Self::replying(vec![reply.into()], then).await
+    }
+
+    /// 按先后回，回到最后一份就一直是它。
+    async fn replying(replies: Vec<Vec<u8>>, then: Then) -> Self {
         let listener = ai7_tests::local_listener();
         listener.set_nonblocking(true).unwrap();
         let address = format!("http://{}/v1", listener.local_addr().unwrap());
         let listener = TcpListener::from_std(listener).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let (seen, reply) = (Arc::clone(&requests), reply.into());
+        let seen = Arc::clone(&requests);
         tokio::spawn(async move {
+            let (mut replies, mut reply) = (replies.into_iter(), Vec::new());
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut stream).await;
                 seen.lock().unwrap().push(request);
+                reply = replies.next().unwrap_or(reply);
                 stream.write_all(&reply).await.unwrap();
                 match then {
                     Then::Close => stream.shutdown().await.unwrap(),
@@ -73,15 +82,19 @@ async fn read_request(stream: &mut TcpStream) -> String {
         let Some((head, _)) = text.split_once("\r\n\r\n") else {
             continue;
         };
-        let length: usize = head
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length: ")?
-                    .parse()
-                    .ok()
-            })
-            .unwrap();
+        // 取列表是 `GET`，没有正文。
+        let length: usize = if head.starts_with("GET ") {
+            0
+        } else {
+            head.lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse()
+                        .ok()
+                })
+                .unwrap()
+        };
         if got.len() >= head.len() + 4 + length {
             return text;
         }
@@ -115,6 +128,11 @@ fn request(format: Format, endpoint: &str) -> Request {
     }
 }
 
+fn sent_body(prepared: &Prepared) -> &str {
+    let body = prepared.request.body().unwrap().as_bytes().unwrap();
+    std::str::from_utf8(body).unwrap()
+}
+
 async fn send(request: Request) -> Settled {
     let ledger = FakeLedger::new("p1");
     let prepared = prepare(request).unwrap();
@@ -144,14 +162,14 @@ fn why(settled: &Settled) -> UnknownReason {
     }
 }
 
-/// 合成，格式照 DeepSeek 文档的流式示例。
+/// 合成，格式照 DeepSeek 文档的流式示例，用量照 OpenAI 的写法：网关普遍跟它。
 fn chat(text: &str, finish: &str) -> String {
     [
         r#"{"id":"1","object":"chat.completion.chunk","model":"m-1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}"#.to_owned(),
         r#"{"id":"1","model":"m-1","choices":[{"index":0,"delta":{"reasoning_content":"想一想"},"finish_reason":null}]}"#.to_owned(),
         json!({"id":"1","model":"m-1","choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]}).to_string(),
         json!({"id":"1","model":"m-1","choices":[{"index":0,"delta":{"content":""},"finish_reason":finish}],
-            "usage":{"prompt_tokens":30,"completion_tokens":7,"prompt_cache_hit_tokens":10,"prompt_cache_miss_tokens":20}}).to_string(),
+            "usage":{"prompt_tokens":30,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":10}}}).to_string(),
         "[DONE]".to_owned(),
     ]
     .map(|data| format!("data: {data}\n\n"))
@@ -730,8 +748,8 @@ fn chat_refusals_follow_the_documented_codes() {
             body("rate_limit_exceeded", "requests"),
             window(Some(NOW + 7200)),
         ),
-        // 不认得错误码，但说了等多久。
-        (429, Some(5), body("9999", "x"), limited(Some(5))),
+        // 不认得错误码的，说了等多久也不猜：可能是额度用完了。
+        (429, Some(5), body("9999", "x"), other(429)),
         (
             429,
             None,
@@ -789,7 +807,7 @@ fn chat_refusals_follow_the_documented_codes() {
     ];
     for (status, retry_after, body, expected) in cases {
         let got = refusal::classify(
-            Format::ChatCompletions,
+            &gateway(Format::ChatCompletions).errors,
             status,
             retry_after,
             body.as_bytes(),
@@ -882,7 +900,7 @@ fn anthropic_refusals_follow_the_documented_types() {
     ];
     for (status, retry_after, body, expected) in cases {
         let got = refusal::classify(
-            Format::AnthropicMessages,
+            &gateway(Format::AnthropicMessages).errors,
             status,
             retry_after,
             body.as_bytes(),
@@ -1036,7 +1054,9 @@ async fn requests_match_each_format() {
             Format::AnthropicMessages => {
                 assert!(head.contains(&format!("x-api-key: {HEADER_KEY}")));
                 assert!(head.contains("anthropic-version: "));
-                assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+                assert_eq!(body["system"][0]["text"], "找出错字。");
+                // 不知道网关认不认缓存标记，不带。
+                assert!(body["system"][0]["cache_control"].is_null());
                 assert_eq!(body["messages"][0]["content"], MANUSCRIPT);
             }
             Format::Responses => {
@@ -1140,7 +1160,7 @@ async fn a_request_carries_these_headers_and_nothing_else() {
                 Format::Gemini => expected.push(("x-goog-api-key", HEADER_KEY.to_owned())),
                 Format::AnthropicMessages => {
                     expected.push(("x-api-key", HEADER_KEY.to_owned()));
-                    expected.push(("anthropic-version", anthropic::VERSION.to_owned()));
+                    expected.push(("anthropic-version", "2023-06-01".to_owned()));
                 }
             }
             if with {
@@ -1167,7 +1187,8 @@ fn only_openai_itself_gets_the_new_name_for_the_output_limit() {
         // 域名里带这几个字的别家不算。
         ("https://notopenai.com/v1/chat/completions", "max_tokens"),
     ] {
-        let body = body(&request(Format::ChatCompletions, endpoint));
+        let prepared = prepare(request(Format::ChatCompletions, endpoint)).unwrap();
+        let body: Value = serde_json::from_str(sent_body(&prepared)).unwrap();
         let sent: Vec<_> = ["max_tokens", "max_completion_tokens"]
             .into_iter()
             .filter(|name| !body[*name].is_null())
@@ -1266,7 +1287,8 @@ fn responses_refusals_use_the_openai_codes() {
         (429, None, body("x"), other(429)),
     ];
     for (status, retry_after, body, expected) in cases {
-        let got = refusal::classify(Format::Responses, status, retry_after, body.as_bytes(), NOW);
+        let errors = &gateway(Format::Responses).errors;
+        let got = refusal::classify(errors, status, retry_after, body.as_bytes(), NOW);
         assert_eq!(got, expected, "{status} {body}");
     }
 }
@@ -1304,19 +1326,25 @@ fn gemini_refusals_only_use_what_is_documented() {
         (503, Some(5), body(503, "UNAVAILABLE", "x"), other(503)),
     ];
     for (status, retry_after, body, expected) in cases {
-        let got = refusal::classify(Format::Gemini, status, retry_after, body.as_bytes(), NOW);
+        let errors = &gateway(Format::Gemini).errors;
+        let got = refusal::classify(errors, status, retry_after, body.as_bytes(), NOW);
         assert_eq!(got, expected, "{status} {body}");
     }
 }
 
-async fn noted(format: Format, reply: String) -> (Settled, Option<ErrorNote>) {
-    let server = Server::start(reply, Then::Close).await;
+async fn deliver(prepared: Prepared) -> (Settled, Noted) {
     let ledger = FakeLedger::new("p1");
-    let prepared = prepare(request(format, &server.address)).unwrap();
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    let (arrived, note) = prepared.send_noting(departure).await;
-    (arrived.settle().await.unwrap(), note)
+    let (arrived, noted) = prepared.send_noting(departure).await;
+    (arrived.settle().await.unwrap(), noted)
+}
+
+async fn noted(format: Format, reply: String) -> (Settled, Option<ErrorNote>) {
+    let server = Server::start(reply, Then::Close).await;
+    let prepared = prepare(request(format, &server.address)).unwrap();
+    let (settled, noted) = deliver(prepared).await;
+    (settled, noted.error)
 }
 
 fn note(status: u16, code: Option<&str>, request_id: Option<&str>) -> Option<ErrorNote> {
@@ -1355,6 +1383,24 @@ async fn an_unrecognized_error_keeps_only_status_code_and_request_id() {
         (
             error(400, &format!("x-request-id: {HEADER_KEY}\r\n"), MANUSCRIPT),
             note(400, None, None),
+        ),
+        // 合成，照 Mistral 和智谱的写法：原因码在最外层，或者是数字。
+        (
+            error(400, "", r#"{"object":"error","code":"3051","message":"x"}"#),
+            note(400, Some("3051"), None),
+        ),
+        (
+            error(400, "", r#"{"error":{"code":1214,"message":"x"}}"#),
+            note(400, Some("1214"), None),
+        ),
+        // Gemini 的 `code` 只是状态码。
+        (
+            error(
+                400,
+                "",
+                r#"{"error":{"code":400,"message":"x","status":"INVALID_ARGUMENT"}}"#,
+            ),
+            note(400, Some("INVALID_ARGUMENT"), None),
         ),
         (
             stream(&format!(

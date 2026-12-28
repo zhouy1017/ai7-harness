@@ -21,7 +21,8 @@ pub(super) struct Reader {
     finish: Option<String>,
     /// 提问被拦下，或者动用了我们没给的工具。
     declined: bool,
-    tokens: Tokens,
+    usage: Value,
+    thinking_chars: Option<u64>,
 }
 
 impl Reader {
@@ -32,7 +33,8 @@ impl Reader {
             text: String::new(),
             finish: None,
             declined: false,
-            tokens: Tokens::default(),
+            usage: Value::Null,
+            thinking_chars: None,
         }
     }
 
@@ -49,7 +51,7 @@ impl Reader {
             self.declined |= !part["functionCall"].is_null();
             let text = body_text(&part["text"])?;
             if part["thought"] == true {
-                *self.tokens.thinking_chars.get_or_insert(0) += chars(text);
+                *self.thinking_chars.get_or_insert(0) += chars(text);
             } else if !text.is_empty() {
                 // 说了写完又接着写，前后矛盾。
                 if self.finish.is_some() {
@@ -68,22 +70,6 @@ impl Reader {
             self.finish = Some(finish.to_owned());
         }
         Ok(())
-    }
-
-    fn usage(&mut self, usage: &Value) {
-        // 提问总数含缓存部分。
-        let total = usage["promptTokenCount"].as_u64();
-        let cached = usage["cachedContentTokenCount"].as_u64();
-        self.tokens.input_total = total;
-        self.tokens.cache_read = cached;
-        self.tokens.fresh = total
-            .zip(cached)
-            .and_then(|(total, cached)| total.checked_sub(cached));
-        // 思考单列在外。别家的输出数含思考，加回去才是一个口径。
-        let thoughts = usage["thoughtsTokenCount"].as_u64().unwrap_or(0);
-        self.tokens.output = usage["candidatesTokenCount"]
-            .as_u64()
-            .map(|written| written + thoughts);
     }
 }
 
@@ -107,7 +93,7 @@ impl Read for Reader {
             self.model = Some(model.to_owned());
         }
         if chunk["usageMetadata"].is_object() {
-            self.usage(&chunk["usageMetadata"]);
+            self.usage = chunk["usageMetadata"].clone();
         }
         for candidate in chunk["candidates"].as_array().into_iter().flatten() {
             self.candidate(candidate)?;
@@ -137,11 +123,18 @@ impl Read for Reader {
     }
 
     fn has_content(&self) -> bool {
-        !self.text.is_empty() || self.tokens.thinking_chars > Some(0)
+        !self.text.is_empty() || self.thinking_chars > Some(0)
     }
 
-    fn tokens(mut self) -> Tokens {
-        self.tokens.received_chars = Some(chars(&self.text));
-        self.tokens
+    fn usage(&self) -> &Value {
+        &self.usage
+    }
+
+    fn tokens(&self) -> Tokens {
+        Tokens {
+            received_chars: Some(chars(&self.text)),
+            thinking_chars: self.thinking_chars,
+            ..Tokens::default()
+        }
     }
 }

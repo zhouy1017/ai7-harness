@@ -38,7 +38,7 @@
       "format": "AnthropicMessages",
       "base_url": "https://tokenhub.tencentmaas.com",
       "auth": {"header": "x-api-key", "prefix": ""},
-      "headers": [],
+      "headers": [{"name": "anthropic-version", "value": "2023-06-01"}],
       "output_limit_field": "max_tokens",
       "cache": {"mode": "未知", "marker": "cache_control"},
       "usage": {
