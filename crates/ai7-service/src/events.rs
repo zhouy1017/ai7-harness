@@ -10,7 +10,7 @@ use ai7_protocol::{
     ids::{OperationId, RequestId, ServiceEpoch},
     message::{EventBody, Outcome, PartitionVersion, ServerMessage, ServiceEvent, ServiceResponse},
     operation::{Operation, OperationEnd, OperationKind, OperationStatus, Progress},
-    ops::{ActData, system::OperationReport},
+    ops::{ActData, system::OperationReport, tasks::TaskSummary},
 };
 use ai7_store::queue::Committed;
 use tokio::sync::mpsc;
@@ -112,6 +112,14 @@ impl Events {
     /// 服务自己改了数据，通知对方去读新的。
     pub(crate) fn data_changed(&self, changed: PartitionVersion) {
         self.tell([EventBody::DataChanged(changed)]);
+    }
+
+    /// 一个任务走到了这一步，清单里那一行跟着动，不用重读。增减、换组的另外算“任务”分区变了。
+    ///
+    /// 只告诉对方，不记下来：漏了的，对方重读清单就有。
+    #[expect(dead_code, reason = "任务真的跑起来以后才有人叫，那时去掉这一行")]
+    pub(crate) fn task(&self, task: TaskSummary) {
+        self.tell([EventBody::Task(task)]);
     }
 
     fn tell(&self, bodies: impl IntoIterator<Item = EventBody>) {

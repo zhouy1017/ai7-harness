@@ -65,7 +65,9 @@ pub fn interrupted_act(op: &ActOp) -> ServiceError {
         | ActOp::BackupClose(_)
         | ActOp::MergeOpen(_)
         | ActOp::MergeApply(_)
-        | ActOp::LegacyPreview(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
+        | ActOp::LegacyPreview(_)
+        | ActOp::ExportDocument(_)
+        | ActOp::TestConnection(_) => ErrorKind::OutcomeUnknown(OutcomeUnknown::Unanswered),
     };
     kind.into()
 }

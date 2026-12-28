@@ -14,7 +14,10 @@ use ai7_protocol::work::{
 
 use super::{
     Gives, Operators, Problem, When,
-    declare::{Declared, Report, code_of, list, mount_of, named, version_of},
+    declare::{
+        Declared, MAX_DECLARATION_BYTES, Report, check_id, code_of, has_words, list, mount_of,
+        named, version_of,
+    },
     on_mount,
 };
 
@@ -197,20 +200,12 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
         return Err(report.problems);
     };
 
-    let id = declared.required("id", &mut report);
-    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    if !id.chars().all(plain) {
-        report.add(
-            "E_UNKNOWN_FIELD",
-            "id 只能用小写字母、数字和 . _ -",
-            "换一个 id",
-        );
-    }
+    let id = check_id(&declared, &mut report);
     let name = declared.required("name", &mut report);
     let summary = declared.required("summary", &mut report);
     let category = declared.required("output", &mut report);
     let not_for = declared.required("not_for", &mut report);
-    if declared.body.is_empty() {
+    if !has_words(&declared.body) {
         report.add("E_MISSING_FIELD", "没有正文", "写明要求和什么不算");
     }
 
@@ -293,6 +288,7 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
     let mut needs = Vec::new();
     for one in list(declared.get("needs").unwrap_or_default()) {
         match named(&[Need::ToolLoop, Need::WebSearch], one) {
+            Some(need) if needs.contains(&need) => {}
             Some(need) => needs.push(need),
             None => report.add(
                 "E_CAPABILITY_MISMATCH",
@@ -448,7 +444,25 @@ fn fences(
                 format!("{code} 写不了 {kind:?}"),
                 "改 gives，或换一个挂载点",
             );
+        } else if !role_gives(role).contains(&kind) {
+            report.add(
+                "E_TYPE_MISMATCH",
+                format!("role 写的是 {role:?}，交的却是 {kind:?}"),
+                "改 role，或改 gives",
+            );
         }
+    }
+}
+
+/// 做这种事的技能能交什么。审阅标准不在材料类型里，另外查。
+fn role_gives(role: Role) -> &'static [Artifact] {
+    use Artifact::*;
+    match role {
+        Role::Check => &[FindingList, CheckReport],
+        Role::Record => &[ArchiveView],
+        Role::Write => &[DraftDoc, Outline, ScoreEvidence],
+        Role::Rewrite | Role::Answer => &[DraftDoc, FindingList],
+        Role::Standard => &[],
     }
 }
 
@@ -490,6 +504,13 @@ pub fn load(dir: &Path, ops: &dyn Operators) -> std::io::Result<Loaded> {
         let mut report = Report::new(&name);
         let stem = name.strip_suffix(".md");
         match stem {
+            // 换行统一以前最多是两倍大；再大的不读进内存。
+            Some(_) if entry.metadata()?.len() > 2 * MAX_DECLARATION_BYTES as u64 + 3 => report
+                .add(
+                    "E_SCHEMA_VERSION",
+                    format!("文件超过上限 {MAX_DECLARATION_BYTES} 字节"),
+                    "删减正文，或拆成几项",
+                ),
             Some(stem) if entry.file_type()?.is_file() => match fs::read_to_string(entry.path()) {
                 Ok(text) => match check_skill(&name, &text, ops) {
                     Ok(skill) if skill.id == stem => loaded.skills.push(skill),

@@ -248,7 +248,7 @@ fn the_sample_orders_keep_to_the_signatures() {
             Ending::Interrupted { gaps } => gaps
                 .iter()
                 .filter(|gap| matches!(gap.why, GapWhy::OpNotAllowed { .. }))
-                .map(|gap| (gap.step.clone().unwrap(), gap.why))
+                .map(|gap| (gap.step.clone().unwrap(), gap.why.clone()))
                 .collect(),
             _ => vec![],
         };

@@ -1,10 +1,12 @@
 import type { BookId } from "../generated/BookId";
 import type { BookSummary } from "../generated/BookSummary";
 import type { ImportId } from "../generated/ImportId";
+import type { Position } from "../generated/Position";
 import type { ServiceError } from "../generated/ServiceError";
 import { packageSession } from "../pages/library/session";
 import { LocalDrafts } from "../pages/manuscript/localDrafts";
 import { Session } from "../pages/manuscript/session";
+import { versionsOf } from "../pages/versions/state";
 import { type Link, ServiceClient } from "../transport/client";
 import { ServiceFailure } from "../transport/frame";
 import {
@@ -26,8 +28,15 @@ import {
 } from "./nextStep";
 import { Operations } from "./operations";
 import { RECENT_BOOKS } from "./recentBooks";
-import { BOOK_PAGES, type BookPage, keyOf, type Route } from "./routes";
+import {
+  BOOK_PAGES,
+  type BookPage,
+  type BookRoute,
+  keyOf,
+  type Route,
+} from "./routes";
 import { Store } from "./store";
+import { Tasks } from "./tasks";
 
 /** 要关窗口时，最多等保存多久。要比壳的 `close_grace` 短，页面才来得及答复。 */
 const CLOSE_WAIT_MS = 3000;
@@ -74,6 +83,12 @@ export class App {
   readonly client: ServiceClient;
   readonly cache: Cache;
   readonly operations: Operations;
+  readonly tasks = new Tasks();
+  /**
+   * 还没做好的入口摆不摆出来，见 `routes.ts` 的 `unfinished`。产品里没有地方打开它，只有用例打开。
+   * 做好的页里还没做好的那一块，也照它藏着。
+   */
+  readonly showsUnfinished = new Store(false);
   readonly link = new Store<Link>({ state: "connecting" });
   /** 现在在哪一页。头一次还没读到书目时没有。 */
   readonly route = new Store<Route | undefined>(undefined);
@@ -142,10 +157,12 @@ export class App {
       },
       onMissed: () => {
         this.cache.missed();
+        this.tasks.forget();
         void this.operations.sync();
         for (const session of this.#sessions.values()) session.missed();
       },
       onOperation: (operation) => this.operations.told(operation),
+      onTask: (task) => this.tasks.told(task),
       onCloseAsked: () => void this.#close(),
       onWritten: (op) => {
         // 书删掉了，写到一半的批注也不要了，找回来时不再摆出来。
@@ -205,9 +222,50 @@ export class App {
     }
     const last = recall(book.id).page;
     const known = (Object.keys(BOOK_PAGES) as BookPage[]).find(
-      (one) => one === last,
+      (one) => one === last && this.offers(BOOK_PAGES[one]),
     );
     this.go({ page: page ?? known ?? "manuscript", book: book.id });
+  }
+
+  /** 这个入口现在摆不摆出来。 */
+  offers({ unfinished }: { unfinished?: boolean }): boolean {
+    return !unfinished || this.showsUnfinished.value;
+  }
+
+  /** 到一本书里的这一页。书还没打开的先打开；没打开成，告诉编辑，哪里也不去。 */
+  async visit(route: BookRoute): Promise<Session | undefined> {
+    const { book } = route;
+    if (!this.session(book)) {
+      try {
+        const op = { name: "library.book" as const, params: { book } };
+        const read = await this.client.read(op);
+        this.open(read!.value.summary, route.page);
+      } catch (caught) {
+        this.fail(caught);
+        return;
+      }
+    }
+    this.go(route);
+    return this.session(book);
+  }
+
+  /**
+   * 到稿件里的这一处，把那几个字选中。任务、审阅、文档各页跳回稿件都用它。
+   *
+   * 稿件页藏着时叫它不滚动，所以先去那一页，等它摆出来、装好了再叫。
+   */
+  async showPlace(book: BookId, at: Position): Promise<void> {
+    const session = await this.visit({ page: "manuscript", book });
+    if (!session) return;
+    versionsOf(session).leave();
+    const wait = (): void => {
+      // 等的时候编辑去了别处，就算了。
+      if (this.current !== session) return;
+      if (this.route.value!.page !== "manuscript") return;
+      if (session.shown && session.editor) session.jump(at);
+      else requestAnimationFrame(wait);
+    };
+    requestAnimationFrame(wait);
   }
 
   session(book: BookId): Session | undefined {
@@ -379,6 +437,7 @@ export class App {
       }
       if (this.#connected) {
         this.cache.restarted();
+        this.tasks.forget();
         this.operations.restarted();
         // 收起来的页都作废，下次打开照新的数据装（FR-MS-036）。
         this.#voided = new Set(this.#sessions.values());

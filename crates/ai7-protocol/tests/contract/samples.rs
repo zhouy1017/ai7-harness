@@ -8,12 +8,14 @@ use ai7_protocol::{
     message::*,
     operation::*,
     ops::{
-        backup::*, credential::*, export::*, import::*, legacy::*, library::*, manuscript::*,
-        marks::*, restore::*, system::*, versions::*, *,
+        backup::*, credential::*, documents::DocumentAt, export::*, import::*, legacy::*,
+        library::*, manuscript::*, marks::*, restore::*, system::*, versions::*, *,
     },
     page::*,
     position::Position,
 };
+
+use crate::replies;
 
 fn id<T: std::str::FromStr<Err: std::fmt::Debug>>(number: u8) -> T {
     format!("00000000-0000-4000-8000-0000000000{number:02x}")
@@ -120,7 +122,7 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
             call,
         })
     };
-    vec![
+    let mut all = vec![
         (
             "hello",
             ClientMessage::Hello(Hello {
@@ -385,7 +387,10 @@ pub fn client_messages() -> Vec<(&'static str, ClientMessage)> {
                 target: CancelTarget::Operation(id(5)),
             }),
         ),
-    ]
+    ];
+    let calls = replies::calls().into_iter();
+    all.extend(calls.map(|(name, call)| (name, request(call))));
+    all
 }
 
 pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
@@ -617,6 +622,7 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                                 what: Anchored::Image {
                                     source: "rId5".into(),
                                     original: id(32),
+                                    nth: Some(1),
                                 },
                             },
                         ],
@@ -981,6 +987,33 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
                     version: DataVersion(2),
                 }),
             ),
+        ),
+        (
+            "event_tasks_changed",
+            event(
+                5,
+                EventBody::DataChanged(PartitionVersion {
+                    book: Some(id(7)),
+                    area: Area::Tasks,
+                    version: DataVersion(2),
+                }),
+            ),
+        ),
+        ("event_task", event(6, EventBody::Task(replies::task(1)))),
+        (
+            "response_task_refused",
+            failed(ErrorKind::TaskRefused(TaskRefused::AlreadyRunning {
+                task: replies::n(0x4001),
+            })),
+        ),
+        (
+            "response_document_moved",
+            failed(ErrorKind::DocumentRefused(DocumentRefused::Moved {
+                current: DocumentAt {
+                    version: 3,
+                    edits: 1,
+                },
+            })),
         ),
         (
             "event_operation_running",

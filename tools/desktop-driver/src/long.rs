@@ -240,6 +240,9 @@ fn typed(bench: &Bench, book: &str, places: &[Place]) -> Done<Vec<(Place, Vec<Ro
     Ok(found)
 }
 
+/// 写进报告：从启动算的数换过算法。
+const NEW_LAUNCH: &str = "“从启动到能编辑”是新算法：工具不再每问一次调试口白等 10 秒，比以前量的数少算了这一段，旧数不能直接比";
+
 /// 打开软件直到能编辑，返回用了几毫秒。
 pub fn open_editable(portable: &Portable) -> Done<(App, Page, f64)> {
     let begun = Instant::now();
@@ -299,6 +302,7 @@ fn opening(bench: &Bench) -> Done<String> {
             ));
         }
     }
+    seen.push(NEW_LAUNCH.to_owned());
     let said = seen.join("。");
     if within { Ok(said) } else { Err(said) }
 }

@@ -35,6 +35,7 @@ fn image(at: u32) -> Anchor {
         what: Anchored::Image {
             source: "media/1.png".into(),
             original: SourceId::random(),
+            nth: Some(1),
         },
     }
 }

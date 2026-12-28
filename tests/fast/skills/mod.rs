@@ -8,12 +8,12 @@ use ai7_protocol::work::{
 };
 use ai7_runtime::ops::{self, Give, Place, Take};
 use ai7_skills::core::{
-    Accepts, Fit, Gives, Library, Loaded, Operators, Output, Ports, Problem, Recipe, Role, Skill,
-    When, check_batches, check_recipe, check_skill, load,
+    Accepts, Fit, Gives, Library, Loaded, MAX_DECLARATION_BYTES, Operators, Output, Ports, Problem,
+    Recipe, Role, Skill, When, check_batches, check_recipe, check_skill, load,
 };
 
 /// 把运行层的算子签名原样递给校验。哪一边多出一种，这里编不过。
-struct Signatures;
+pub(crate) struct Signatures;
 
 impl Operators for Signatures {
     fn allows(&self, op: Operator, work: WorkKind) -> bool {
@@ -100,18 +100,53 @@ fn every_builtin_passes_the_same_check_as_an_outside_skill() {
         let found = skills.iter().find(|skill| skill.id() == id);
         assert_eq!(found.map(Skill::mount), Some(mount), "{id}");
     }
+    let trials = trial_records();
     for skill in &skills {
         let basis = skill.basis().unwrap_or_default();
-        assert!(
-            basis.contains("初值") || basis.contains("T-304"),
-            "{} 没写写法出处",
-            skill.id()
-        );
+        assert_eq!(basis_problem(basis, &trials), None, "{}", skill.id());
         // 只有当代标准那一档按现行规范审，别处提“现行”就是把规范写死了。
         for line in skill.body().lines().filter(|line| line.contains("现行")) {
             let line = line.trim_start_matches("- ");
             assert!(line.starts_with("当代标准："), "{}：{line}", skill.id());
         }
+    }
+}
+
+/// 仓库里现有的试验记录的文件名。
+fn trial_records() -> Vec<String> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/0.9/trials");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// 写法出处要么是“初值”，要么是 T-304，要么是仓库里真有的试验记录。写了记录名却没有那个文件的要报。
+fn basis_problem(basis: &str, trials: &[String]) -> Option<String> {
+    let part = |one: char| one.is_ascii_alphanumeric() || "._-".contains(one);
+    let named: Vec<&str> = basis
+        .split(|one| !part(one))
+        .filter_map(|token| {
+            let token = token.trim_end_matches('.');
+            token.ends_with(".md").then_some(token)
+        })
+        .collect();
+    if let Some(missing) = named
+        .iter()
+        .find(|name| !trials.iter().any(|one| one == *name))
+    {
+        return Some(format!("docs/0.9/trials/ 里没有 {missing}"));
+    }
+    let grounded = basis.contains("初值") || basis.contains("T-304") || !named.is_empty();
+    (!grounded).then(|| "没写写法出处".to_owned())
+}
+
+#[test]
+fn a_skill_basis_may_name_only_a_trial_that_exists() {
+    let trials = trial_records();
+    assert!(basis_problem("r2-word-wps.md 里比过两种写法", &trials).is_none());
+    for bad in ["r9-nothing.md", "初值，另见 r9-nothing.md", "随手写的", ""] {
+        assert!(basis_problem(bad, &trials).is_some(), "{bad}");
     }
 }
 
@@ -610,4 +645,187 @@ step: doc | emit.document | takes=scan"
         check("Plan"),
         Err(vec!["E_CAPABILITY_MISMATCH", "E_TAINT_LEAK"])
     );
+}
+
+/// 一项写得对的外来技能，下面的坏样子都从它改一处。
+const SOUND: &str = "---\nformat: 1\nid: outside\nname: 名\nsummary: 简介\nmount: M1\n\
+    role: Check\noutput: 错字\ntakes: ParagraphSet\ngives: FindingList\ntriggers: 一律\n\
+    not_for: 不适用\n---\n正文\n";
+
+#[test]
+fn bad_skills_one_per_row() {
+    checked(SOUND).unwrap();
+    let id = |new: &str| SOUND.replace("id: outside", &format!("id: {new}"));
+    let large = format!("{SOUND}{}", "字".repeat(MAX_DECLARATION_BYTES / 3));
+    let role = |role: &str| SOUND.replace("role: Check", &format!("role: {role}"));
+    let rows: [(&str, String, &str); 14] = [
+        ("超过单件上限", large, "E_SCHEMA_VERSION"),
+        ("id 是一个点", id("."), "E_UNKNOWN_FIELD"),
+        ("id 是两个点", id(".."), "E_UNKNOWN_FIELD"),
+        ("id 是保留名", id("con"), "E_UNKNOWN_FIELD"),
+        ("id 是带扩展名的保留名", id("lpt1.x"), "E_UNKNOWN_FIELD"),
+        ("id 以点结尾", id("a."), "E_UNKNOWN_FIELD"),
+        (
+            "名字只有标点",
+            SOUND.replace("name: 名", "name: ——。"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "简介只有零宽字符",
+            SOUND.replace("summary: 简介", "summary: \u{200b}\u{feff}\u{200d}"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "不适用只有占位空字",
+            SOUND.replace("not_for: 不适用", "not_for: \u{3164}\u{115f}"),
+            "E_MISSING_FIELD",
+        ),
+        (
+            "正文只有标点和零宽字符",
+            SOUND.replace("\n正文\n", "\n。\u{200b}…\n"),
+            "E_MISSING_FIELD",
+        ),
+        ("记录的角色交发现", role("Record"), "E_TYPE_MISMATCH"),
+        ("写稿的角色交发现", role("Write"), "E_TYPE_MISMATCH"),
+        ("定标准的角色交发现", role("Standard"), "E_TYPE_MISMATCH"),
+        (
+            "takes 写两次",
+            SOUND.replace("gives:", "takes: ParagraphSet\ngives:"),
+            "E_UNKNOWN_FIELD",
+        ),
+    ];
+    for (case, text, code) in rows {
+        let problems = checked(&text).expect_err(case);
+        assert_eq!(problems, [code], "{case}");
+    }
+}
+
+#[test]
+fn bad_recipes_one_per_row() {
+    let rows = [
+        (
+            "takes 写两次",
+            CLOSE.replace("takes=rank", "takes=rank | takes=rank"),
+            "E_UNKNOWN_FIELD",
+        ),
+        (
+            "skill 写两次",
+            CLOSE.replace(
+                "{mechanical.typos}",
+                "{mechanical.typos} | {mechanical.typos}",
+            ),
+            "E_UNKNOWN_FIELD",
+        ),
+    ];
+    for (case, steps, code) in rows {
+        assert_eq!(refused("CloseCheck", &steps), [code], "{case}");
+    }
+    let library = library();
+    for id in ["..", "nul", "。"] {
+        let text = format!("---\nformat: 1\nid: {id}\nname: 名\nwork: CloseCheck\n---\n");
+        let problems = check_recipe("r.md", &text, &library, &Signatures).unwrap_err();
+        assert!(
+            codes(&problems).contains(&"E_UNKNOWN_FIELD") || id == "。",
+            "{id}"
+        );
+        assert!(problems.iter().any(|one| one.why.contains("id")), "{id}");
+    }
+}
+
+/// 编辑这次的要求是任务带来的，没有哪个算子交它。
+#[test]
+fn a_skill_may_insist_on_the_editor_brief() {
+    let text = std::fs::read_to_string(assets().join("article.synopsis.md"))
+        .unwrap()
+        .replace("id: article.synopsis", "id: outside")
+        .replace("EditorBrief?", "EditorBrief");
+    let mut library = Library::default();
+    library.add(check_skill("outside.md", &text, &Signatures).unwrap());
+    let skill = library.iter().next().unwrap();
+    let steps = format!(
+        "step: archive | fetch.archive
+         step: write | llm.run_skill | takes=archive | skill=outside@{}
+         step: scan | check.fact_scan | takes=write,archive
+         step: doc | emit.document | takes=scan",
+        skill.version()
+    );
+    recipe_from(&library, "DerivedDocument", &steps).unwrap();
+}
+
+/// 提问没有交稿的算子：最后一步模型步交出答复或发现清单就算交了稿。
+#[test]
+fn a_question_recipe_ends_with_a_model_step() {
+    let answered = "\
+step: marks | fetch.marks
+step: text | fetch.paragraphs | takes=marks
+step: rules | fetch.rules | takes=text
+step: answer | llm.run_skill | takes=marks,text,rules | {ask.mark}";
+    recipe("Ask", answered).unwrap();
+    recipe(
+        "Ask",
+        "step: text | fetch.paragraphs
+         step: answer | llm.run_skill | takes=text | {ask.passage}",
+    )
+    .unwrap();
+    // 交发现清单的也算。
+    let findings = checked_skill_on_ask();
+    let mut library = library();
+    let pinned = format!("skill=outside@{}", findings.version());
+    library.add(findings);
+    recipe_from(
+        &library,
+        "Ask",
+        &format!(
+            "step: text | fetch.paragraphs\nstep: find | llm.run_skill | takes=text | {pinned}"
+        ),
+    )
+    .unwrap();
+
+    // 该拒的：最后一步不是模型步；写标记；写文档。
+    let ends_fetching = format!("{answered}\nstep: more | fetch.archive");
+    assert_eq!(refused("Ask", &ends_fetching), ["E_MISSING_FIELD"]);
+    assert_eq!(
+        refused("Ask", "step: text | fetch.paragraphs"),
+        ["E_MISSING_FIELD"]
+    );
+    // 交得出发现清单或文稿的算子步，也不能顶替模型步。
+    assert_eq!(
+        refused("Ask", "step: marks | fetch.marks"),
+        ["E_MISSING_FIELD"]
+    );
+    for after in [
+        "step: more | fetch.marks",
+        "step: scan | check.fact_scan | takes=answer",
+    ] {
+        let codes = refused("Ask", &format!("{answered}\n{after}"));
+        assert!(codes.contains(&"E_MISSING_FIELD"), "{after} {codes:?}");
+    }
+    // 最后一步是模型步，改的却是取来的原文：交的不是答复。
+    let repairs_the_text = "\
+step: text | fetch.paragraphs
+step: archive | fetch.archive
+step: answer | llm.run_skill | takes=text | {ask.passage}
+step: scan | check.fact_scan | takes=answer,archive
+step: fix | control.repair_once | takes=text,scan";
+    assert_eq!(refused("Ask", repairs_the_text), ["E_MISSING_FIELD"]);
+    for emit in [
+        "step: out | emit.marks | takes=answer",
+        "step: out | emit.document | takes=answer",
+    ] {
+        let codes = refused("Ask", &format!("{answered}\n{emit}"));
+        assert!(codes.contains(&"E_WRITE_SCOPE_VIOLATION"), "{codes:?}");
+        assert!(codes.contains(&"E_UNAUTHORIZED_MOUNT"), "{codes:?}");
+    }
+    // 别的挂载点规矩不变。
+    let no_emit = CLOSE.replace("\nstep: out | emit.marks | takes=rank", "");
+    assert_eq!(refused("CloseCheck", &no_emit), ["E_MISSING_FIELD"]);
+}
+
+fn checked_skill_on_ask() -> Skill {
+    checked(
+        "---\nformat: 1\nid: outside\nname: 名\nsummary: 简介\nmount: M7\nrole: Answer\n\
+         output: 回答\ntakes: ParagraphSet\ngives: FindingList\ntriggers: 一律\nnot_for: 无\n\
+         ---\n正文\n",
+    )
+    .unwrap()
 }

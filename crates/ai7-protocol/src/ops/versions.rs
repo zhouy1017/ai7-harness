@@ -26,6 +26,8 @@ pub enum VersionKind {
     BeforeExport,
     /// 恢复以前自动留的。
     BeforeRestore,
+    /// 审阅、写作开工时自动留的：任务做的、文档依据的就是这一版。
+    BeforeTask,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -76,6 +76,26 @@ const ERROR_TEXTS: {
       impact: "刚才的修改没有存进去。",
       action: "看看现在的书目，再改一次。",
     },
+    tasks_changed: {
+      what: "任务刚刚有了变化。",
+      impact: "刚才这一步没有做，已经交出来的都在。",
+      action: "看看任务现在怎么样，再决定。",
+    },
+    findings_changed: {
+      what: "找到的问题刚刚有了变化。",
+      impact: "刚才的处理没有做，稿件没有变。",
+      action: "看看现在的清单，再处理一次。",
+    },
+    documents_changed: {
+      what: "这部稿件的文档刚刚有了变化。",
+      impact: "刚才的修改没有存进去，文字还在窗口里。",
+      action: "看看现在的样子，再决定怎么改。",
+    },
+    settings_changed: {
+      what: "设置刚刚在别处改过。",
+      impact: "刚才的修改没有存进去。",
+      action: "看看现在的设置，再改一次。",
+    },
     history_changed: {
       what: "稿件刚刚又有了新的改动。",
       impact: "没有撤销，稿件没有变。",
@@ -171,6 +191,31 @@ const ERROR_TEXTS: {
       what: "这份备份包已经关掉了。",
       impact: "现在的书稿不受影响。",
       action: "重新选一次备份包。",
+    },
+    task: {
+      what: "这个任务已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在的任务，再选一次。",
+    },
+    document: {
+      what: "这一篇文档已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些文档，再选一次。",
+    },
+    aside: {
+      what: "这份改稿或者回答已经丢弃了。",
+      impact: "稿件没有变。",
+      action: "需要的话，重新改一次或者再问一次。",
+    },
+    scheme: {
+      what: "这个审阅方案已经不在了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些方案，再选一次。",
+    },
+    account: {
+      what: "这个账号已经移除了。",
+      impact: "什么都没有改动。",
+      action: "看看现在有哪些账号，再选一次。",
     },
   },
   MARK_REFUSED: {
@@ -273,6 +318,11 @@ const ERROR_TEXTS: {
       what: "选的这本书里已经有稿件了，不是空的。",
       impact: "没有导进来，那本书和原来的文件都没有动。",
       action: "重新选一本空的书，或者导成一本新书。",
+    },
+    review_running: {
+      what: "这本书正在审。",
+      impact: "没有导进来，那本书和原来的文件都没有动。",
+      action: "等它审完，或者先取消审阅，再导入新的一稿。",
     },
   },
   EXPORT_FAILED: {
@@ -567,6 +617,129 @@ const ERROR_TEXTS: {
       what: "旧版导入停下了。",
       impact: "旧版的内容没有改动。",
       action: "再导一次。",
+    },
+  },
+  TASK_REFUSED: {
+    already_running: {
+      what: "已经有一个同样的任务在做。",
+      impact: "没有再开一个，不会重复花钱。",
+      action: "看看正在做的那一个，等它做完。",
+    },
+    still_running: {
+      what: "这个任务还在做。",
+      impact: "没有别的改动。",
+      action: "等它做完，或者先取消它。",
+    },
+    already_ended: {
+      what: "这个任务已经结束了。",
+      impact: "什么都没有改动，已经交出来的都在。",
+      action: "看看现在的任务，需要的话另开一个。",
+    },
+    plan_moved: {
+      what: "到点继续的安排刚刚变过。",
+      impact: "刚才这一步没有做。",
+      action: "看看任务现在怎么样，再决定。",
+    },
+    resend_unconfirmed: {
+      what: "这件事以前发出去过，不知道对方收到没有。",
+      impact: "还没有再发。再发一次，可能重复收费。",
+      action: "先看看发送记录，同意了再重发。",
+    },
+    no_model: {
+      what: "要用的这一档还没有配好模型。",
+      impact: "任务没有开始，稿件没有动。",
+      action: "到设置里配好模型，再开始。",
+    },
+    tool_missing: {
+      what: "现在配的模型没有这个任务要用的能力。",
+      impact: "任务没有开始，稿件没有动。",
+      action: "到设置里换成用密钥接入的模型，再开始。",
+    },
+    choose_reread: {
+      what: "上次审完以后，全书改动很大。",
+      impact: "任务还没有开始，以前的结论都在。",
+      action: "先选好：重新通读全书，还是沿用以前的结论、标明没有复核。",
+    },
+    nothing_to_do: {
+      what: "选的范围里没有要做的。",
+      impact: "任务没有开始，稿件没有动。",
+      action: "换一个范围，或者选全书。",
+    },
+    draft_replaced: {
+      what: "稿件已经换了新的一稿，这个任务做的是以前那一稿。",
+      impact: "没有接着做，已经交出来的都在。",
+      action: "按新的一稿另开一个任务。",
+    },
+  },
+  DOCUMENT_REFUSED: {
+    writing: {
+      what: "这一篇正在写。",
+      impact: "刚才的没有收下，正在写的不受影响。",
+      action: "等它写完，再改或者再提要求。",
+    },
+    moved: {
+      what: "这一篇已经有了更新的内容。",
+      impact: "刚才的没有存进去，你写的文字还在窗口里。",
+      action: "看看现在的样子，再决定怎么改。",
+    },
+    quote_not_found: {
+      what: "有几处引的原文，在稿件里找不到。",
+      impact: "没有交出去，文档还在。",
+      action: "把这几处引文改对或者删掉，再来一次。",
+    },
+    spoiler: {
+      what: "里面有会泄底的内容。",
+      impact: "没有交出去，文档还在。",
+      action: "把泄底的地方改掉，再来一次。",
+    },
+    risk_not_reviewed: {
+      what: "还有高风险的地方没有复核。",
+      impact: "结论没有改。",
+      action: "先把高风险的看过、标上已复核，再定成推荐出版。",
+    },
+    from_old_version: {
+      what: "这一篇是从旧版带过来的，只能看和导出。",
+      impact: "没有改动。",
+      action: "要接着写，就新写一篇。",
+    },
+    nothing_changed: {
+      what: "这一篇没有新的手改。",
+      impact: "没有另存一版。",
+      action: "改过以后再存。",
+    },
+  },
+  ASIDE_REFUSED: {
+    source_changed: {
+      what: "出了改稿以后，这段原文又改过。",
+      impact: "改稿没有采用，稿件没有变。",
+      action: "看看现在的原文；还想改，就对着它重新改一次。",
+    },
+    already_adopted: {
+      what: "这份改稿已经采用过了。",
+      impact: "没有重复采用，稿件没有变。",
+      action: "想退回去，就撤销那一步。",
+    },
+    not_a_rewrite: {
+      what: "这是一条回答，不是改稿。",
+      impact: "稿件没有变。",
+      action: "想改这段，就选中它，用“改这段”。",
+    },
+  },
+  SETTINGS_REFUSED: {
+    account_in_use: {
+      what: "还有模型在用这个账号。",
+      impact: "账号没有移除，设置没有变。",
+      action: "先把用到它的那几档换成别的，再移除。",
+    },
+    unknown_route: {
+      what: "选的模型不在能用的清单里。",
+      impact: "设置没有变。",
+      action: "重新选一个模型。",
+    },
+    bad_address: {
+      what: "填的地址不对。",
+      impact: "设置没有变。",
+      action: "照服务商给的网址重新填一遍。",
     },
   },
 };

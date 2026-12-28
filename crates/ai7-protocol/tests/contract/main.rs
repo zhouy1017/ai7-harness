@@ -2,7 +2,9 @@
 //!
 //! 改了协议后重新生成：`AI7_REGENERATE=1 cargo test --locked -p ai7-protocol --test contract`
 
+mod replies;
 mod samples;
+mod steps;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,13 +16,17 @@ use std::{
 use ai7_protocol::{
     PROTOCOL_VERSION,
     error::{
-        BlockedAt, ErrorKind, ErrorScope, ExportFailed, ImportRefused, NextStep, PackageRefused,
-        ProtocolMismatch, ServiceError, StorageFailed,
+        AsideRefused, BlockedAt, DocumentRefused, ErrorKind, ErrorScope, ExportFailed,
+        ImportRefused, NextStep, PackageRefused, ProtocolMismatch, ServiceError, SettingsRefused,
+        StorageFailed, TaskRefused,
     },
+    fixed::{self, Values},
     frame::{FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES, encode},
     handshake::Hello,
     ids,
-    message::{ClientMessage, FileAccess, FileGrant, OwnMessage, ServerMessage, ShellMessage},
+    message::{
+        Call, ClientMessage, FileAccess, FileGrant, OwnMessage, ServerMessage, ShellMessage,
+    },
     operation::OperationKind,
     ops::{
         export::ExportOptions,
@@ -55,6 +61,113 @@ where
 fn every_message_survives_the_wire() {
     check_round_trip(client_messages());
     check_round_trip(server_messages());
+    check_round_trip(replies::read_replies());
+    check_round_trip(replies::act_replies());
+}
+
+/// 前端几块照样例应答做：每种读操作都有，每种状态、原因至少出现一次，名字不重。
+#[test]
+fn the_replies_leave_nothing_out() {
+    /// 不会出现在应答里的：只在工单里、只存在库里、只由前端给的。
+    const NOT_SHOWN: [&str; 32] = [
+        "Operator",
+        "Mount",
+        "Artifact",
+        "Tag",
+        "Seal",
+        "Select",
+        "SampleBy",
+        "When",
+        "WorkKind",
+        "StepState",
+        "Delivery",
+        "Incomplete",
+        "HoldWhy",
+        "Pause",
+        "Denial",
+        "ReplanWhy",
+        "RollbackStep",
+        "InputKind",
+        "ResultKind",
+        "Weight",
+        "Attribute",
+        "Layer",
+        "AgeBasis",
+        "Verdict",
+        "DecidedBy",
+        "Reread",
+        "ExportFormat",
+        "AsideKind",
+        "Area",
+        // 文档没有交给工具的那一种去向。
+        "Channel",
+        // 编辑能定哪几种结论，前端自己列。
+        "Conclusion",
+        // 只在筛选里。应答里看有没有写是哪个模型。
+        "FindingOrigin",
+    ];
+    fn words(value: &serde_json::Value, found: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::String(one) => _ = found.insert(one.clone()),
+            serde_json::Value::Array(all) => all.iter().for_each(|one| words(one, found)),
+            serde_json::Value::Object(all) => all.values().for_each(|one| words(one, found)),
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut ops = BTreeSet::new();
+    let reads = replies::read_replies().into_iter();
+    let acts = replies::act_replies().into_iter();
+    let all = reads
+        .map(|(which, one)| (which, serde_json::to_value(one).unwrap()))
+        .chain(acts.map(|(which, one)| (which, serde_json::to_value(one).unwrap())));
+    for (which, value) in all {
+        words(&value, &mut found);
+        let op = value["name"].as_str().unwrap().to_owned();
+        assert!(names.insert((op.clone(), which)), "{op} 有两份 {which}");
+        ops.insert(op);
+    }
+    for Values { name, values } in fixed::every() {
+        if NOT_SHOWN.contains(&name) {
+            continue;
+        }
+        for one in values {
+            assert!(found.contains(&one), "样例应答里没有 {name} 的 {one}");
+        }
+    }
+    // 问得到的，都有样例答得上。没有内容的不用样例。
+    for (sample, call) in replies::calls() {
+        let answers = !matches!(call, Call::Write { .. });
+        let nothing = call.name() == "documents.export";
+        assert_eq!(ops.contains(call.name()), answers && !nothing, "{sample}");
+    }
+}
+
+/// 每一种失败都有样例，前端照着看话说得对不对、按钮给得对不对。
+#[test]
+fn every_new_reason_has_a_sample() {
+    let cfg = Config::new();
+    let mut written = BTreeSet::new();
+    for (code, declared) in [
+        ("TASK_REFUSED", TaskRefused::inline(&cfg)),
+        ("DOCUMENT_REFUSED", DocumentRefused::inline(&cfg)),
+        ("ASIDE_REFUSED", AsideRefused::inline(&cfg)),
+        ("SETTINGS_REFUSED", SettingsRefused::inline(&cfg)),
+    ] {
+        let kinds = declared.split(r#""kind": ""#).skip(1);
+        for kind in kinds.map(|rest| rest.split_once('"').unwrap().0) {
+            written.insert((code.to_owned(), kind.to_owned()));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for kind in replies::failures() {
+        let value = serde_json::to_value(ServiceError::from(kind)).unwrap();
+        let word = |one: &serde_json::Value| one.as_str().unwrap().to_owned();
+        seen.insert((word(&value["code"]), word(&value["reason"]["kind"])));
+    }
+    assert!(written.len() > 20, "{written:?}");
+    assert!(written.is_subset(&seen), "{:?}", written.difference(&seen));
 }
 
 #[test]
@@ -367,6 +480,30 @@ fn write_generated(dir: &Path) {
         .collect();
     write_samples(&mut text, "BROKEN_SAMPLES", "error", broken);
     fs::write(dir.join("samples.ts"), text).unwrap();
+    fs::write(dir.join("replies.ts"), replies_text()).unwrap();
+}
+
+/// 样例应答和样例失败。只给测试用，不带字节：很多条的写成字节太长。
+fn replies_text() -> String {
+    fn line(text: &mut String, which: &str, value: &impl Serialize) {
+        let value = serde_json::to_string(value).unwrap();
+        writeln!(text, "  {{ which: \"{which}\", data: {value} }},").unwrap();
+    }
+    let mut text = HEADER.to_owned();
+    text.push_str("\nexport const REPLIES = [\n");
+    for (which, data) in replies::read_replies() {
+        line(&mut text, which, &data);
+    }
+    for (which, data) in replies::act_replies() {
+        line(&mut text, which, &data);
+    }
+    text.push_str("] as const;\n\nexport const FAILURES = [\n");
+    for kind in replies::failures() {
+        let error = serde_json::to_string(&ServiceError::from(kind)).unwrap();
+        writeln!(text, "  {error},").unwrap();
+    }
+    text.push_str("] as const;\n");
+    text
 }
 
 fn encoded<T: Serialize>(messages: Vec<(&'static str, T)>) -> Vec<(&'static str, Vec<u8>, T)> {

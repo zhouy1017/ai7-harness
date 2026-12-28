@@ -1,44 +1,99 @@
 import type { FunctionComponent } from "preact";
 import type { BookId } from "../generated/BookId";
+import type { DocumentId } from "../generated/DocumentId";
+import type { TaskId } from "../generated/TaskId";
 import { DeliveryPage } from "../pages/delivery";
 import { ImportPage } from "../pages/import";
 import { LibraryPage } from "../pages/library";
 import { ManuscriptPage } from "../pages/manuscript";
 import type { Session } from "../pages/manuscript/session";
 import { SettingsPage } from "../pages/settings";
+import { Soon } from "./pieces";
 
 // 页面登记表。界面分两层：全局的入口在左边，书内的工作区在书名旁边（ADR 0026 第 1 条）。
 //
-// 这里是 R2 的全部页面。标记栏（features/marks）和稿次与版本（pages/versions）不是单独的页：
-// 它们在稿件页的右栏里，见 pages/manuscript。规范资料、任务、审阅、文档、对话与专项、本书设置
-// 还没有内容，做的时候再加进来，不先摆一个点不动的入口。
+// 标记栏（features/marks）、稿次与版本（pages/versions）和提问（features/ask）不是单独的页：
+// 它们在稿件页的右栏里，见 pages/manuscript。后面几段的页，做的时候再加进来。
+//
+// 标着 `unfinished` 的是第三阶段的四页：还没有全做好，导航里不列，打开书也不会到那里，免得编辑点到
+// 做不了事的地方。用例里照样 `app.go` 直接去，或者打开 `app.showsUnfinished`。四页连同服务都好了，去掉标记。
 
-export type GlobalPage = "library" | "import" | "settings";
-export type BookPage = "manuscript" | "delivery";
+export type GlobalPage =
+  "library" | "import" | "tasks" | "knowledge" | "settings";
+export type BookPage = "manuscript" | "review" | "documents" | "delivery";
+/**
+ * `turn` 是从头来过几次，变了就重新装一页。
+ *
+ * `task`、`document` 是从别处过来时要看哪一个。一页只装一次，后来的不会再交给它：
+ * 任务页、文档页自己看着 `app.route`，变了就翻到那一个。
+ *
+ * `version` 是那一篇的第几版，空的是最新一版：写着第几版的卡片，点开就是第几版。
+ */
 export type Route =
-  /** `turn` 是从头来过几次，变了就重新装一页。 */
-  { page: GlobalPage; turn?: number } | { page: BookPage; book: BookId };
+  { page: GlobalPage; turn?: number; task?: TaskId } | BookRoute;
+export type BookRoute = {
+  page: BookPage;
+  book: BookId;
+  document?: DocumentId;
+  version?: number;
+};
 
-export const GLOBAL_PAGES: Record<
-  GlobalPage,
-  {
-    title: string;
-    Page: FunctionComponent;
-    /** 归在哪个入口下面。 */ under?: GlobalPage;
+/** 书内的页都收下这本书的稿件。 */
+export type BookPageProps = { session: Session };
+
+interface Entry<Props> {
+  title: string;
+  Page: FunctionComponent<Props>;
+  /** 还没有做好，不摆出来。 */
+  unfinished?: boolean;
+}
+
+/** 各页目录里的 `index.tsx` 交出了什么。 */
+type Made = Record<string, { Page?: FunctionComponent<never> }>;
+
+/** `pages/` 下写了的都在这里。不点名：点错了名字，那一页一直是空的，也没有人知道。 */
+export const MADE: Made = import.meta.glob("../pages/*/index.tsx", {
+  eager: true,
+});
+
+interface Registry {
+  global: Record<
+    GlobalPage,
+    Entry<object> & { /** 归在哪个入口下面。 */ under?: GlobalPage }
+  >;
+  book: Record<BookPage, Entry<BookPageProps>>;
+}
+
+/**
+ * 登记表。第三阶段的四页各在自己的目录里做，`index.tsx` 交出 `Page` 就接上了，不用来改这里；
+ * 目录还没有的先空着。
+ */
+export function pagesIn(made: Made): Registry {
+  function at<Props>(folder: string): FunctionComponent<Props> {
+    const found = made[`../pages/${folder}/index.tsx`];
+    if (!found) return Soon;
+    if (!found.Page) throw new Error(`pages/${folder}/index.tsx 没有交出 Page`);
+    return found.Page as FunctionComponent<Props>;
   }
-> = {
-  library: { title: "书库", Page: LibraryPage },
-  import: { title: "导入新书", Page: ImportPage, under: "library" },
-  settings: { title: "设置", Page: SettingsPage },
-};
+  const unfinished = true;
+  return {
+    global: {
+      library: { title: "书库", Page: LibraryPage },
+      import: { title: "导入新书", Page: ImportPage, under: "library" },
+      tasks: { title: "任务", Page: at("tasks"), unfinished },
+      knowledge: { title: "规范资料", Page: at("knowledge"), unfinished },
+      settings: { title: "设置", Page: SettingsPage },
+    },
+    book: {
+      manuscript: { title: "稿件", Page: ManuscriptPage },
+      review: { title: "审阅", Page: at("review"), unfinished },
+      documents: { title: "文档", Page: at("documents"), unfinished },
+      delivery: { title: "交付", Page: DeliveryPage },
+    },
+  };
+}
 
-export const BOOK_PAGES: Record<
-  BookPage,
-  { title: string; Page: FunctionComponent<{ session: Session }> }
-> = {
-  manuscript: { title: "稿件", Page: ManuscriptPage },
-  delivery: { title: "交付", Page: DeliveryPage },
-};
+export const { global: GLOBAL_PAGES, book: BOOK_PAGES } = pagesIn(MADE);
 
 export const keyOf = (route: Route): string =>
   "book" in route ? `${route.book}/${route.page}` : route.page;

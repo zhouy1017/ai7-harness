@@ -31,6 +31,8 @@ fn an_undo_puts_a_note_back_between_the_two_words() {
     let note = ParagraphId::random();
     let named = |source: &str| Anchored::Other {
         source: source.into(),
+        original: Some(SourceId::random()),
+        nth: Some(1),
     };
     let anchors = [
         anchor(0, Anchored::Field { end: 1 }),

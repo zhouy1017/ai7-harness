@@ -11,6 +11,7 @@ ai7-protocol.workspace = true
 ai7-runtime.workspace = true
 ai7-store.workspace = true
 ai7-text.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 ai7-tests.workspace = true

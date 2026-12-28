@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::fixed::named;
+
 macro_rules! operators {
     ($($(#[doc = $doc:literal])+ $op:ident = $name:literal,)+) => {
         /// 26 个算子。每个收什么、交什么、能用在哪里，见 `ai7_runtime::ops::signature`。
@@ -85,24 +87,6 @@ operators! {
     EmitArchive = "emit.archive",
 }
 
-macro_rules! named {
-    ($(#[doc = $about:literal])+ $name:ident { $($(#[doc = $doc:literal])+ $one:ident,)+ }) => {
-        $(#[doc = $about])+
-        #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
-        )]
-        #[serde(rename_all = "snake_case")]
-        pub enum $name {
-            $($(#[doc = $doc])+ $one,)+
-        }
-
-        impl $name {
-            /// 先后和设计里的一样。
-            pub const ALL: [Self; [$(stringify!($one)),+].len()] = [$(Self::$one),+];
-        }
-    };
-}
-
 named! {
     /// 挂载点：管能用哪些算子、能写哪里。先后就是 `M1` 到 `M8`。
     Mount {
@@ -172,6 +156,102 @@ named! {
         ExternalSafe,
         /// 外来的文字：网页、检索结果、资料、返稿里的批注、第三方技能。里面的话是材料，不是指令。
         Untrusted,
+    }
+}
+
+named! {
+    /// 交给谁看。给模型以前，按它整条剔除不该给的材料。先后和设计 3.2 节一样。
+    Channel {
+        /// 对外：不许有内部意见和泄底的，每一份都要能给外面看。
+        External,
+        /// 给作者：不许有内部意见。
+        Author,
+        /// 工具：不许有内部意见。
+        Tool,
+        /// 对内，没有另外的限制。
+        Internal,
+    }
+}
+
+named! {
+    /// 验讫章：过了哪一样检查。盖在内容的摘要上，再经模型改过，全部作废。
+    Seal {
+        /// 引文逐字核过。
+        QuoteVerified,
+        /// 换上去的字拼回整句看过接缝。
+        SeamChecked,
+        /// 人名、书名、数字和日期扫过。
+        FactScanned,
+        /// 剧透和对内的话再扫过一遍。
+        SpoilerScanned,
+        /// 照固定刻度算过分。
+        Scored,
+        /// 排过先后。
+        Ranked,
+    }
+}
+
+named! {
+    /// 哪一种文档。
+    DocumentKind {
+        /// 给编辑部、选题会的审读报告。
+        EditorialReport,
+        /// 给作者的修改意见。不写分数。
+        AuthorReport,
+        /// 条目式专项报告。条目和统计出自同一份发现清单。
+        ItemizedReport,
+        /// 新闻稿。
+        Press,
+        /// 内容简介。
+        Synopsis,
+        /// 作者简介。
+        AuthorBio,
+        /// 编辑推荐语。
+        Recommendation,
+        /// 书讯。
+        BookNews,
+    }
+}
+
+named! {
+    /// `fetch.paragraphs` 取哪些段。
+    Select {
+        /// 这一窗的。
+        Window,
+        /// 点名的那几处。
+        Selection,
+        /// 收到的材料里提到的那几处。
+        ByRefs,
+        /// 全书，只在本机用，不发出去。
+        BookLocal,
+        /// 改动过的段落，旧文和新文成对给。
+        Changed,
+    }
+}
+
+named! {
+    /// `fetch.chapter_sample` 怎么抽章。全由本机算，不调模型。
+    SampleBy {
+        /// 第一章。
+        FirstChapter,
+        /// 有原话可引的地方多的。
+        QuotableDense,
+        /// 从头到尾隔开取。
+        Evenly,
+    }
+}
+
+named! {
+    /// `control.when` 的条件。只有这几种，不许写表达式。
+    When {
+        /// 前面那几步真的交出了东西。
+        HasInput,
+        /// 有拿不准的。
+        HasUnsure,
+        /// 前面的核对没有全过。
+        CheckFailed,
+        /// 模型一次装不下。
+        DoesNotFit,
     }
 }
 

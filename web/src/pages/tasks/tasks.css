@@ -1,0 +1,148 @@
+.ai7-tasks h3 {
+  margin: 24px 0 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.ai7-faint {
+  color: var(--text-faint);
+}
+
+.ai7-stale {
+  color: var(--status-attention);
+}
+
+.ai7-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 14px 18px;
+  border: 1px solid var(--boundary-soft);
+  background: var(--surface);
+  scroll-margin-top: calc(var(--bar-height) + 8px);
+}
+
+.ai7-task + .ai7-task {
+  border-top: 0;
+}
+
+.ai7-task h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai7-task h4 small {
+  margin-left: 8px;
+  font: 400 13px var(--font-serif);
+  color: var(--text-faint);
+}
+
+.ai7-pill {
+  padding: 0 8px;
+  border-radius: 10px;
+  color: var(--status-attention);
+  background: var(--status-attention-surface);
+  font-size: 12px;
+}
+
+.ai7-pill[data-state="running"],
+.ai7-pill[data-state="waiting"] {
+  color: var(--status-progress);
+  background: var(--status-progress-surface);
+}
+
+.ai7-pill[data-state="done"] {
+  color: var(--status-good);
+  background: var(--status-good-surface);
+}
+
+.ai7-task-what,
+.ai7-task-acts,
+.ai7-task-detail {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.ai7-task-what p {
+  margin: 0;
+  color: var(--text-subdued);
+  font-size: 13px;
+}
+
+.ai7-task-what progress {
+  width: 100%;
+  accent-color: var(--status-progress);
+}
+
+.ai7-task-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ai7-task button:disabled,
+.ai7-ask button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ai7-task-detail h5 {
+  margin: 10px 0 4px;
+}
+
+.ai7-usage dl > div {
+  display: flex;
+  gap: 12px;
+}
+
+.ai7-usage dt {
+  min-width: 11em;
+  color: var(--text-subdued);
+}
+
+.ai7-usage dd {
+  margin: 0;
+}
+
+.ai7-ask {
+  width: 520px;
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 64px);
+  padding: 16px 20px;
+  border: 1px solid var(--boundary);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 24px 80px var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.ai7-ask h2 {
+  margin: 0 0 8px;
+  font: 700 18px/1.4 var(--font-serif);
+}
+
+.ai7-ask fieldset label {
+  display: block;
+  padding: 4px 0;
+}
+
+.ai7-ask .ai7-lines {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai7-ask select {
+  max-width: 100%;
+}
+
+.ai7-ask-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}

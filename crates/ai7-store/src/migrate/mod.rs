@@ -45,7 +45,7 @@ pub const LIBRARY: Format = Format {
     migrations: migrations! {
         "0001_common" "0002_library" "0003_rules" "0004_legacy" "0005_runs"
         "0011_titles_and_names" "0016_history_cleanup" "0018_library_filters"
-        "0019_book_rounds"
+        "0019_book_rounds" "0021_failure_counts" "0028_releases" "0029_accounts" "0030_task_list"
     },
 };
 
@@ -58,6 +58,8 @@ pub const BOOK: Format = Format {
         "0006_manuscript" "0007_versions" "0008_marks" "0009_edits" "0010_exports"
         "0012_restores" "0013_mark_columns" "0014_edit_steps" "0015_export_ledger"
         "0016_history_cleanup" "0017_conflicts_and_shifts" "0020_version_marks"
+        "0021_failure_counts" "0022_tasks" "0023_sends" "0024_results" "0025_findings"
+        "0026_archive" "0027_documents"
     },
 };
 

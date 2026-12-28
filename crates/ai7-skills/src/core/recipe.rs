@@ -10,7 +10,7 @@ use ai7_protocol::work::{
 
 use super::{
     Accepts, Gives, Library, Operators, Output, Problem, Skill, When,
-    declare::{Declared, FORGED, Report, code_of, list, named, version_of},
+    declare::{Declared, FORGED, Report, check_id, code_of, list, named, version_of},
 };
 
 const FIELDS: [&str; 5] = ["format", "id", "name", "work", "needs"];
@@ -56,7 +56,7 @@ pub fn check_recipe(
     let Some(declared) = Declared::read(text, &FIELDS, &mut report) else {
         return Err(report.problems);
     };
-    let id = declared.required("id", &mut report);
+    let id = check_id(&declared, &mut report);
     let name = declared.required("name", &mut report);
     let work_name = declared.required("work", &mut report);
     let work = named(&WorkKind::ALL, &work_name);
@@ -122,9 +122,18 @@ fn step(line: &str, report: &mut Report) -> Option<RecipeStep> {
         );
     }
     let (mut takes, mut skill) = (Vec::new(), None);
+    let mut written = BTreeSet::new();
     for part in parts {
         let (key, value) = part.split_once('=').unwrap_or((part, ""));
-        match key.trim() {
+        let key = key.trim();
+        if matches!(key, "takes" | "skill") && !written.insert(key) {
+            report.add(
+                "E_UNKNOWN_FIELD",
+                format!("{id} 里 {key} 写了两次"),
+                "只留一处",
+            );
+        }
+        match key {
             "takes" => takes = list(value).map(str::to_owned).collect(),
             "skill" => {
                 let pinned = value.trim().split_once('@').and_then(|(skill, version)| {
@@ -260,7 +269,9 @@ fn flow(
             if let Accepts::AsSkillSays = accepts {
                 for take in skill.map(Skill::takes).unwrap_or_default() {
                     let found: Vec<_> = inputs.iter().filter(|one| one.kind == take.kind).collect();
-                    if found.is_empty() && !take.optional {
+                    // 编辑这次的要求是任务带来的，没有算子交它。
+                    let brought = take.kind == Artifact::EditorBrief;
+                    if found.is_empty() && !take.optional && !brought {
                         report.add(
                             "E_TYPE_MISMATCH",
                             format!("{at}：技能要收 {:?}，前面没有给", take.kind),
@@ -322,6 +333,7 @@ fn flow(
             };
             let lacking = skill.takes().iter().any(|take| {
                 !take.optional
+                    && take.kind != Artifact::EditorBrief
                     && !required(take.kind)
                     && !inputs.iter().any(|one| one.kind == take.kind)
             });
@@ -393,7 +405,30 @@ fn flow(
         let gives = outputs(step, mount, &ports.gives, &used, &sources, skill);
         done.push((at, gives));
     }
-    if !steps.iter().any(|step| step.op.name().starts_with("emit.")) {
+    // 提问没有交稿的算子：最后一步模型步交出答复或发现清单，就算交了稿。
+    // 写稿、写标记、外发的算子在提问上一律用不了，上面已经按算子表挡掉。
+    if mount == Mount::Ask {
+        let answered = steps.last().is_some_and(|step| is_model(step.op))
+            && done.last().is_some_and(|(_, gives)| {
+                gives
+                    .iter()
+                    .any(|one| matches!(one.kind, Artifact::DraftDoc | Artifact::FindingList))
+            });
+        if !answered {
+            report.add(
+                "E_MISSING_FIELD",
+                "最后一步没有交出答复或发现清单",
+                "让最后一步是交答复或发现清单的模型步",
+            );
+        }
+        if steps.iter().any(|step| step.op.name().starts_with("emit.")) {
+            report.add(
+                "E_WRITE_SCOPE_VIOLATION",
+                "提问只回话，不能写稿、写标记或外发",
+                "删掉 emit 步骤",
+            );
+        }
+    } else if !steps.iter().any(|step| step.op.name().starts_with("emit.")) {
         report.add("E_MISSING_FIELD", "没有交稿的一步", "末尾加 emit 步骤");
     }
 }
@@ -486,6 +521,17 @@ fn accepts_one(accepts: &Accepts, material: &Material) -> bool {
     }
 }
 
+/// 要调模型的算子。
+fn is_model(op: Operator) -> bool {
+    matches!(
+        op,
+        Operator::LlmRunSkill
+            | Operator::LlmMapWindows
+            | Operator::LlmJudgeBatch
+            | Operator::ControlRepairOnce
+    )
+}
+
 /// 这一步交出来的材料和它们的标签。
 fn outputs(
     step: &RecipeStep,
@@ -495,13 +541,7 @@ fn outputs(
     sources: &[&[Material]],
     skill: Option<&Skill>,
 ) -> Vec<Material> {
-    let model = matches!(
-        step.op,
-        Operator::LlmRunSkill
-            | Operator::LlmMapWindows
-            | Operator::LlmJudgeBatch
-            | Operator::ControlRepairOnce
-    );
+    let model = is_model(step.op);
     let tags: Vec<&Tags> = used.iter().map(|one| &one.tags).collect();
     let inherited = match step.op {
         Operator::FetchParagraphs | Operator::FetchChapterSample | Operator::FetchSentenceScan => {

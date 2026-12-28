@@ -15,7 +15,8 @@ mod skill;
 #[cfg(test)]
 mod tests;
 
-pub use declare::{Problem, version_of};
+pub use declare::{MAX_DECLARATION_BYTES, Problem, version_of};
+pub(crate) use declare::{has_words, reserved};
 pub use recipe::{Recipe, RecipeStep, check_recipe};
 pub use skill::{
     CHECK_SKILLS_PER_REQUEST, Fit, Library, Loaded, Output, Role, Skill, Take, Trigger,

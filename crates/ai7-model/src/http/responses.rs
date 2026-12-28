@@ -22,7 +22,8 @@ pub(super) struct Reader {
     ended: Option<Result<bool, UnknownReason>>,
     /// 模型拒答，或者动用了我们没给的工具。
     declined: bool,
-    tokens: Tokens,
+    usage: Value,
+    thinking_chars: Option<u64>,
 }
 
 impl Reader {
@@ -33,7 +34,8 @@ impl Reader {
             text: String::new(),
             ended: None,
             declined: false,
-            tokens: Tokens::default(),
+            usage: Value::Null,
+            thinking_chars: None,
         }
     }
 
@@ -52,7 +54,7 @@ impl Reader {
             return Err(UnknownReason::Malformed);
         }
         self.model(response)?;
-        self.usage(&response["usage"]);
+        self.usage = response["usage"].clone();
         let mut whole = String::new();
         for item in response["output"].as_array().into_iter().flatten() {
             for part in item["content"].as_array().into_iter().flatten() {
@@ -76,17 +78,6 @@ impl Reader {
         });
         Ok(())
     }
-
-    fn usage(&mut self, usage: &Value) {
-        let total = usage["input_tokens"].as_u64();
-        let cached = usage["input_tokens_details"]["cached_tokens"].as_u64();
-        self.tokens.input_total = total;
-        self.tokens.cache_read = cached;
-        self.tokens.fresh = total
-            .zip(cached)
-            .and_then(|(total, cached)| total.checked_sub(cached));
-        self.tokens.output = usage["output_tokens"].as_u64();
-    }
 }
 
 impl Read for Reader {
@@ -109,7 +100,7 @@ impl Read for Reader {
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
                 let thinking = event["delta"].as_str().unwrap_or("");
-                *self.tokens.thinking_chars.get_or_insert(0) += chars(thinking);
+                *self.thinking_chars.get_or_insert(0) += chars(thinking);
             }
             "response.refusal.delta" => self.declined = true,
             "response.completed" => {
@@ -141,11 +132,18 @@ impl Read for Reader {
     }
 
     fn has_content(&self) -> bool {
-        !self.text.is_empty() || self.tokens.thinking_chars > Some(0)
+        !self.text.is_empty() || self.thinking_chars > Some(0)
     }
 
-    fn tokens(mut self) -> Tokens {
-        self.tokens.received_chars = Some(chars(&self.text));
-        self.tokens
+    fn usage(&self) -> &Value {
+        &self.usage
+    }
+
+    fn tokens(&self) -> Tokens {
+        Tokens {
+            received_chars: Some(chars(&self.text)),
+            thinking_chars: self.thinking_chars,
+            ..Tokens::default()
+        }
     }
 }

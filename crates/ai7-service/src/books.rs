@@ -207,11 +207,10 @@ impl Books {
     ///
     /// 书已经换好了，这里没做成的只记日志：下次打开、离开这本书时会补上。
     pub(crate) fn replaced(self: &Arc<Self>, book: BookId) {
-        const AREAS: [Area; 4] = [Area::Text, Area::Marks, Area::Versions, Area::Rules];
         let told = self.wait(book).and_then(|using| {
             let store = using.store();
             let reader = store.read()?;
-            for area in AREAS {
+            for area in Area::ALL.into_iter().filter(|area| area.in_book()) {
                 self.events.data_changed(PartitionVersion {
                     book: Some(book),
                     area,
