@@ -4,6 +4,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Call } from "../../src/generated/Call";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
 import type { TierRoute } from "../../src/generated/TierRoute";
+import { swapIs, swapping } from "./swaps";
 
 declare global {
   interface Window {
@@ -1405,17 +1406,11 @@ for (const [what, kind, restored] of [
       .click();
     await dialog(page).getByRole("button", { name: "开始补查" }).click();
     await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
-    await page.evaluate((restored) => {
-      const { fake } = window;
-      if (restored) {
-        fake.operation("r", {
-          kind: { name: "backup.restore" },
-          status: { state: "ended", end: { result: "succeeded" } },
-        });
-      }
-      fake.disconnect();
-      fake.release("tasks.start");
-    }, restored);
+    if (restored) await swapping(page, true);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
     const look = page.getByRole("button", { name: "查一下结果" });
     for (let turn = 0; turn < 2; turn += 1) {
       const before = (await calls(page, "tasks.one")).length;
@@ -1444,19 +1439,17 @@ test("取消没回话，中间恢复过备份，任务找得到：不照新库�
   await dialog(page).getByRole("button", { name: "取消任务" }).click();
   await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
   await page.evaluate(() => {
-    const { fake } = window;
     // 恢复回来的库里，这个任务早就取消了。
     window.tasks = window.tasks.map((one) =>
       one.title === "在做的审阅"
         ? { ...one, state: "cancelled", group: "finished", actions: [] }
         : one,
     );
-    fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "ended", end: { result: "succeeded" } },
-    });
-    fake.disconnect();
-    fake.release("tasks.change");
+  });
+  await swapping(page, true);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.change");
   });
   const notice = page.getByRole("alert");
   const look = notice.getByRole("button", { name: "查一下结果" });
@@ -1480,20 +1473,10 @@ test("正在恢复备份的时候查：说查不出来；恢复没做成，再�
   const notice = page.getByRole("alert");
   const look = notice.getByRole("button", { name: "查一下结果" });
   await expect(look).toBeVisible();
-  const restore = (state: "running" | "ended") =>
-    page.evaluate((state) => {
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status:
-          state === "running"
-            ? { state }
-            : { state, end: { result: "cancelled" } },
-      });
-    }, state);
-  await restore("running");
+  await swapping(page, false);
   await look.click();
   await expect(notice).toContainText("中间恢复或者合并过备份");
-  await restore("ended");
+  await swapIs(page, { state: "ended", end: { result: "cancelled" } });
   await page.mouse.move(0, 0);
   await look.click();
   await expect(notice).toContainText("没有取消，它还在做");
@@ -1586,16 +1569,8 @@ for (const [when, state] of [
     await expect
       .poll(async () => (await calls(page, "tasks.sends")).length)
       .toBeGreaterThan(before + 1);
-    await page.evaluate((state) => {
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status:
-          state === "running"
-            ? { state }
-            : { state, end: { result: "succeeded" } },
-      });
-      window.fake.release("tasks.sends");
-    }, state);
+    await swapping(page, state === "ended");
+    await page.evaluate(() => window.fake.release("tasks.sends"));
     await expect(notice).toContainText("中间恢复或者合并过备份");
     await expect(notice).not.toContainText("再决定要不要重发");
     await expect(
@@ -1724,7 +1699,10 @@ test("补查点下去就交出去：换库晚一步，仍只有点的那一笔�
     await new Promise((done) => setTimeout(done, 100));
     const before = starts();
     window.fake.operation("r", { kind: { name: "backup.restore" } });
-    await new Promise((done) => setTimeout(done, 50));
+    // 等页面收到。
+    while (window.app.operations.all.value.length === 0) {
+      await new Promise((done) => setTimeout(done, 5));
+    }
     window.requestAnimationFrame = real;
     for (const one of later) one(performance.now());
     await new Promise((done) => setTimeout(done, 100));
@@ -1746,25 +1724,21 @@ for (const [what, kind, found] of [
     const box = await openFill(page);
     await box.getByRole("button", { name: "开始补查" }).click();
     await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
-    await page.evaluate(
-      ([name, found]) => {
-        const { fake } = window;
-        fake.on("tasks.one", () => {
-          const reason = { kind: "task" as const };
-          if (!found) throw window.failure({ code: "NOT_FOUND", reason });
-          const one = fake.reply("tasks.one", "running");
-          const state = "interrupted" as const;
-          return { ...one, summary: { ...one.summary, state, plan: null } };
-        });
-        fake.operation("r", {
-          kind: { name },
-          status: { state: "ended", end: { result: "succeeded" } },
-        });
-        fake.disconnect();
-        fake.release("tasks.start");
-      },
-      [kind, found] as const,
-    );
+    await page.evaluate((found) => {
+      const { fake } = window;
+      fake.on("tasks.one", () => {
+        const reason = { kind: "task" as const };
+        if (!found) throw window.failure({ code: "NOT_FOUND", reason });
+        const one = fake.reply("tasks.one", "running");
+        const state = "interrupted" as const;
+        return { ...one, summary: { ...one.summary, state, plan: null } };
+      });
+    }, found);
+    await swapping(page, true, kind);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
     const notice = page.getByRole("alert");
     const look = notice.getByRole("button", { name: "查一下结果" });
     await expect(look).toBeVisible();
@@ -1880,19 +1854,6 @@ test("重发没有回话，查到那几次还没处理：放开，能再重发",
   ).toBeEnabled();
   await onlyOnce(page);
 });
-
-/** 换库的那件事：正在做，或者办成了。 */
-const swapping = (page: Page, done: boolean) =>
-  page.evaluate(
-    (done) =>
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status: done
-          ? { state: "ended", end: { result: "succeeded" } }
-          : { state: "running" },
-      }),
-    done,
-  );
 
 for (const done of [false, true]) {
   test(`补查框开着时${done ? "换过书库" : "正在换书库"}：点开始不开始，说清楚，勾的留着；换好了看过再点才开始`, async ({
@@ -2214,11 +2175,8 @@ test("查补查的时候中间换了书库：旧答复不当成现在的样子�
       const state = "interrupted" as const;
       return { ...one, summary: { ...one.summary, state, plan: null } };
     });
-    fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "ended", end: { result: "succeeded" } },
-    });
   });
+  await swapping(page, true);
   await page.evaluate(() => window.fake.release("tasks.one"));
   await expect(notice).toContainText("它现在是“停下了”");
   await expect(notice).not.toContainText("正在做");
@@ -2288,12 +2246,7 @@ const cutWhileSwapping = async (
   name: "backup.restore" | "merge.apply",
   then: "gone" | "cancelled",
 ) => {
-  await page.evaluate((name) => {
-    window.fake.operation("r", {
-      kind: { name },
-      status: { state: "running" },
-    });
-  }, name);
+  await swapping(page, false, name);
   await page.evaluate(
     ([name, then]) => {
       const { fake } = window;
@@ -2348,11 +2301,7 @@ test("补查没有回话，恢复做到一半断开重接，接上还在做、�
   await box.getByRole("button", { name: "开始补查" }).click();
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
   await cutWhileSwapping(page, "backup.restore", "cancelled");
-  await page.evaluate(() =>
-    window.fake.operation("r", {
-      status: { state: "ended", end: { result: "cancelled" } },
-    }),
-  );
+  await swapIs(page, { state: "ended", end: { result: "cancelled" } });
   await page.mouse.move(0, 0);
   const notice = page.getByRole("alert");
   await notice.getByRole("button", { name: "查一下结果" }).click();

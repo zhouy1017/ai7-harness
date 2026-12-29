@@ -3,6 +3,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { asksAbout, close, notice } from "../library/open";
+import { swapping } from "../tasks/swaps";
 import {
   button,
   calls,
@@ -244,25 +245,18 @@ test("没有写下、回话也没有：查到没有定，填的留着，不替�
 for (const [what, moved, words] of [
   [
     "已经换了一版，那一版的分正好也一样",
-    () => {
-      const { server } = window;
-      server.elsewhere("report", "另出的一版。", false);
-      const report = server.doc("report");
-      const score = structuredClone(report.versions[0]!.score!);
-      score.items[0]!.edited = 165;
-      report.versions[1]!.score = score;
-    },
+    (page: Page) =>
+      page.evaluate(() => {
+        const { server } = window;
+        server.elsewhere("report", "另出的一版。", false);
+        const report = server.doc("report");
+        const score = structuredClone(report.versions[0]!.score!);
+        score.items[0]!.edited = 165;
+        report.versions[1]!.score = score;
+      }),
     "报告现在是第 2 版",
   ],
-  [
-    "恢复过备份",
-    () =>
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status: { state: "ended", end: { result: "succeeded" } },
-      }),
-    "恢复或者合并过备份",
-  ],
+  ["恢复过备份", (page: Page) => swapping(page, true), "恢复或者合并过备份"],
 ] as const) {
   test(`改分没有回音，查的时候${what}：说查不准，填的留着，不当成改好了，也不叫人再点`, async ({
     page,
@@ -272,7 +266,7 @@ for (const [what, moved, words] of [
     await box(page, "主题").fill("16.5");
     await set(page, "主题").click();
     await expect.poll(() => changes(page)).toHaveLength(1);
-    await page.evaluate(moved);
+    await moved(page);
     await reconnect(page);
     await page.evaluate(() => window.fake.release("documents.score"));
     await notice(page).getByRole("button", { name: "查一下结果" }).click();
@@ -468,13 +462,8 @@ test("只重写评语以前要先把手改存成一版，回话在路上恢复�
   await expect
     .poll(() => calls(page, "documents.save_version"))
     .toHaveLength(1);
-  await page.evaluate(() => {
-    window.fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "ended", end: { result: "succeeded" } },
-    });
-    window.fake.release("documents.save_version");
-  });
+  await swapping(page, true);
+  await page.evaluate(() => window.fake.release("documents.save_version"));
   await expect(notice(page)).toContainText("恢复或者合并过备份");
   await expect(notice(page)).toContainText("再点一次“只重写评语”");
   await page.waitForTimeout(300);
@@ -507,12 +496,7 @@ test("只重写评语的确认框开着时恢复过备份，再点开始：不�
   await button(page, "只重写评语").click();
   const go = page.getByRole("dialog").getByRole("button", { name: "开始" });
   await expect(go).toBeEnabled();
-  await page.evaluate(() =>
-    window.fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "ended", end: { result: "succeeded" } },
-    }),
-  );
+  await swapping(page, true);
   // 刚换过的那一会儿本来就不让开始，等它过去。
   await page.waitForTimeout(1000);
   await go.click();

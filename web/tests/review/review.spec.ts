@@ -11,6 +11,7 @@ import type { TaskDetail } from "../../src/generated/TaskDetail";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
 import { gapWords } from "../../src/features/why/words";
 import { errorText } from "../../src/shell/errorText";
+import { swapping } from "../tasks/swaps";
 import {
   at,
   BOOK,
@@ -1855,17 +1856,11 @@ for (const [what, kind, restored] of [
     const start = dialog(page).getByRole("button", { name: "开始审阅" });
     await start.click();
     await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
-    await page.evaluate((restored) => {
-      const { fake } = window;
-      if (restored) {
-        fake.operation("r", {
-          kind: { name: "backup.restore" },
-          status: { state: "ended", end: { result: "succeeded" } },
-        });
-      }
-      fake.disconnect();
-      fake.release("tasks.start");
-    }, restored);
+    if (restored) await swapping(page, true);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
     await button(page, "查一下结果").click();
     await expect.poll(() => sent(page, "tasks.one")).not.toHaveLength(0);
     await expect(
@@ -1908,11 +1903,8 @@ test("开始审阅没回话，恢复回来有这个任务、停着：算开始�
   const box = dialog(page);
   await box.getByRole("button", { name: "开始审阅" }).click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await swapping(page, true);
   await page.evaluate(() => {
-    window.fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "ended", end: { result: "succeeded" } },
-    });
     window.fake.disconnect();
     window.fake.release("tasks.start");
   });
@@ -2008,19 +2000,6 @@ test("在审阅页开始、没有查清：到任务页也不能给这本书补�
   await expect(button(page, "查一下结果")).toHaveCount(0);
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
-
-/** 换库的那件事：正在做，或者办成了。 */
-const swapping = (page: Page, done: boolean) =>
-  page.evaluate(
-    (done) =>
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status: done
-          ? { state: "ended", end: { result: "succeeded" } }
-          : { state: "running" },
-      }),
-    done,
-  );
 
 for (const [range, done] of [
   ["全书", false],

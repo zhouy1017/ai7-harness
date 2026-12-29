@@ -3,6 +3,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { asksAbout, close, lookFirst, notice } from "../library/open";
+import { swapIs, swapping } from "../tasks/swaps";
 import {
   aim,
   button,
@@ -61,13 +62,13 @@ async function cutOff(
   page: Page,
   name: Name,
   start: () => Promise<void>,
-  { landed, also }: { landed: boolean; also?: () => void },
+  { landed, also }: { landed: boolean; also?: (page: Page) => Promise<void> },
 ): Promise<void> {
   await hold(page, name, landed);
   const before = (await calls(page, name)).length;
   await start();
   await expect.poll(() => calls(page, name)).toHaveLength(before + 1);
-  if (also) await page.evaluate(also);
+  if (also) await also(page);
   const epoch = await page.evaluate(() => {
     window.fake.disconnect();
     return window.fake.epoch;
@@ -409,11 +410,7 @@ async function notOver(page: Page, theirs: string): Promise<void> {
 }
 const SAVE_VERSION = "documents.save_version" as const;
 /** 中间恢复过一次备份，书库换了。 */
-const restoredOnce = () =>
-  window.fake.operation("r", {
-    kind: { name: "backup.restore" },
-    status: { state: "ended", end: { result: "succeeded" } },
-  });
+const restoredOnce = (page: Page) => swapping(page, true);
 
 test("用我写的：替那边存成一版以后、重读以前那边又手改一次，不盖，说清楚；再点才盖，两次手改都找得回来", async ({
   page,
@@ -476,7 +473,7 @@ for (const [what, edited] of [
     await expect
       .poll(async () => (await calls(page, slow)).length)
       .toBeGreaterThan(before);
-    await page.evaluate(restoredOnce);
+    await restoredOnce(page);
     await page.evaluate((name) => window.fake.release(name), slow);
     await expect(notice(page)).toContainText("恢复或者合并过备份");
     await notOver(page, "那边手改甲。");
@@ -493,14 +490,15 @@ test("用我写的：盖上去的那次没有写下、服务断了，接上的�
     () => button(page, "用我写的这一份").click(),
     {
       landed: false,
-      also: () => {
-        // 恢复回来的库里，那边的手改还没有存成版。
-        const one = window.server.doc("press");
-        const kept = one.versions.pop()!;
-        one.working = { title: kept.title, body: kept.body };
-        one.summary = { ...one.summary, at: { version: 2, edits: 1 } };
-        window.app.swapped(true);
-      },
+      also: (page) =>
+        page.evaluate(() => {
+          // 恢复回来的库里，那边的手改还没有存成版。
+          const one = window.server.doc("press");
+          const kept = one.versions.pop()!;
+          one.working = { title: kept.title, body: kept.body };
+          one.summary = { ...one.summary, at: { version: 2, edits: 1 } };
+          window.app.swapped(true);
+        }),
     },
   );
   await expect(button(page, "用我写的这一份")).toBeVisible();
@@ -729,13 +727,7 @@ for (const [what, kind, restored] of [
     }, kind);
     await cutOff(page, "tasks.start", () => say(page, "短一点"), {
       landed: false,
-      ...(restored && {
-        also: () =>
-          window.fake.operation("r", {
-            kind: { name: "backup.restore" },
-            status: { state: "ended", end: { result: "succeeded" } },
-          }),
-      }),
+      ...(restored && { also: restoredOnce }),
     });
     const waiting = list(page).getByText("有没有开始还说不准");
     await expect(waiting).toBeVisible();
@@ -1028,23 +1020,19 @@ test("手改先存成一版，那一步没有回音：不说准就不让 AI 开�
   expect(await calls(page, "tasks.start")).toEqual([]);
 });
 
+const elsewhere = (page: Page) =>
+  page.evaluate(() => window.server.elsewhere("press", "别处的一版。", false));
 for (const [what, landed, also, words, not] of [
   ["存成了", true, undefined, "手改存成一版了", "看不出"],
   ["没有存", false, undefined, "手改没有先存成一版", "看不出"],
   [
     "没有存，别处另出了一版",
     false,
-    () => window.server.elsewhere("press", "别处的一版。", false),
+    elsewhere,
     "现在有了新的第 3 版",
     "手改存成一版了",
   ],
-  [
-    "存成了，别处接着又出了一版",
-    true,
-    () => window.server.elsewhere("press", "别处的一版。", false),
-    "手改存成一版了",
-    "看不出",
-  ],
+  ["存成了，别处接着又出了一版", true, elsewhere, "手改存成一版了", "看不出"],
   ["恢复过备份", true, restoredOnce, "恢复或者合并过备份", "手改存成一版了"],
 ] as const) {
   test(`手改先存成一版没有回音，查一下（${what}）：认准了才说存成了，AI 没有开始改`, async ({
@@ -1106,7 +1094,7 @@ for (const [when, held] of [
       await page.evaluate(() => window.fake.release("documents.save_version"));
     }
     if (held !== "save") await expect.poll(reads).toBeGreaterThan(before);
-    await page.evaluate(restoredOnce);
+    await restoredOnce(page);
     await page.evaluate(() => {
       // 恢复回来的库里，也正好是这一版、没有手改，字不一样。
       window.server.doc("press").versions.at(-1)!.title = "另一个库里的";
@@ -1131,13 +1119,8 @@ test("叫它改，存版的回话来的时候正在恢复备份：不开始，�
   await hold(page, SAVE_VERSION, true);
   await say(page, "短一点");
   await expect.poll(() => calls(page, SAVE_VERSION)).toHaveLength(1);
-  await page.evaluate(() => {
-    window.fake.operation("r", {
-      kind: { name: "backup.restore" },
-      status: { state: "running" },
-    });
-    window.fake.release("documents.save_version");
-  });
+  await swapping(page, false);
+  await page.evaluate(() => window.fake.release("documents.save_version"));
   await expect(notice(page)).toContainText("正在恢复备份");
   await expect(chat(page)).toHaveValue("短一点");
   await page.waitForTimeout(300);
@@ -1364,23 +1347,22 @@ for (const [how, end] of [
         { landed: true },
       );
       await expect(notice(page)).toContainText("还不知道 AI 开始了没有");
-      await page.evaluate(
-        ([name, result]) => {
-          const error = window.failure({
+      const error = await page.evaluate(
+        () =>
+          window.failure({
             code: "TIMED_OUT",
             reason: { kind: "nothing_written", limit_ms: 30000 },
-          }).error;
-          window.fake.operation("r", {
-            kind: { name },
-            status: {
-              state: "ended",
-              end: result === "failed" ? { result, error } : { result },
-            },
-          });
-        },
-        [kind, end.result] as const,
+          }).error,
       );
-      await page.waitForTimeout(50);
+      const { result } = end;
+      await swapIs(
+        page,
+        {
+          state: "ended",
+          end: result === "failed" ? { result, error } : { result },
+        },
+        kind,
+      );
       const epoch = await page.evaluate(() => window.fake.epoch);
       await page.evaluate(() => window.fake.disconnect());
       await expect
@@ -1557,7 +1539,7 @@ for (const [what, ask] of Object.entries(asks)) {
     const go = page.getByRole("dialog").getByRole("button", { name: "开始" });
     await expect(go).toBeEnabled();
     const before = (await calls(page, "tasks.start")).length;
-    await page.evaluate(restoredOnce);
+    await restoredOnce(page);
     // 刚换过的那一会儿本来就不让开始，等它过去。
     await page.waitForTimeout(1000);
     await go.click();
@@ -1706,29 +1688,24 @@ async function loseNew(page: Page, wanted = ""): Promise<void> {
   await expect(list(page)).toContainText("有没有开始还说不准");
 }
 /** 恢复或者合并办成了。`found` 是换上来的库里那个任务怎么样，空着是没有它。 */
-const swapped = (
+const swapped = async (
   page: Page,
   name: "backup.restore" | "merge.apply",
   found?: "interrupted" | "running",
-) =>
-  page.evaluate(
-    ([name, state]) => {
-      const { fake } = window;
-      fake.on("tasks.one", () => {
-        if (!state) {
-          const reason = { kind: "task" as const };
-          throw window.failure({ code: "NOT_FOUND", reason });
-        }
-        const one = fake.reply("tasks.one", "running");
-        return { ...one, summary: { ...one.summary, state, plan: null } };
-      });
-      fake.operation("r", {
-        kind: { name },
-        status: { state: "ended", end: { result: "succeeded" } },
-      });
-    },
-    [name, found] as const,
-  );
+) => {
+  await page.evaluate((state) => {
+    const { fake } = window;
+    fake.on("tasks.one", () => {
+      if (!state) {
+        const reason = { kind: "task" as const };
+        throw window.failure({ code: "NOT_FOUND", reason });
+      }
+      const one = fake.reply("tasks.one", "running");
+      return { ...one, summary: { ...one.summary, state, plan: null } };
+    });
+  }, found);
+  await swapping(page, true, name);
+};
 
 for (const [what, kind] of [
   ["恢复了开始以前的备份", "backup.restore"],
@@ -1979,19 +1956,6 @@ test("已经重连、状态还没读准，旧的状态说书库是好的，这�
     .poll(async () => JSON.stringify((await press(page)).working))
     .toContain("新闻稿第二版。上次的");
 });
-
-/** 换库的那件事：正在做，或者办成了。 */
-const swapping = (page: Page, done: boolean) =>
-  page.evaluate(
-    (done) =>
-      window.fake.operation("r", {
-        kind: { name: "backup.restore" },
-        status: done
-          ? { state: "ended", end: { result: "succeeded" } }
-          : { state: "running" },
-      }),
-    done,
-  );
 
 for (const done of [false, true]) {
   test(`“新建”框开着时${done ? "换过书库" : "正在换书库"}：点开始不开始，说清楚，填的留着；换好了看过再点才开始`, async ({
