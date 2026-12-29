@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     Made, PreparedDraft, ScoreReply, Started, Written, calculate, itemized_report, read_score,
-    record_score, screen_draft, spoiler_questions, version_for_task, versions::finish,
+    record_score, result_version, screen_draft, spoiler_questions, versions::finish,
 };
 
 pub enum Rating<'a> {
@@ -119,9 +119,9 @@ pub fn publish(
         return Ok(Published::ScoreNeeded);
     }
     let outcome = finish(write, started, &prepared.draft, Some(delivery.made), now)?;
-    if matches!(outcome, Written::Saved { .. })
+    if !matches!(outcome, Written::Closed)
         && let Some(score) = score
-        && let Some(version) = version_for_task(write, started.document(), started.task())?
+        && let Some(version) = result_version(write, started)?
         && read_score(write, version.id)?.is_none()
     {
         record_score(

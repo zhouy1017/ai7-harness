@@ -5,7 +5,8 @@ use ai7_protocol::{
     ids::{BookId, DocumentId, RoundId, TaskId, VersionId},
     message::Area,
     ops::documents::{
-        Block, DocumentAt, DocumentBody, DocumentSource, DocumentVersion, MadeWith, Section,
+        Block, DocumentAt, DocumentBody, DocumentShelf, DocumentSource, DocumentVersion, MadeWith,
+        Section,
     },
     work::{
         order::OrderKey,
@@ -16,7 +17,7 @@ use ai7_store::{digest::Digest, not_written, parse, queue::Write, unreadable};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub title: String,
     pub body: DocumentBody,
@@ -90,7 +91,15 @@ impl Started {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Written {
     Closed,
-    Saved { version: u32, beside: bool },
+    Saved {
+        version: u32,
+        beside: bool,
+    },
+    Shelved {
+        version: u32,
+        beside: bool,
+        shelf: DocumentShelf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +107,8 @@ pub struct ListedVersion {
     pub id: VersionId,
     pub version: DocumentVersion,
     pub beside: bool,
+    /// 合并后仍挂在旧版上的本机手改。首次写入会另存为旁版。
+    pub detached: Option<Draft>,
 }
 
 fn read_json<T: DeserializeOwned>(text: &str) -> Result<T, ServiceError> {
@@ -142,7 +153,8 @@ fn require_idle(
     let order = except.map(|(_, order)| order);
     let other: Option<String> = book
         .query_row(
-            &format!("SELECT o.task {OPEN} AND NOT (o.task IS ?2 AND o.key IS ?3) LIMIT 1"),
+            &format!("SELECT o.task {OPEN} AND NOT (o.task IS ?2 AND (o.key IS ?3 OR
+             (o.state='waiting' AND (o.place,o.key) > (SELECT place,key FROM work_orders WHERE task=?2 AND key=?3)))) LIMIT 1"),
             params![document.to_string(), task, order],
             |row| row.get(0),
         )
@@ -155,6 +167,31 @@ fn require_idle(
         .into());
     }
     Ok(())
+}
+
+/// 同一工单在同一份手改上重启，能认出已经替它存好的那一版。
+fn freeze_id(task: TaskId, order: &str, document: DocumentId, base: DocumentAt) -> VersionId {
+    let mut bytes = Digest::default()
+        .text("document-edit")
+        .text(&task.to_string())
+        .text(order)
+        .text(&document.to_string())
+        .number(base.version.into())
+        .number(base.edits.into())
+        .done();
+    bytes[6] = bytes[6] & 0x0f | 0x80;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes[..16].iter().map(|b| format!("{b:02x}")).collect();
+    hex.parse().expect("十六字节版本号")
+}
+
+/// 任务从中断状态恢复时，先在恢复事务内核对。另一任务不必等中断的任务。
+pub fn can_resume(book: &Connection, started: &Started) -> Result<(), ServiceError> {
+    require_idle(
+        book,
+        started.document,
+        Some((&started.task, &started.order)),
+    )
 }
 
 /// 从任务登记的工单确认目标。登记工单与本函数在同一事务内，互斥失败就退回登记。
@@ -192,14 +229,20 @@ pub fn begin(
             None
         }
         Goal::Revise(base) => {
-            let head = verify(write, document, base)?;
+            let head = current(write, document)?.ok_or(ErrorKind::NotFound(NotFound::Document))?;
+            preserve_detached(write, book, document, &head, now)?;
+            let frozen = freeze_id(task, &order.0, document, base);
+            let resumed = base.edits != 0 && head.id == frozen && head.at.edits == 0;
+            if !resumed && head.at != base {
+                return Err(moved(head.at));
+            }
             if head.source == DocumentSource::Legacy {
                 return Err(ErrorKind::DocumentRefused(DocumentRefused::FromOldVersion).into());
             }
-            Some(if base.edits == 0 {
+            Some(if base.edits == 0 || resumed {
                 head.id
             } else {
-                freeze_edits(write, &head, book, document, None, now)?
+                freeze_edits(write, &head, book, document, None, now, Some(frozen))?
             })
         }
     };
@@ -261,14 +304,22 @@ pub(super) fn finish(
         from,
         goal,
     } = started;
+    if let Some(found) = result_version(write, started)? {
+        // 已做完的单可重复取回执。取消且撤权后的迟到投递仍答已关闭。
+        let revoked: bool = write
+            .query_row(
+                "SELECT state='cancelled' AND grant_epoch<>?2 FROM tasks WHERE id=?1",
+                params![task.to_string(), original_grant],
+                |r| r.get(0),
+            )
+            .map_err(unreadable)?;
+        if revoked {
+            return Ok(Written::Closed);
+        }
+        return receipt(write, *document, found.version.number, found.beside);
+    }
     if grant(write, *document, *task, order)? != Some(*original_grant) {
         return Ok(Written::Closed);
-    }
-    if let Some(found) = version_for_task(write, *document, *task)? {
-        return Ok(Written::Saved {
-            version: found.version.number,
-            beside: found.beside,
-        });
     }
     let head = current(write, *document)?;
     let beside = match goal {
@@ -286,14 +337,35 @@ pub(super) fn finish(
             ).map_err(not_written)?;
             false
         }
-        Goal::Revise(_) => head
-            .as_ref()
-            .is_none_or(|one| Some(one.id) != *from || one.at.edits != 0),
+        Goal::Revise(_) => {
+            let changed = head
+                .as_ref()
+                .is_none_or(|one| Some(one.id) != *from || one.at.edits != 0);
+            // 续做者越过了 can_resume 时保住两份结果。有一方已经旁存就让另一方正常交稿。
+            let competing: bool = write
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 {OPEN}
+                AND o.task <> ?2 AND o.state='running' AND NOT EXISTS (
+                  SELECT 1 FROM document_versions v WHERE v.document=o.target AND v.task=o.task
+                  AND (v.at,v.seq) > (SELECT at,seq FROM document_versions WHERE id=?3)))"
+                    ),
+                    params![
+                        document.to_string(),
+                        task.to_string(),
+                        from.map(|id| id.to_string())
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(unreadable)?;
+            changed || competing
+        }
     };
     let used = made.map(|made| made.used);
     let id = append(
         write,
         NewVersion {
+            id: None,
             document: *document,
             from: *from,
             source: DocumentSource::Ai7,
@@ -308,7 +380,28 @@ pub(super) fn finish(
     )?;
     write.touch(*book, Area::Documents)?;
     let version = version_number(write, *document, id)?;
-    Ok(Written::Saved { version, beside })
+    receipt(write, *document, version, beside)
+}
+
+fn receipt(
+    book: &Connection,
+    document: DocumentId,
+    version: u32,
+    beside: bool,
+) -> Result<Written, ServiceError> {
+    let shelf:Option<String>=book.query_row("SELECT shelf FROM document_shelves WHERE document=?1 ORDER BY at DESC,seq DESC LIMIT 1",[document.to_string()],|r|r.get(0)).optional().map_err(unreadable)?;
+    match shelf
+        .as_deref()
+        .map(ai7_manuscript::record::named)
+        .transpose()?
+    {
+        None | Some(DocumentShelf::Active) => Ok(Written::Saved { version, beside }),
+        Some(shelf) => Ok(Written::Shelved {
+            version,
+            beside,
+            shelf,
+        }),
+    }
 }
 
 struct Head {
@@ -357,11 +450,50 @@ fn current(book: &Connection, document: DocumentId) -> Result<Option<Head>, Serv
     .transpose()
 }
 
-pub fn latest(
+/// 当前版本、正在编辑的文字、合并后遗留在旧版上的手改。
+pub type Latest = (DocumentAt, Draft, Option<Draft>);
+
+pub fn latest(book: &Connection, document: DocumentId) -> Result<Option<Latest>, ServiceError> {
+    let Some(head) = current(book, document)? else {
+        return Ok(None);
+    };
+    let other = detached(book, document, head.id)?.map(|one| one.draft);
+    Ok(Some((head.at, head.draft, other)))
+}
+
+fn detached(
     book: &Connection,
     document: DocumentId,
-) -> Result<Option<(DocumentAt, Draft)>, ServiceError> {
-    Ok(current(book, document)?.map(|head| (head.at, head.draft)))
+    active: VersionId,
+) -> Result<Option<Head>, ServiceError> {
+    let row=book.query_row("SELECT from_version, edits, title, content FROM document_drafts WHERE id=?1 AND from_version<>?2",
+        params![document.to_string(),active.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?)))
+        .optional().map_err(unreadable)?;
+    row.map(|(id, edits, title, body)| {
+        Ok(Head {
+            id: parse(&id)?,
+            at: DocumentAt { version: 0, edits },
+            source: DocumentSource::Editor,
+            draft: Draft {
+                title,
+                body: read_json(&body)?,
+            },
+        })
+    })
+    .transpose()
+}
+
+fn preserve_detached(
+    write: &mut Write<'_>,
+    book: BookId,
+    document: DocumentId,
+    active: &Head,
+    now: i64,
+) -> Result<Option<VersionId>, ServiceError> {
+    let Some(old) = detached(write, document, active.id)? else {
+        return Ok(None);
+    };
+    freeze_edits(write, &old, book, document, None, now, None).map(Some)
 }
 
 fn moved(current: DocumentAt) -> ServiceError {
@@ -390,6 +522,7 @@ pub fn save_edit(
     if head.source == DocumentSource::Legacy {
         return Err(ErrorKind::DocumentRefused(DocumentRefused::FromOldVersion).into());
     }
+    preserve_detached(write, book, document, &head, now)?;
     let body = content(&draft.body);
     let edits = write.query_row(
         "INSERT INTO document_drafts (id, from_version, title, content, at)
@@ -417,7 +550,10 @@ pub fn save_version(
 ) -> Result<VersionId, ServiceError> {
     require_idle(write, document, None)?;
     let head = verify(write, document, base)?;
-    freeze_edits(write, &head, book, document, name, now)
+    if let Some(id) = preserve_detached(write, book, document, &head, now)? {
+        return Ok(id);
+    }
+    freeze_edits(write, &head, book, document, name, now, None)
 }
 
 fn freeze_edits(
@@ -427,6 +563,7 @@ fn freeze_edits(
     document: DocumentId,
     name: Option<&str>,
     now: i64,
+    frozen: Option<VersionId>,
 ) -> Result<VersionId, ServiceError> {
     if head.at.edits == 0 {
         return Err(ErrorKind::DocumentRefused(DocumentRefused::NothingChanged).into());
@@ -441,10 +578,12 @@ fn freeze_edits(
     let id = append(
         write,
         NewVersion {
+            id: frozen,
             document,
             from: Some(head.id),
             source: DocumentSource::Editor,
-            beside: false,
+            // detached 返回的手改不占当前版号。
+            beside: head.at.version == 0,
             name,
             draft: &head.draft,
             task: None,
@@ -475,6 +614,7 @@ fn freeze_edits(
 }
 
 struct NewVersion<'a> {
+    id: Option<VersionId>,
     document: DocumentId,
     from: Option<VersionId>,
     source: DocumentSource,
@@ -488,7 +628,7 @@ struct NewVersion<'a> {
 }
 
 fn append(write: &Write<'_>, one: NewVersion<'_>) -> Result<VersionId, ServiceError> {
-    let id = VersionId::random();
+    let id = one.id.unwrap_or_else(VersionId::random);
     let body = content(&one.draft.body);
     let digest = Digest::default().text(&body).done();
     let skills = one.used.map_or_else(
@@ -592,6 +732,7 @@ pub fn versions(
             .transpose()?;
         list.push(ListedVersion {
             id: parse(&get_string(0)?)?,
+            detached: None,
             beside: row.get(10).map_err(unreadable)?,
             version: DocumentVersion {
                 number: row.get(1).map_err(unreadable)?,
@@ -609,6 +750,12 @@ pub fn versions(
             },
         });
     }
+    if let Some(active) = list.iter().rev().find(|one| !one.beside)
+        && let Some(other) = detached(book, document, active.id)?
+        && let Some(parent) = list.iter_mut().find(|one| one.id == other.id)
+    {
+        parent.detached = Some(other.draft);
+    }
     Ok(list)
 }
 
@@ -623,5 +770,30 @@ pub fn version_for_task(
             .made
             .as_ref()
             .is_some_and(|made| made.task == task)
+    }))
+}
+
+/// 工单回执使用开写时冻结的来源 ID，合并后现查版号。
+pub fn result_version(
+    book: &Connection,
+    started: &Started,
+) -> Result<Option<ListedVersion>, ServiceError> {
+    let list = versions(book, started.document)?;
+    let base = match started.from {
+        None => 0,
+        Some(id) => {
+            list.iter()
+                .find(|v| v.id == id)
+                .ok_or(ErrorKind::NotFound(NotFound::Version))?
+                .version
+                .number
+        }
+    };
+    Ok(list.into_iter().find(|v| {
+        v.version.number > base
+            && v.version
+                .made
+                .as_ref()
+                .is_some_and(|m| m.task == started.task())
     }))
 }

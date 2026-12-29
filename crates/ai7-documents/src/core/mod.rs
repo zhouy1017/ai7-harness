@@ -14,8 +14,8 @@ pub use scoring::{
     calculate, score_material,
 };
 pub use versions::{
-    Draft, Goal, ListedVersion, Made, Started, Written, begin, latest, pending, save_edit,
-    save_version, version_for_task, versions, writing_changed,
+    Draft, Goal, Latest, ListedVersion, Made, Started, Written, begin, can_resume, latest, pending,
+    result_version, save_edit, save_version, version_for_task, versions, writing_changed,
 };
 pub use writing::{
     ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, PreparedDraft, WritingInput,
