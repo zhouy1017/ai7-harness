@@ -7,7 +7,11 @@
 
 use std::{collections::HashMap, iter::Peekable, ops::Range, str::Chars};
 
-use super::{Failed, xml::El};
+use super::{
+    Failed,
+    veil::{Veil, veil},
+    xml::El,
+};
 use crate::model::{Anchor, Inline, Paragraph, Part, Revised, View};
 
 pub(super) const NONE: u32 = u32::MAX;
@@ -45,6 +49,8 @@ pub(super) struct Tok {
     pub to: u32,
     /// 原件的第几段。
     pub paragraph: u32,
+    /// 是字的，藏不藏。
+    pub veil: Veil,
 }
 
 /// 看不见的那种片是什么。
@@ -88,7 +94,10 @@ pub(super) struct Leaf<'a> {
 #[derive(Debug)]
 pub(super) struct Run<'a> {
     pub el: &'a El,
+    /// 套在别的 run 里面的没有。
     pub toks: Range<u32>,
+    /// 原件的第几段。
+    pub paragraph: u32,
 }
 
 /// 段落里套着字的一层外壳：链接、内容控件、修订。
@@ -222,11 +231,29 @@ pub(super) struct Leaves<'a> {
     pub toks: Vec<Tok>,
     pub leaves: Vec<Leaf<'a>>,
     pub runs: Vec<Run<'a>>,
+    /// 第几个记号是注音这类外壳里面的字，最里面那个 run 是第几个。
+    inner: HashMap<u32, u32>,
     pub wraps: Vec<Wrap<'a>>,
     /// 有头有尾的域：开头和收尾各是第几个记号。
     pub fields: Vec<(u32, u32)>,
     /// 原件的第几段占哪几个记号。
     pub paragraphs: HashMap<usize, Range<u32>>,
+}
+
+impl<'a> Leaves<'a> {
+    /// 第几个记号的样子照哪个 run：套了几层的照最里面的。不在 run 里的没有。
+    pub(super) fn run(&self, tok: u32) -> Option<u32> {
+        let inner = self.inner.get(&tok).copied();
+        inner.or_else(|| {
+            let leaf = self.leaves.get(self.toks[tok as usize].leaf as usize)?;
+            (leaf.run != NONE).then_some(leaf.run)
+        })
+    }
+
+    /// 第几个 run 写的格式。
+    pub(super) fn look(&self, run: u32) -> Option<&'a El> {
+        self.runs[run as usize].el.child("w:rPr")
+    }
 }
 
 /// 读一段时手里拿着的。
@@ -295,27 +322,33 @@ fn letters(raw: &str, rest: &mut Peekable<Chars<'_>>, mut out: impl FnMut(Option
     }
 }
 
-enum Word {
-    Letters(String),
+enum Word<'a> {
+    /// 字，和最里面的那个 run。
+    Letters(&'a str, Option<&'a El>),
     Anchor(String),
     /// 一个元素对一个字，是哪个字不管。
     Single,
 }
 
 /// 一个元素里面的字和锚点，按先后。
-fn nested(element: &El, out: &mut Vec<Word>) {
+fn nested<'a>(element: &'a El, run: Option<&'a El>, out: &mut Vec<Word<'a>>) {
     match element.name.as_str() {
-        "w:t" | "w:delText" => out.push(Word::Letters(element.text.clone())),
+        "w:t" | "w:delText" => out.push(Word::Letters(&element.text, run)),
         "mc:AlternateContent" => {
             if let Some(one) = branch(element) {
-                nested(one, out);
+                nested(one, run, out);
+            }
+        }
+        "w:r" => {
+            for one in &element.kids {
+                nested(one, Some(element), out);
             }
         }
         _ => {
             let found = anchors_of(element);
             if found.is_empty() {
                 for one in &element.kids {
-                    nested(one, out);
+                    nested(one, run, out);
                 }
             } else {
                 out.extend(found.into_iter().map(Word::Anchor));
@@ -357,6 +390,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         self.keys.clear();
         self.open_fields.clear();
         let mut expected = String::new();
+        let mut veils: Vec<Veil> = Vec::new();
         let mut anchors = Vec::new();
         for inline in &model.content {
             match inline {
@@ -370,6 +404,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                         run.revised.deleted.is_some(),
                     ) {
                         expected.push_str(&run.text);
+                        let one = run.hidden.and_then(veil);
+                        veils.extend(run.text.chars().map(|_| one));
                     }
                 }
                 Inline::Anchor(anchor) => anchors.extend(model_key(anchor)),
@@ -394,12 +430,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                 model.number + 1
             )));
         }
+        let words = self.all.toks[first..].iter_mut();
+        let words = words.filter(|tok| matches!(tok.kind, Kind::Char(_)));
+        for (tok, veil) in words.zip(veils) {
+            tok.veil = veil;
+        }
         self.all.toks.push(Tok {
             kind: Kind::End(end),
             leaf: NONE,
             from: 0,
             to: 0,
             paragraph: self.paragraph,
+            veil: None,
         });
         let range = first as u32..self.all.toks.len() as u32;
         self.all.paragraphs.insert(at, range);
@@ -446,6 +488,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             from,
             to,
             paragraph: self.paragraph,
+            veil: None,
         });
     }
 
@@ -573,12 +616,23 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
+    /// 套在别的 run 里面的一个 run，记下来是第几个。
+    fn inner(&mut self, el: &'a El) -> u32 {
+        self.all.runs.push(Run {
+            el,
+            toks: 0..0,
+            paragraph: self.paragraph,
+        });
+        self.all.runs.len() as u32 - 1
+    }
+
     fn run(&mut self, element: &'a El, inside: Inside) {
         let nth = self.all.runs.len() as u32;
         let first = self.next();
         self.all.runs.push(Run {
             el: element,
             toks: first..first,
+            paragraph: self.paragraph,
         });
         let leaves = self.all.leaves.len();
         let known = self.texts.remove(&element.start);
@@ -682,20 +736,31 @@ impl<'a, 'b> Reading<'a, 'b> {
                     match name {
                         "w:ruby" => {
                             if let Some(base) = one.child("w:rubyBase") {
-                                nested(base, &mut words);
+                                nested(base, None, &mut words);
                             }
                         }
-                        _ => nested(one, &mut words),
+                        _ => nested(one, None, &mut words),
                     }
                     self.leaf(one, nth, inside, Role::Plain, |this, leaf| {
                         let mut unread = false;
+                        // 最里面的那个 run，和它是第几个。
+                        let mut last: Option<(&El, u32)> = None;
                         for word in words {
                             match word {
                                 Word::Anchor(key) => this.anchor(key, leaf),
                                 Word::Single => {}
-                                Word::Letters(raw) => {
-                                    letters(&raw, &mut rest, |read, _, _| match read {
+                                Word::Letters(raw, inner) => {
+                                    let same = |one: &(&El, u32)| {
+                                        inner.is_some_and(|inner| std::ptr::eq(one.0, inner))
+                                    };
+                                    if !last.as_ref().is_some_and(same) {
+                                        last = inner.map(|el| (el, this.inner(el)));
+                                    }
+                                    letters(raw, &mut rest, |read, _, _| match read {
                                         Some(one) if counted => {
+                                            if let Some((_, run)) = last {
+                                                this.all.inner.insert(this.next(), run);
+                                            }
                                             this.push(Kind::Char(one), leaf, 0, 0);
                                         }
                                         Some(_) => unread = true,
@@ -728,12 +793,12 @@ fn ahead(run: &El, from: &El, left: &[char]) -> usize {
             "w:br" => !matches!(one.attr("w:type"), Some("page" | "column")),
             "w:ruby" => {
                 if let Some(base) = one.child("w:rubyBase") {
-                    nested(base, &mut words);
+                    nested(base, None, &mut words);
                 }
                 false
             }
             _ => {
-                nested(one, &mut words);
+                nested(one, None, &mut words);
                 false
             }
         };
@@ -744,7 +809,7 @@ fn ahead(run: &El, from: &El, left: &[char]) -> usize {
     let count = |every: bool| {
         let each = words.iter().map(|one| match one {
             Word::Single => 1,
-            Word::Letters(raw) => raw.chars().filter(|one| every || !combining(*one)).count(),
+            Word::Letters(raw, _) => raw.chars().filter(|one| every || !combining(*one)).count(),
             Word::Anchor(_) => 0,
         });
         each.sum::<usize>().min(left.len())
@@ -756,7 +821,7 @@ fn ahead(run: &El, from: &El, left: &[char]) -> usize {
         for one in &words {
             match one {
                 Word::Single => _ = rest.next(),
-                Word::Letters(raw) => letters(raw, &mut rest, |_, _, _| ()),
+                Word::Letters(raw, _) => letters(raw, &mut rest, |_, _, _| ()),
                 Word::Anchor(_) => {}
             }
         }

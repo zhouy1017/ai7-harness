@@ -1041,9 +1041,10 @@ impl Row {
 
 struct Report {
     rows: Vec<Row>,
-    /// 出稿时没有的批注和修订，各写种类和开头几个字。
+    /// 出稿时没有的批注、修订和段，各写种类和开头几个字。
     new_comments: Vec<String>,
     new_revisions: Vec<String>,
+    new_texts: Vec<String>,
 }
 
 impl Report {
@@ -1077,6 +1078,7 @@ impl Report {
         for (name, found) in [
             ("多出来的批注", &self.new_comments),
             ("多出来的修订", &self.new_revisions),
+            ("多出来的段", &self.new_texts),
         ] {
             let mut said = found.len().to_string();
             if !found.is_empty() {
@@ -1182,53 +1184,128 @@ fn middles(one: &str, two: &str) -> (usize, String, String) {
     (head + tail, cut(&one), cut(&two))
 }
 
-/// 逐段对字：先认一字不差的，剩下的认同一部件里头尾最像的一段。只多了字算变了，少了字算丢了。
-fn compare_texts(row: &mut Row, sent: &[(&str, String)], back: &[(&str, String)]) {
-    let mut used = vec![false; back.len()];
-    let mut exact = vec![false; sent.len()];
-    // 先认原位置上的：几段字一模一样时，报得出是哪一段出的事。
-    for same_place in [true, false] {
-        for (at, one) in sent.iter().enumerate() {
-            let free = (0..back.len()).find(|&two| {
-                !exact[at] && !used[two] && (two == at || !same_place) && *one == back[two]
-            });
-            if let Some(two) = free {
-                used[two] = true;
-                exact[at] = true;
-                row.kept += 1;
-            }
+/// 一字不差、先后也没变的各是哪一段：照先后能对上最多的一种对法。头尾一样的先认掉，
+/// 几段字一模一样时，报得出是哪一段出的事。
+fn in_order(sent: &[(&str, String)], back: &[(&str, String)]) -> Vec<Option<usize>> {
+    let mut found = vec![None; sent.len()];
+    let head = sent.iter().zip(back).take_while(|(a, b)| a == b).count();
+    let tails = sent[head..].iter().rev().zip(back[head..].iter().rev());
+    let tail = tails.take_while(|(a, b)| a == b).count();
+    let (one, two) = (
+        &sent[head..sent.len() - tail],
+        &back[head..back.len() - tail],
+    );
+    // 从第几段、第几段往后最多对得上几段。
+    let wide = two.len() + 1;
+    let mut most = vec![0_u32; (one.len() + 1) * wide];
+    for a in (0..one.len()).rev() {
+        for b in (0..two.len()).rev() {
+            most[a * wide + b] = match one[a] == two[b] {
+                true => most[(a + 1) * wide + b + 1] + 1,
+                false => most[(a + 1) * wide + b].max(most[a * wide + b + 1]),
+            };
         }
     }
+    let (mut a, mut b) = (0, 0);
+    while a < one.len() && b < two.len() {
+        if one[a] == two[b] {
+            found[head + a] = Some(head + b);
+            (a, b) = (a + 1, b + 1);
+        } else if most[(a + 1) * wide + b] >= most[a * wide + b + 1] {
+            a += 1;
+        } else {
+            b += 1;
+        }
+    }
+    for (nth, one) in found[..head].iter_mut().enumerate() {
+        *one = Some(nth);
+    }
+    for nth in 1..=tail {
+        found[sent.len() - nth] = Some(back.len() - nth);
+    }
+    found
+}
+
+/// 逐段对字：先认一字不差的，剩下的认同一部件里头尾最像的一段。只多了字、换了先后算变了，少了字算丢了。
+/// 返回多出来的段。
+fn compare_texts(
+    row: &mut Row,
+    sent: &[(&'static str, String)],
+    back: &[(&'static str, String)],
+) -> Vec<String> {
+    let label = |all: &[(&str, String)], at: usize| {
+        let nth = all[..=at].iter().filter(|one| one.0 == all[at].0).count();
+        format!("{}第{nth}段", all[at].0)
+    };
+    let mut pairs = in_order(sent, back);
+    let mut used = vec![false; back.len()];
+    for two in pairs.iter().flatten() {
+        used[*two] = true;
+    }
     row.total = sent.len();
+    row.kept = pairs.iter().flatten().count();
+    // 换了先后的一字不差的，比头尾像的先认。
+    let same =
+        |used: &[bool], at: usize| (0..back.len()).find(|&b| !used[b] && sent[at] == back[b]);
+    let mut twins = vec![None; sent.len()];
+    for at in 0..sent.len() {
+        if pairs[at].is_none()
+            && let Some(two) = same(&used, at)
+        {
+            used[two] = true;
+            twins[at] = Some(two);
+        }
+    }
     for (at, (part, text)) in sent.iter().enumerate() {
-        if exact[at] {
+        if pairs[at].is_some() {
             continue;
         }
-        let nth = sent[..=at].iter().filter(|one| one.0 == *part).count();
-        let label = format!("{part}第{nth}段");
-        let near = (0..back.len())
-            .filter(|&two| !used[two] && back[two].0 == *part)
-            .map(|two| (middles(text, &back[two].1), two))
-            .filter(|(found, _)| found.0 > 0)
-            .max_by_key(|(found, two)| (found.0, std::cmp::Reverse(*two)));
-        let Some(((_, gone, came), two)) = near else {
-            row.lost.push(format!("{label}整段“{}”", short(text)));
+        let name = label(sent, at);
+        let near = || {
+            (0..back.len())
+                .filter(|&two| !used[two] && back[two].0 == *part)
+                .map(|two| (middles(text, &back[two].1), two))
+                .filter(|(found, _)| found.0 > 0)
+                .max_by_key(|(found, two)| (found.0, std::cmp::Reverse(*two)))
+        };
+        let twin = twins[at].map(|two| ((0, String::new(), String::new()), two));
+        let Some(((_, gone, came), two)) = twin.or_else(near) else {
+            row.lost.push(format!("{name}整段“{}”", short(text)));
             continue;
         };
         used[two] = true;
-        if within(&gone, &came) {
+        // 和已经对上的比，前后颠倒了没有。
+        let mut others = pairs.iter().enumerate();
+        let moved = others.any(|(a, b)| b.is_some_and(|b| (a < at) != (b < two)));
+        let moved = match moved {
+            true => format!("，换到了{}的位置", label(back, two)),
+            false => {
+                pairs[at] = Some(two);
+                String::new()
+            }
+        };
+        if twins[at].is_some() && moved.is_empty() {
+            row.kept += 1;
+        } else if twins[at].is_some() {
+            row.changed.push(format!("{name}“{}”{moved}", short(text)));
+        } else if within(&gone, &came) {
             // 多出来的字：中间剩下的里头去掉原来有的。
             let mut old = gone.chars().peekable();
             let added: String = came
                 .chars()
                 .filter(|one| old.next_if_eq(one).is_none())
                 .collect();
-            row.changed.push(format!("{label}多了“{}”", short(&added)));
+            row.changed
+                .push(format!("{name}多了“{}”{moved}", short(&added)));
         } else {
-            row.lost
-                .push(format!("{label}丢了字 {}", difference(text, &back[two].1)));
+            let differs = difference(text, &back[two].1);
+            row.lost.push(format!("{name}丢了字 {differs}{moved}"));
         }
     }
+    let extra = (0..back.len()).filter(|&two| !used[two]);
+    extra
+        .map(|two| format!("{}“{}”", label(back, two), short(&back[two].1)))
+        .collect()
 }
 
 fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
@@ -1413,7 +1490,7 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
     if let Some(before) = &sent.export {
         export.one("", before, back.export.as_deref());
     }
-    compare_texts(texts, &sent.texts, &back.texts);
+    let new_texts = compare_texts(texts, &sent.texts, &back.texts);
     let paired: HashSet<usize> = pairs.iter().flatten().copied().collect();
     let new_comments = back.comments.iter().enumerate();
     let new_comments = new_comments
@@ -1426,6 +1503,7 @@ fn compare(sent: &Snapshot, back: &Snapshot) -> Report {
     Report {
         new_comments: new_comments.collect(),
         new_revisions: new_revisions.collect(),
+        new_texts,
         rows: rows.into(),
     }
 }
@@ -1597,7 +1675,11 @@ fn expect(report: &Report, what: &str, off: &[(&str, usize, usize)], new: (usize
         );
     }
     let shown = report.lines("试");
-    for (name, count) in [("多出来的批注", new.0), ("多出来的修订", new.1)] {
+    for (name, count) in [
+        ("多出来的批注", new.0),
+        ("多出来的修订", new.1),
+        ("多出来的段", 0),
+    ] {
         let line = format!("| {name} | — | — | — | — | {count}");
         assert!(shown.contains(&line), "{what}：{shown}");
     }
@@ -1929,6 +2011,59 @@ fn self_test_changes(bytes: &[u8], sent: &Snapshot) -> Outcome<()> {
     })?;
     expect(&report, "整段字没了", &[("正文和脚注的字", 0, 1)], (0, 0));
     assert!(shown.contains("正文第1段整段“第一章"), "{shown}");
+
+    self_test_paragraphs(&against, bytes)
+}
+
+/// 段多了、少了、换了先后，各改一份看报得对不对。
+fn self_test_paragraphs(
+    against: &dyn Fn(Vec<u8>) -> Outcome<(Report, String)>,
+    bytes: &[u8],
+) -> Outcome<()> {
+    let row = "正文和脚注的字";
+    let one = |change: &dyn Fn(&str) -> String| {
+        against(tamper(bytes, "word/document.xml", |text| {
+            Some(change(text))
+        })?)
+    };
+    // 头一段和第二段之间。
+    let after_first = |text: &str, new: &str| text.replacen("</w:p>", &format!("</w:p>{new}"), 1);
+    let new = "<w:p><w:r><w:t>多出来的一段，原来没有。</w:t></w:r></w:p>";
+
+    let (report, shown) = one(&|text| after_first(text, new))?;
+    let words = report.row(row);
+    assert_eq!(words.kept, words.total, "后面几段只是往后错了一段：{shown}");
+    let line = "| 多出来的段 | — | — | — | — | 1：正文第2段“多出来的一段，原来没有。” |";
+    assert!(shown.contains(line), "{shown}");
+
+    // 和原来一模一样的一段又来一份，也是多出来的。
+    let (report, shown) = one(&|text| {
+        let (_, first) = cut(text, "<w:p>", "</w:p>");
+        after_first(text, &first)
+    })?;
+    assert_eq!(
+        (report.row(row).kept, report.new_texts.len()),
+        (words.total, 1),
+        "{shown}"
+    );
+
+    // 头两段对调：字一个不少，先后不对。
+    let swap = |text: &str| {
+        let (rest, first) = cut(text, "<w:p>", "</w:p>");
+        after_first(&rest, &first)
+    };
+    let (report, shown) = one(&swap)?;
+    expect(&report, "两段对调", &[(row, 1, 0)], (0, 0));
+    assert!(shown.contains("换到了正文第"), "{shown}");
+
+    // 对调了又改了字：两样都报。
+    let (report, shown) = one(&|text| swap(&text.replace("渡口<", "老渡口<")))?;
+    expect(&report, "对调又改字", &[(row, 1, 0)], (0, 0));
+    let said = &report.row(row).changed[0];
+    assert!(
+        said.contains("多了“老”") && said.contains("换到了"),
+        "{shown}"
+    );
     Ok(())
 }
 

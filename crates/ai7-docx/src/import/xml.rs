@@ -43,6 +43,11 @@ fn copied(element: &str, attribute: &str) -> bool {
     )
 }
 
+/// 开关类属性写着的 `w:val` 是不是开。
+pub(super) fn on(value: Option<&str>) -> bool {
+    !matches!(value, Some("0" | "false" | "off" | "none"))
+}
+
 #[derive(Debug)]
 pub(super) struct Element {
     pub name: String,
@@ -72,7 +77,7 @@ impl Element {
 
     /// 开关类属性：写了元素、没写 `w:val` 就是开。
     pub(super) fn on(&self) -> bool {
-        !matches!(self.val(), Some("0" | "false" | "off" | "none"))
+        on(self.val())
     }
 
     pub(super) fn elements(&self) -> impl Iterator<Item = &Element> {

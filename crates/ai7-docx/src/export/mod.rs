@@ -10,8 +10,10 @@
 mod again;
 mod build;
 mod check;
+mod claim;
 mod compose;
 mod copies;
+mod dress;
 mod flatten;
 mod leaves;
 mod marks;
@@ -20,6 +22,8 @@ mod pair;
 mod plan;
 mod printed;
 mod save;
+mod seen;
+mod veil;
 mod write;
 mod xml;
 
