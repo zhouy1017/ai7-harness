@@ -8,11 +8,12 @@ import type { Version } from "../../generated/Version";
 import type { VersionId } from "../../generated/VersionId";
 import type { VersionSide } from "../../generated/VersionSide";
 import type { WriteOp } from "../../generated/WriteOp";
+import type { WriteReceipt } from "../../generated/WriteReceipt";
 import { errorNotice } from "../../shell/nextStep";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
-import type { Session } from "../manuscript/session";
+import type { Session, Step } from "../manuscript/session";
 
 /** 拿来比的一边，和它叫什么。`at` 是哪个时候的，旧的在前；现在的稿子最晚。 */
 export interface Side {
@@ -64,6 +65,13 @@ const NOT_DONE: Record<Asking["what"], string> = {
   remove: "没有删除",
 };
 
+/** 正在做的时候点关闭，跟编辑怎么叫这一步。 */
+const STEP: Record<Asking["what"], string> = {
+  restore: "恢复版本",
+  return: "返回到恢复以前",
+  remove: "删除稿次",
+};
+
 const known = new WeakMap<Session, Versions>();
 
 /** 这部稿件的稿次与版本。跟着稿件走：右栏换成别的、收起来，正看着的旧版都还在。 */
@@ -111,7 +119,8 @@ export class Versions {
       const { session, manuscript } = this;
       const params = { manuscript, base, version: randomId<VersionId>(), name };
       try {
-        const receipt = await session.perform(async () => ({
+        const step = session.begin("存版本", { of: `存版本 ${name}` });
+        const receipt = await this.#perform(step, async () => ({
           name: "versions.save",
           params: { ...params, text: session.version!, note: null },
         }));
@@ -154,7 +163,9 @@ export class Versions {
       try {
         // 排在手头的字后面。断开了会用原来的写号再来，不会做两遍。
         const op = this.#write(asking, basis);
-        if (!(await session.perform(async () => op))) {
+        const name = STEP[asking.what];
+        const step = session.begin(name, { rewrites: true, of: name });
+        if (!(await this.#perform(step, async () => op))) {
           this.problem.set(UNSAVED);
           return;
         }
@@ -179,6 +190,18 @@ export class Versions {
         } else this.problem.set(errorNotice(error, {}).text);
       }
     });
+  }
+
+  async #perform(
+    step: Step,
+    make: () => Promise<WriteOp>,
+  ): Promise<WriteReceipt | undefined> {
+    let receipt: WriteReceipt | undefined;
+    try {
+      return (receipt = await this.session.perform(make, { step }));
+    } finally {
+      this.session.end(step, { refused: !receipt });
+    }
   }
 
   #write(asking: Asking, basis: RestoreBasis): WriteOp {

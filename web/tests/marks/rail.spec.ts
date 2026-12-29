@@ -61,6 +61,51 @@ test("只画视野附近的标记，滚过去了再画那里的", async ({ page 
   await expect(line(page, 0).locator("[data-mark]")).toHaveCount(0);
 });
 
+test("标记照样稿：三种线型，指上去、选中了才铺底；高亮本来就是底色", async ({
+  page,
+}) => {
+  await open(page, [
+    comment(1),
+    suggestion(2),
+    { ...comment(3), kind: "note", body: "第3条备注" },
+    { ...comment(4), kind: "highlight" },
+  ]);
+  const look = (nth: number) =>
+    line(page, nth)
+      .locator("[data-mark]")
+      .evaluate((one) => {
+        const { backgroundColor, cursor, ...style } = getComputedStyle(one);
+        return {
+          filled: backgroundColor !== "rgba(0, 0, 0, 0)",
+          line:
+            style.textDecorationLine === "none"
+              ? "none"
+              : style.textDecorationStyle,
+          cursor,
+        };
+      });
+  await expect(card(page, "第2条建议")).toBeVisible();
+  const cursor = "pointer";
+  const lines = { 1: "dashed", 2: "solid", 3: "dotted" };
+  for (const [nth, kind] of Object.entries(lines)) {
+    const mark = line(page, Number(nth)).locator("[data-mark]");
+    const plain = { filled: false, line: kind, cursor };
+    expect(await look(Number(nth)), `第 ${nth} 段`).toEqual(plain);
+    await mark.hover();
+    await expect
+      .poll(() => look(Number(nth)))
+      .toEqual({ ...plain, filled: true });
+    await line(page, 0).hover();
+    await expect.poll(() => look(Number(nth))).toEqual(plain);
+  }
+  expect(await look(4)).toMatchObject({ filled: true, line: "none" });
+  await card(page, "第2条建议").click();
+  await expect
+    .poll(() => look(2))
+    .toEqual({ filled: true, line: "solid", cursor });
+  expect((await look(1)).filled).toBe(false);
+});
+
 test("全书列表只给视野内的段画底色，编辑、撤销和来回滚动后仍对准原字", async ({
   page,
 }) => {
@@ -345,14 +390,19 @@ test("走到头了接着找视野外的下一条", async ({ page }) => {
 
 test("选中一段字加批注，跨两段的连成一组", async ({ page }) => {
   await open(page);
+  // 编辑器读到的选区：落在一段里才有，跨段的是空的。
+  const selected = () =>
+    page.evaluate(() => window.app.current!.editor!.selected() ?? "跨段");
   await line(page, 1).click();
+  await expect.poll(selected).toMatchObject({ start: expect.any(Number) });
   await page.evaluate(() => {
     const [first, second] = [1, 2].map(
       (nth) => document.querySelectorAll(".ai7-editor p")[nth]!.firstChild!,
     );
     getSelection()!.setBaseAndExtent(first!, 4, second!, 3);
   });
-  await page.waitForTimeout(100);
+  // 编辑器要等浏览器说选区变了才去读，慢的机器上晚得没准。
+  await expect.poll(selected).toBe("跨段");
   await press(page, "加批注").click();
   await rail(page)
     .getByRole("textbox", { name: "批注内容" })
