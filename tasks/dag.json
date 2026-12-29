@@ -2586,6 +2586,7 @@
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
+        "T-401",
         "T-410",
         "T-412",
         "T-413",
