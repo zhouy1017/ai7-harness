@@ -4951,7 +4951,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell tests/marks tests/data tests/library tests/import tests/delivery tests/versions tests/settings tests/keepalive",
       "card_path": "tasks/cards/T-453.md",
-      "status": "pending"
+      "status": "in_progress"
     }
   ]
 }
