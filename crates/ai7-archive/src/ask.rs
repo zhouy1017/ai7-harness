@@ -24,7 +24,7 @@ use crate::{
     Reveal, Table, Thread,
     book::{NewLink, decide, rows},
     compare::folded,
-    format::FORMAT,
+    format::{FORMAT, complete},
     names::normal_name,
     normalize::{Anchors, ExtractionReceipt},
 };
@@ -190,6 +190,36 @@ struct Spots<'c, 't> {
 }
 
 impl Spots<'_, '_> {
+    /// 段号写错类型时保留原话，不把字符串硬转成段号。能定位的仍须核对引文。
+    fn row(
+        &mut self,
+        raw: &Value,
+        field: &str,
+        receipt: &mut ExtractionReceipt,
+    ) -> Option<(String, Option<Place>)> {
+        let text = match &raw[field] {
+            Value::String(s) if !s.trim().is_empty() => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => {
+                receipt.count(true);
+                return None;
+            }
+        };
+        let Ok(spot) = Spot::deserialize(raw) else {
+            return Some((text, None));
+        };
+        if spot.p == 0 || spot.quote.trim().is_empty() {
+            return Some((text, None));
+        }
+        match self.quoted(&spot) {
+            Ok(at) => Some((text, at)),
+            Err(()) => {
+                receipt.count(true);
+                None
+            }
+        }
+    }
+
     fn paragraph(&self, p: u32) -> Option<&Paragraph<'_>> {
         self.chapter.paragraphs.get((p as usize).checked_sub(1)?)
     }
@@ -236,14 +266,28 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
     };
 
     let mut numbers = HashMap::new();
+    let mut used = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for key in answer["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["key"].as_str())
+    {
+        if !used.insert(key) {
+            repeated.insert(key);
+        }
+    }
     let mut people = Vec::new();
     for one in each::<PersonSaid>(&answer, "people") {
         let names: Vec<String> = one.names.into_iter().filter(|n| !n.is_empty()).collect();
-        if names.is_empty() || numbers.contains_key(&one.key) {
+        if names.is_empty() || one.key.trim().is_empty() {
             continue;
         }
         let number = people.len() as u32 + 1;
-        numbers.insert(one.key, number);
+        if !repeated.contains(one.key.as_str()) {
+            numbers.insert(one.key, number);
+        }
         people.push(NewPerson { number, names });
     }
     let key = |who: &str| {
@@ -255,14 +299,14 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
 
     // 先记原数组序号，不让未定位、格式坏的条目挤掉后面的号。允许向后指。
     let mut anchors = Anchors::default();
-    let mut receipt = ExtractionReceipt::default();
+    let mut receipt = ExtractionReceipt {
+        incomplete: !complete(&answer),
+        ..Default::default()
+    };
     let mut facts = Vec::new();
     let mut fact_indices = Vec::new();
     for (index, raw) in answer["facts"].as_array().into_iter().flatten().enumerate() {
-        let (Some(value), Ok(spot)) = (raw["value"].as_str(), Spot::deserialize(raw)) else {
-            continue;
-        };
-        let Ok(at) = spots.quoted(&spot) else {
+        let Some((value, at)) = spots.row(raw, "value", &mut receipt) else {
             continue;
         };
         anchors.add('f', index, at.as_ref());
@@ -274,7 +318,7 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
             }),
             subject: raw["subject"].as_str().unwrap_or_default().into(),
             attribute: Attribute::from_name(raw["attr"].as_str().unwrap_or_default()),
-            value: value.into(),
+            value,
             normalized: None,
             time: BookTime::default(),
             said_by: known(&raw["said_by"]),
@@ -302,16 +346,13 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
         .flatten()
         .enumerate()
     {
-        let (Some(gist), Ok(spot)) = (raw["gist"].as_str(), Spot::deserialize(raw)) else {
-            continue;
-        };
-        let Ok(at) = spots.quoted(&spot) else {
+        let Some((gist, at)) = spots.row(raw, "gist", &mut receipt) else {
             continue;
         };
         anchors.add('e', index, at.as_ref());
         event_indices.push(index);
         events.push(Event {
-            gist: gist.into(),
+            gist,
             who: raw["who"]
                 .as_array()
                 .into_iter()
@@ -323,12 +364,24 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
             at,
         });
     }
+    let unknown = |who: &Value| {
+        who.as_str()
+            .is_some_and(|s| !s.is_empty() && key(s).is_none())
+    };
     for (f, i) in facts.iter_mut().zip(fact_indices) {
-        (f.normalized, f.time) =
-            anchors.read(&answer["facts"][i], Some(f.attribute), i, &mut receipt);
+        let raw = &answer["facts"][i];
+        (f.normalized, f.time) = anchors.read(
+            raw,
+            Some(f.attribute),
+            i,
+            unknown(&raw["who"]),
+            &mut receipt,
+        );
     }
     for (e, i) in events.iter_mut().zip(event_indices) {
-        e.time = anchors.read(&answer["events"][i], None, i, &mut receipt).1;
+        let raw = &answer["events"][i];
+        let missing = raw["who"].as_array().is_some_and(|a| a.iter().any(unknown));
+        e.time = anchors.read(raw, None, i, missing, &mut receipt).1;
     }
     let mut threads = Vec::new();
     for one in each::<ThreadSaid>(&answer, "threads") {

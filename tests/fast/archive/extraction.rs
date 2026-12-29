@@ -51,6 +51,235 @@ fn answer(facts: Vec<Value>, events: Vec<Value>) -> Value {
         "facts":facts,"events":events,"summary":"","threads":[],"reveals":[],"quotable":[],"style":[],"notes":[],"end":true})
 }
 
+fn absolute(year: i32) -> Value {
+    let mut t = time();
+    t["kind"] = json!("absolute");
+    t["cal"] = json!("公历");
+    t["year"] = json!(year);
+    t["text"] = json!(format!("{year}年"));
+    t
+}
+
+#[test]
+fn partial_dates_and_missing_anchors_do_not_erase_valid_facts() {
+    let d = Draft::new(&["原话。"]);
+    let mut cases = vec![life(); 4];
+    cases[0]["time"] = relative("");
+    let mut lunar = absolute(-1);
+    lunar["cal"] = json!("农历");
+    lunar["text"] = json!("腊月初八");
+    lunar["month"] = json!(12);
+    lunar["day"] = json!(8);
+    cases[1]["time"] = lunar;
+    cases[2]["time"] = absolute(1937);
+    cases[2]["time"]["cal"] = json!("");
+    let mut vague = relative("");
+    vague["text"] = json!("过了几天");
+    vague["n_min"] = json!(-1);
+    vague["n_max"] = json!(-1);
+    cases[3]["time"] = vague;
+    let found = read_chapter_answer(&d.chapter(), &answer(cases, vec![]).to_string()).unwrap();
+    assert!(
+        found
+            .facts
+            .iter()
+            .all(|f| f.normalized.as_deref() == Some("死亡"))
+    );
+    assert_eq!(found.receipt.invalid, 0);
+    assert_eq!(found.facts[0].time.from.as_deref(), Some("+3天"));
+    for f in &found.facts[1..3] {
+        assert!(f.time.text.is_some() && f.time.from.is_none() && f.time.to.is_none());
+    }
+    assert_eq!(found.facts[3].time.from.as_deref(), Some("+2天"));
+    assert_eq!(found.facts[3].time.to.as_deref(), Some("+9天"));
+}
+
+#[test]
+fn time_and_fact_errors_are_independent_and_counted_once() {
+    let d = Draft::new(&["原话。"]);
+    let mut bad = life();
+    bad["time"] = absolute(1937);
+    bad["parts"]["life"] = json!("死忙");
+    let mut wrong_time = life();
+    wrong_time["time"] = relative("e1");
+    wrong_time["time"]["unit"] = json!("天堂");
+    let mut both = wrong_time.clone();
+    both["parts"]["life"] = json!("死忙");
+    let result = read_chapter_answer(
+        &d.chapter(),
+        &answer(vec![bad, wrong_time, both], vec![]).to_string(),
+    )
+    .unwrap();
+    assert_eq!(result.receipt.invalid, 3);
+    assert_eq!(result.facts[0].time.from.as_deref(), Some("1937"));
+    assert_eq!(result.facts[1].normalized.as_deref(), Some("死亡"));
+    assert_eq!(result.facts[1].time.from, None);
+}
+
+#[test]
+fn malformed_rows_are_counted_even_without_a_usable_value_or_position() {
+    let d = Draft::new(&["原话。"]);
+    let mut bad = fact("年龄");
+    bad["value"] = json!(17);
+    bad["p"] = json!("1");
+    let mut a = answer(vec![bad; 5], vec![]);
+    let parse = |v: &Value| read_chapter_answer(&d.chapter(), &v.to_string()).unwrap();
+    let result = parse(&a);
+    assert_eq!((result.receipt.checked, result.receipt.invalid), (5, 5));
+    assert_eq!(result.facts.len(), 5);
+    assert!(
+        result
+            .facts
+            .iter()
+            .all(|f| f.value == "17" && f.normalized.is_none() && f.at.is_none())
+    );
+    assert!(result.receipt.warning().is_some());
+    a["facts"][0]["value"] = json!("十七");
+    a["facts"][1] = json!(false);
+    a["events"] = json!([null,{"gist":"出门","p":"1"}]);
+    let result = parse(&a);
+    assert_eq!((result.receipt.checked, result.receipt.invalid), (7, 7));
+    assert_eq!(result.facts[0].value, "十七");
+    assert!(
+        result
+            .facts
+            .iter()
+            .all(|f| f.at.is_none() && f.normalized.is_none())
+    );
+    assert!(result.events[0].at.is_none());
+    let mut no_quote = life();
+    no_quote["quote"] = json!("");
+    let mut no_position = life();
+    no_position["p"] = json!(-1);
+    let broken = parse(&answer(vec![no_quote, no_position], vec![]));
+    assert_eq!(broken.receipt.invalid, 2);
+    assert!(
+        broken
+            .facts
+            .iter()
+            .all(|f| f.at.is_none() && f.normalized.is_none())
+    );
+}
+
+#[test]
+fn a_broken_envelope_cannot_look_like_an_empty_chapter() {
+    let d = Draft::new(&["原话。"]);
+    let a = answer(vec![], vec![]);
+    let warning = |v: &Value| {
+        let receipt = read_chapter_answer(&d.chapter(), &v.to_string())
+            .unwrap()
+            .receipt;
+        assert_eq!(receipt.incomplete, receipt.warning().is_some());
+        receipt.warning()
+    };
+    assert!(warning(&a).is_none());
+    for field in [
+        "facts", "events", "people", "threads", "style", "quotable", "notes", "reveals", "end",
+    ] {
+        let mut bad = a.clone();
+        bad.as_object_mut().unwrap().remove(field);
+        assert!(warning(&bad).is_some(), "{field}");
+        bad[field] = json!(false);
+        assert!(warning(&bad).is_some(), "{field}");
+    }
+}
+
+fn stored(d: &Draft, a: Value) -> ai7_archive::Reconciliation {
+    let book = Book::new();
+    let parsed = read_chapter_answer(&d.chapter(), &a.to_string()).unwrap();
+    let mut entry = book.entry(d.id, &[]);
+    entry.people = parsed.people;
+    entry.facts = parsed.facts;
+    entry.events = parsed.events;
+    book.save(1, &[d.id], entry);
+    let rows = entries(
+        &book.store.read().unwrap(),
+        &reading(),
+        EntryKind::Chapter,
+        &[d.id],
+    )
+    .unwrap();
+    let data = reconciliation(rows.get(), book.table(std::slice::from_ref(d)).get());
+    book.done();
+    data
+}
+
+#[test]
+fn unresolved_mentions_never_create_a_posthumous_appearance() {
+    let d = Draft::new(&["1937年小林死了，1938年小江在上海。"]);
+    let mut death = life();
+    death["who"] = json!("n9");
+    death["quote"] = json!("死了");
+    death["value"] = json!("死了");
+    death["time"] = absolute(1937);
+    let mut here = fact("所在地");
+    here["subject"] = json!("小江");
+    here["who"] = json!("");
+    here["quote"] = json!("上海");
+    here["value"] = json!("上海");
+    here["places"] = json!(["上海"]);
+    here["time"] = absolute(1938);
+    let mut a = answer(vec![death, here], vec![]);
+    let check = |d: &Draft, a: Value| {
+        let data = stored(d, a);
+        assert_eq!(data.facts.len(), 2);
+        assert!(data.facts.iter().all(|f| f.normalized.is_some()));
+        reconcile(&Input {
+            facts: &data.facts,
+            people: &data.people,
+            ..Default::default()
+        })
+        .candidates
+    };
+    assert!(check(&d, a.clone()).is_empty());
+    assert_eq!(
+        read_chapter_answer(&d.chapter(), &a.to_string())
+            .unwrap()
+            .receipt
+            .invalid,
+        1
+    );
+    for f in a["facts"].as_array_mut().unwrap() {
+        f["who"] = json!("n1");
+        f["subject"] = json!("小林");
+    }
+    let same = Draft::new(&["1937年小林死了，1938年小林在上海。"]);
+    let candidates = check(&same, a);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].rule, ai7_reading::candidates::Rule::Life);
+}
+
+#[test]
+fn repeated_keys_and_unknown_event_participants_are_not_people() {
+    let d = Draft::new(&["原话，出门。"]);
+    let mut a = answer(
+        vec![life()],
+        vec![event("出门"), event("出门"), event("出门")],
+    );
+    a["people"][1]["key"] = json!("n1");
+    a["events"][1]["who"] = json!(["n9", "n10"]);
+    a["events"][2]["who"] = json!([]);
+    let parsed = read_chapter_answer(&d.chapter(), &a.to_string()).unwrap();
+    assert_eq!(parsed.facts[0].mention.number, 0);
+    assert!(parsed.events.iter().all(|e| e.who.is_empty()));
+    assert_eq!(parsed.receipt.invalid, 3);
+}
+
+#[test]
+fn generic_titles_cannot_identify_a_relative_even_when_unique() {
+    let d = Draft::new(&["原话。"]);
+    for title in ["母亲", "老师", "她"] {
+        let mut f = fact("亲属关系");
+        f["parts"]["kin"] = json!("女儿");
+        f["parts"]["detail"] = json!(title);
+        let mut a = answer(vec![f], vec![]);
+        a["people"][1]["names"] = json!([title]);
+        let data = stored(&d, a);
+        assert!(data.kin.is_empty());
+        assert_eq!(data.facts[0].normalized, Some(format!("女儿|{title}")));
+    }
+}
+
 #[test]
 fn typo_and_missing_event_keep_words_and_warn_only_above_one_fifth() {
     let d = Draft::new(&["原话，出门。"]);
@@ -68,7 +297,7 @@ fn typo_and_missing_event_keep_words_and_warn_only_above_one_fifth() {
     let found = parse(&reply);
     assert_eq!(found.facts.len(), 5);
     assert_eq!(found.facts[1].value, "原话");
-    assert_eq!(found.facts[1].normalized, None);
+    assert_eq!(found.facts[1].normalized.as_deref(), Some("死亡"));
     assert_eq!(found.facts[1].time.text.as_deref(), Some("三天后"));
     assert_eq!(found.facts[1].time.from, None);
     assert_eq!(found.receipt.invalid, 2);

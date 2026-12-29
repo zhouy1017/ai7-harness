@@ -1,8 +1,5 @@
 //! 原话另存。固定取值和数字只经过协议的构造、回读，出错不猜。
-use crate::{
-    Attribute, BookTime, Place,
-    format::{FORMAT, conforms},
-};
+use crate::{Attribute, BookTime, Place, format::row_conforms};
 use ai7_protocol::work::norm::{
     Body, Date, Hold, Kin, Life, Moment, Norm, Part, Root, Said, Sex, Tense, Unit,
 };
@@ -14,16 +11,28 @@ pub struct ExtractionReceipt {
     /// 事实和事件按条计，同一条有几处错也只算一次。
     pub checked: usize,
     pub invalid: usize,
+    /// 顶层缺字段、数组形状不对或没有交齐。即便还能救回部分条目也不能当整章完成。
+    pub incomplete: bool,
 }
 
 impl ExtractionReceipt {
     pub fn warning(&self) -> Option<String> {
-        (self.invalid > self.checked / 5).then(|| {
-            format!(
-                "本章共记下 {} 条事实和事件，其中 {} 条写法不对，已保留原话，无法自动核对。",
+        let mut message = String::new();
+        if self.incomplete {
+            message.push_str("本章的阅读结果没有交齐，不能当作已读完。");
+        }
+        if self.invalid > self.checked / 5 {
+            message.push_str(&format!(
+                "本章收到 {} 条事实和事件，其中 {} 条写法不对，能辨认的原话已保留。",
                 self.checked, self.invalid
-            )
-        })
+            ));
+        }
+        (!message.is_empty()).then_some(message)
+    }
+
+    pub(crate) fn count(&mut self, invalid: bool) {
+        self.checked += 1;
+        self.invalid += usize::from(invalid);
     }
 }
 
@@ -56,6 +65,7 @@ impl Anchors {
         raw: &Value,
         attr: Option<Attribute>,
         index: usize,
+        unknown_who: bool,
         receipt: &mut ExtractionReceipt,
     ) -> (Option<String>, BookTime) {
         let (group, kind) = if attr.is_some() {
@@ -71,46 +81,64 @@ impl Anchors {
                 .map(str::to_owned),
             ..Default::default()
         };
-        receipt.checked += 1;
-        let read = || {
-            if !conforms(raw, &FORMAT.1["properties"][group]["items"]) {
-                return None;
+        let (well_formed, valid_time) = row_conforms(raw, group);
+        let mut invalid = unknown_who || !well_formed || !valid_time;
+        let value = match attr {
+            Some(Attribute::Appearance | Attribute::Knowledge | Attribute::Other) | None => None,
+            Some(a) if well_formed => {
+                let normalized = normalize(a, raw);
+                invalid |= normalized.is_none();
+                normalized
             }
-            let value = match attr {
-                Some(Attribute::Appearance | Attribute::Knowledge | Attribute::Other) | None => {
-                    None
-                }
-                Some(a) => Some(normalize(a, raw)?),
-            };
-            let t = &raw["time"];
-            let range = match t["kind"].as_str()? {
-                "" if time.text.is_none() && empty_date(t) && empty_span(t) => None,
-                "vague" if empty_date(t) && empty_span(t) => None,
-                "absolute" if empty_span(t) => {
-                    let (a, b) = dates(t)?;
-                    Some((Moment::On(a), Moment::On(b)))
-                }
-                "relative" if empty_date(t) => {
-                    let short = t["anchor"].as_str()?;
-                    let anchor = self.positions.get(short)?;
-                    if self.ambiguous.contains(anchor) || short == format!("{kind}{}", index + 1) {
-                        return None;
-                    }
-                    Some(relative(t, anchor)?)
-                }
-                _ => return None,
-            };
-            Some((value, range))
+            _ => None,
         };
-        let Some((value, range)) = read() else {
-            receipt.invalid += 1;
-            return (None, time);
-        };
-        if let Some((a, b)) = range {
-            time.from = Some(a.to_string());
-            time.to = Some(b.to_string());
+        if valid_time {
+            match self.range(&raw["time"], kind, index) {
+                Ok(Some((a, b))) => {
+                    time.from = Some(a.to_string());
+                    time.to = Some(b.to_string());
+                }
+                Ok(None) => {}
+                Err(()) => invalid = true,
+            }
         }
+        receipt.count(invalid);
         (value, time)
+    }
+
+    /// 合法留白和错误分开。只有历法、年份都明确，才有可供对账的绝对时间。
+    fn range(&self, t: &Value, kind: char, index: usize) -> Result<Option<(Moment, Moment)>, ()> {
+        match t["kind"].as_str() {
+            Some("" | "vague") if empty_date(t) && empty_span(t) => Ok(None),
+            Some("absolute") if empty_span(t) => {
+                if t["year"] == -1 || t["cal"] == "" {
+                    return Ok(None);
+                }
+                let (a, b) = dates(t).ok_or(())?;
+                Ok(Some((Moment::On(a), Moment::On(b))))
+            }
+            Some("relative") if empty_date(t) => {
+                let short = t["anchor"].as_str().ok_or(())?;
+                let anchor = if short.is_empty() {
+                    None
+                } else {
+                    let stable = self.positions.get(short).ok_or(())?;
+                    if self.ambiguous.contains(stable) || short == format!("{kind}{}", index + 1) {
+                        return Err(());
+                    }
+                    Some(stable.as_str())
+                };
+                if t["dir"] == "" {
+                    return Ok(None);
+                }
+                let result = relative(t, anchor);
+                if t["n_min"] == -1 && t["n_max"] == -1 {
+                    return Ok(result);
+                }
+                result.map(Some).ok_or(())
+            }
+            _ => Err(()),
+        }
     }
 }
 
@@ -271,11 +299,15 @@ fn dates(v: &Value) -> Option<(Date, Date)> {
     (first <= last).then_some((a, b))
 }
 
-fn relative(t: &Value, anchor: &str) -> Option<(Moment, Moment)> {
+fn relative(t: &Value, anchor: Option<&str>) -> Option<(Moment, Moment)> {
     // 调研 2 §3.3 的初值【待验】，只认明确的词，不从句子里猜。
     let (min, max, unit) = match (t["n_min"].as_i64()?, t["n_max"].as_i64()?) {
         (-1, -1) => {
-            let word = t["text"].as_str()?.trim_end_matches(['前', '后']);
+            let word = t["text"]
+                .as_str()?
+                .trim()
+                .trim_start_matches("过了")
+                .trim_end_matches(['前', '后']);
             let (a, b) = match word {
                 "几天" => (2, 9),
                 "十来天" => (8, 15),
@@ -294,7 +326,7 @@ fn relative(t: &Value, anchor: &str) -> Option<(Moment, Moment)> {
     let since = |count| Moment::Since {
         count,
         unit,
-        anchor: Some(anchor.into()),
+        anchor: anchor.map(str::to_owned),
     };
     match t["dir"].as_str()? {
         "before" => Some((since(-max), since(-min))),

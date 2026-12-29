@@ -1,6 +1,7 @@
 //! 把同一份现稿的章条目和归并结果交给对账。序号指下面两张扁平表，从 0 数。
 use crate::{
     AgeBasis, Attribute, BookTime, Entry, EntryKind, Layer, MentionKey, Place, Table,
+    names::{NameKind, classify, normal_name},
     normalize::location,
 };
 use ai7_protocol::work::{
@@ -92,12 +93,21 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
             };
             mentions.insert((chapter, p.person.as_str()), key);
             for name in &p.names {
+                if matches!(
+                    classify(&normal_name(name)),
+                    NameKind::Title | NameKind::Pronoun
+                ) {
+                    continue;
+                }
                 let found = names.entry(name.as_str()).or_insert(Some(key));
                 if *found != Some(key) {
                     *found = None;
                 }
             }
         }
+        // 库里的 0 只表示未对上人。对账按键认人，逐条借一个本章没用过的号，绝不写回。
+        let used: std::collections::HashSet<_> = entry.people.iter().map(|p| p.number).collect();
+        let mut unused = (1..=u32::MAX).rev().filter(|n| !used.contains(n));
         let mut positions = HashMap::new();
         let mut pending = Vec::new();
         let mut record = |kind, reference, at: Option<&Place>, t: &BookTime| {
@@ -113,6 +123,10 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
         };
         for (_, f) in &entry.facts {
             let index = result.facts.len();
+            let mut who = mention(f.mention);
+            if !used.contains(&who.number) || who.number == 0 {
+                who.number = unused.next().expect("一章的事实与人物数不超过可用序号");
+            }
             record('f', Reference::Fact(index), f.at.as_ref(), &f.time);
             let attribute = f.attribute.protocol();
             if attribute == wire::Attribute::Kinship
@@ -124,12 +138,12 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
                     .as_deref()
                     .and_then(|v| Norm::parse(attribute, v))
                 && let Some(&Some(key)) = names.get(other.as_str())
-                && key != mention(f.mention)
+                && key != who
             {
                 result.kin.push((index, key));
             }
             result.facts.push(wire::Fact {
-                mention: mention(f.mention),
+                mention: who,
                 subject: f.subject.clone(),
                 attribute,
                 value: f.value.clone(),

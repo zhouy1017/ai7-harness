@@ -61,6 +61,85 @@ fn history(b: &Book, r: &CorrectArchive) -> Vec<ai7_protocol::ops::review::Archi
 }
 
 #[test]
+fn only_the_latest_active_editor_decision_for_the_pair_reaches_requests() {
+    let (b, d, mut r) = setup();
+    let first = MentionKey {
+        chapter: d.id,
+        number: 1,
+    };
+    let second = MentionKey {
+        chapter: d.id,
+        number: 2,
+    };
+    let apply = |req: CorrectArchive| b.store.run(move |w| correct(w, 10, &req)).unwrap();
+    r.decision = ArchiveDecision::SamePerson { first, second };
+    apply(r.clone());
+    r.base = DataVersion(1);
+    r.id = CorrectionId::random();
+    r.decision = ArchiveDecision::DifferentPeople {
+        first: second,
+        second: first,
+    };
+    apply(r.clone());
+    let check = |verdict: &str| {
+        let db = b.store.read().unwrap();
+        let q = chapter_request(&db, &reading(), &d.chapter()).unwrap();
+        let other = reconciliation_request(&db, &reading(), ()).unwrap();
+        for data in [
+            serde_json::to_value(q.get()).unwrap(),
+            serde_json::to_value(other.get()).unwrap(),
+        ] {
+            assert_eq!(data["corrections"].as_array().unwrap().len(), 1);
+            assert_eq!(data["corrections"][0]["decision"], verdict);
+        }
+    };
+    assert_eq!(history(&b, &r).len(), 2);
+    check("不同人");
+    let undo = UndoCorrection {
+        manuscript: r.manuscript,
+        base: DataVersion(2),
+        id: r.id,
+    };
+    b.store.run(move |w| undo_correction(w, 20, &undo)).unwrap();
+    check("同一个人");
+}
+
+#[test]
+fn rejected_corrections_are_not_storage_failures() {
+    use ai7_protocol::error::{EditInvalid, ErrorKind, NextStep, UndoRefused};
+    let (b, _, r) = setup();
+    let apply = |req: CorrectArchive| b.store.run(move |w| correct(w, 10, &req));
+    let missing = UndoCorrection {
+        manuscript: r.manuscript,
+        base: r.base,
+        id: r.id,
+    };
+    let err = b
+        .store
+        .run(move |w| undo_correction(w, 9, &missing))
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::UndoRefused(UndoRefused::NoSuchStep));
+    let mut empty = r.clone();
+    empty.reason = " ".into();
+    let empty = apply(empty).unwrap_err();
+    assert_eq!(empty.kind, ErrorKind::EditInvalid(EditInvalid::NoChanges));
+    let mut wrong = r.clone();
+    wrong.source.conflict = Some("b".into());
+    let mismatch = apply(wrong).unwrap_err();
+    apply(r.clone()).unwrap();
+    let mut changed = r.clone();
+    changed.reason.push('改');
+    let clash = apply(changed).unwrap_err();
+    for e in [&clash, &mismatch] {
+        assert!(!matches!(e.kind, ErrorKind::StorageFailed(_)));
+        assert_eq!(e.next, NextStep::RefreshCompare);
+        assert!(!format!("{e:?}").contains(&r.reason));
+    }
+    assert_ne!(clash, mismatch);
+    b.done();
+}
+
+#[test]
 fn verify_every_source_before_writing_and_deduplicate_before_rechecking() {
     let (b, d, r) = setup();
     let apply = |request: CorrectArchive| b.store.run(move |w| correct(w, 10, &request));

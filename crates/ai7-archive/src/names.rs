@@ -208,7 +208,7 @@ pub(crate) fn classify_all<'a>(
 }
 
 /// 单看这一个称呼。
-fn classify(name: &str) -> NameKind<'_> {
+pub(crate) fn classify(name: &str) -> NameKind<'_> {
     if PRONOUNS.contains(&name) {
         return NameKind::Pronoun;
     }

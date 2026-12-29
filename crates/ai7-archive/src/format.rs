@@ -80,8 +80,39 @@ threads 写线索和埋下、收回两处，缺的一头 p 填 -1。reveals 写�
     (instructions, schema)
 }
 
+/// 顶层只看有没有交齐，数组里的坏条目另计，不能让一条错盖住整章。
+pub(crate) fn complete(answer: &Value) -> bool {
+    let fields = FORMAT.1["properties"].as_object().unwrap();
+    answer["end"] == true
+        && fields.iter().all(|(key, schema)| {
+            if schema["type"] == "array" {
+                answer[key].is_array()
+            } else {
+                conforms(&answer[key], schema)
+            }
+        })
+}
+
+/// 时间和事实各自验。时间坏了甚至没填，也不连带清空其余字段。
+pub(crate) fn row_conforms(raw: &Value, group: &str) -> (bool, bool) {
+    let fields = FORMAT.1["properties"][group]["items"]["properties"]
+        .as_object()
+        .unwrap();
+    let rest = raw.as_object().is_some_and(|obj| {
+        raw["p"]
+            .as_u64()
+            .is_some_and(|p| (1..=u64::from(u32::MAX)).contains(&p))
+            && raw["quote"].as_str().is_some_and(|s| !s.trim().is_empty())
+            && obj.keys().all(|k| fields.contains_key(k))
+            && fields
+                .iter()
+                .all(|(k, s)| k == "time" || conforms(&raw[k], s))
+    });
+    (rest, conforms(&raw["time"], &fields["time"]))
+}
+
 /// 只走上面生成的有限层次。一条不合格式仍能单独取原话和出处。
-pub(crate) fn conforms(v: &Value, schema: &Value) -> bool {
+fn conforms(v: &Value, schema: &Value) -> bool {
     match schema["type"].as_str() {
         Some("object") => {
             let fields = schema["properties"].as_object().unwrap();

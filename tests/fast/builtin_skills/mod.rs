@@ -17,6 +17,7 @@ fn distinguish_status_presence_and_corrections() {
         "职务",
         "更正前文",
         "序号",
+        "通行称谓",
     ] {
         assert!(cast.contains(rule), "{rule}");
     }

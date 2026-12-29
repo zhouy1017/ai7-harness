@@ -3,7 +3,9 @@ use crate::{
     Chapter, ChapterQuestion, Held, NewLink, Reading, book::revoke_link, chapter_question, decide,
 };
 use ai7_protocol::{
-    error::{EditStale, ErrorKind, NotFound, ServiceError, StorageFailed},
+    error::{
+        EditInvalid, EditStale, ErrorKind, NotFound, ServiceError, StorageFailed, UndoRefused,
+    },
     ids::{BookId, CorrectionId, ManuscriptId},
     message::{Area, DataVersion},
     ops::review::{
@@ -22,8 +24,15 @@ use ai7_store::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-fn invalid() -> ServiceError {
-    ErrorKind::StorageFailed(StorageFailed::NothingWritten).into()
+/// 协议尚无更正专用原因。只用固定说明区分不能应用的请求，绝不回显理由和来源。
+fn invalid(detail: &'static str) -> ServiceError {
+    ServiceError {
+        detail: Some(detail.to_owned()),
+        ..ErrorKind::EditInvalid(EditInvalid::NoChanges).into()
+    }
+}
+fn wrong_source() -> ServiceError {
+    invalid("更正来源没有指向同一条跨章发现，请刷新后重新选择。")
 }
 fn damaged() -> ServiceError {
     ErrorKind::StorageFailed(StorageFailed::Unreadable).into()
@@ -66,9 +75,9 @@ fn check_source(db: &Connection, request: &CorrectArchive) -> Result<(), Service
             .optional()
             .map_err(unreadable)?
             .ok_or(ErrorKind::NotFound(NotFound::Mark))?;
-        let linked = linked.ok_or_else(invalid)?;
+        let linked = linked.ok_or_else(wrong_source)?;
         if finding.as_ref().is_some_and(|id| *id != linked) {
-            return Err(invalid());
+            return Err(wrong_source());
         }
         finding = Some(linked);
     }
@@ -99,7 +108,7 @@ fn check_source(db: &Connection, request: &CorrectArchive) -> Result<(), Service
             .as_ref()
             .is_some_and(|key| key.trim().is_empty())
     {
-        return Err(invalid());
+        return Err(wrong_source());
     }
     Ok(())
 }
@@ -133,7 +142,7 @@ fn link(
         second: person(write, second, request.manuscript)?,
         verdict,
         by: DecidedBy::Editor,
-        basis: serde_json::to_string(&(first, second)).map_err(|_| invalid())?,
+        basis: serde_json::to_string(&(first, second)).map_err(|_| damaged())?,
         revealed: None,
         evidence: vec![],
     };
@@ -218,13 +227,13 @@ pub fn correct(
             || request.decision != c.receipt.recorded
             || request.reason != c.reason
         {
-            return Err(invalid());
+            return Err(invalid("这个编号已经记过另一条更正，请刷新列表核对。"));
         }
         return Ok(c.receipt);
     }
     check_base(write, book, request.base)?;
     if request.reason.trim().is_empty() {
-        return Err(invalid());
+        return Err(invalid("没有填写更正理由，请填写后再保存。"));
     }
     check_source(write, request)?;
     let person_link = link(write, now, request)?;
@@ -257,7 +266,8 @@ pub fn undo_correction(
     request: &UndoCorrection,
 ) -> Result<CorrectionReceipt, ServiceError> {
     let book = manuscript(write, request.manuscript)?;
-    let old = original(write, request.id)?.ok_or_else(invalid)?;
+    let old =
+        original(write, request.id)?.ok_or(ErrorKind::UndoRefused(UndoRefused::NoSuchStep))?;
     let mut receipt = old.correction.receipt;
     if !receipt.can_undo {
         return Ok(receipt);
@@ -285,7 +295,9 @@ pub fn corrections(
     let after: Option<(i64, i64)> = request
         .after
         .as_ref()
-        .map(|c| serde_json::from_str(&c.0).map_err(|_| invalid()))
+        .map(|c| {
+            serde_json::from_str(&c.0).map_err(|_| invalid("列表位置无效，请重新打开更正列表。"))
+        })
         .transpose()?;
     let mut stmt = db
         .prepare(
@@ -344,6 +356,8 @@ fn request<T>(
     _reading: &Reading,
     question: T,
 ) -> Result<Held<ArchiveRequest<T>>, ServiceError> {
+    // 和 book::words 一样，按人物决定的 at、seq 取编辑最后一句。两端可互换，
+    // 撤销后回到上一句。只写理由的各自保留，历史列表仍列出每次更正。
     let mut stmt=db.prepare(
         "SELECT c.reason,p.verdict,
         (SELECT a.names FROM archive_people a JOIN archive_entries e ON e.id=a.entry
@@ -352,6 +366,12 @@ fn request<T>(
             WHERE a.person=p.second ORDER BY e.at DESC,e.seq DESC LIMIT 1)
         FROM archive_corrections c LEFT JOIN person_links p ON p.id=c.person_link
         WHERE c.revokes IS NULL AND NOT EXISTS(SELECT 1 FROM archive_corrections u WHERE u.revokes=c.id)
+        AND (c.person_link IS NULL OR p.id=(
+            SELECT l.id FROM person_links l
+            WHERE l.decided_by='editor' AND l.verdict IN ('same','different','same_from')
+              AND ((l.first=p.first AND l.second=p.second) OR (l.first=p.second AND l.second=p.first))
+              AND NOT EXISTS(SELECT 1 FROM person_links undo WHERE undo.revokes=l.id)
+            ORDER BY l.at DESC,l.seq DESC LIMIT 1))
         ORDER BY c.at,c.seq",
     ).map_err(unreadable)?;
     let rows = stmt
