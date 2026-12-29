@@ -1967,6 +1967,25 @@
       "status": "done"
     },
     {
+      "id": "T-236",
+      "title": "提取文字的计时用例放宽预算",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-526"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/extract/tests.rs"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~213. T-444"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library --lib",
+      "card_path": "tasks/cards/T-236.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -3194,7 +3213,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
       "card_path": "tasks/cards/T-444.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-445",
@@ -3582,7 +3601,8 @@
         "T-500",
         "T-501",
         "T-526",
-        "T-527"
+        "T-527",
+        "T-236"
       ],
       "allowed_write_paths": [
         "crates/ai7-library/**",
