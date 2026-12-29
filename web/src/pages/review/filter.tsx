@@ -68,7 +68,7 @@ export function FilterBar({
   );
   return (
     <div class="ai7-row ai7-filter" role="group" aria-label="筛选">
-      {pick("chapter", "篇章", chapters)}
+      {pick("chapter", "章", chapters)}
       {pick("category", "类别", Object.entries(CATEGORIES))}
       {pick("state", "状态", [
         ...Object.entries(MARK_STATES),

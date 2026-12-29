@@ -120,10 +120,6 @@
   color: var(--text-faint);
 }
 
-.ai7-review .ai7-group h3 {
-  margin-bottom: 8px;
-}
-
 .ai7-review .ai7-finding,
 .ai7-review .ai7-gap {
   padding: 10px 0;
@@ -174,4 +170,28 @@
 .ai7-review .ai7-accept ul {
   max-height: 40vh;
   overflow: auto;
+}
+
+/* 几百章的，一章一两个像素：不留缝、不圆角，留了就把颜色挤没了。在审的、停下的那一章始终看得见。 */
+.ai7-review .ai7-segments[data-many] {
+  gap: 0;
+}
+
+.ai7-review .ai7-segments[data-many] li {
+  border-radius: 0;
+}
+
+.ai7-review .ai7-segments[data-many] li[data-state="now"],
+.ai7-review .ai7-segments[data-many] li[data-state="stopped"] {
+  flex: none;
+  width: 6px;
+  outline: 1px solid currentColor;
+}
+
+/* 框比一屏长的时候，开始和先不开始一直在眼前，不用滚。 */
+.ai7-review .ai7-start > .ai7-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0;
+  background: var(--surface);
 }

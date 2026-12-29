@@ -482,6 +482,16 @@ test("只改某一部分的标准；不用我定的交空", async ({ page }) => 
   expect((await sent(page, "brief.set_standard")).at(-1)!.standard).toBeNull();
 });
 
+test("改了档位，依据注明是 AI7 当时的", async ({ page }) => {
+  await open(page, "only_the_standard");
+  const whole = region(page, "审阅标准").getByRole("group").first();
+  await expect(whole).toContainText("依据：");
+  await expect(whole).not.toContainText("AI7 当时的依据：");
+  await whole.getByRole("radio", { checked: false }).first().click();
+  await expect(whole).toContainText("你定的");
+  await expect(whole).toContainText("AI7 当时的依据：");
+});
+
 /** 读上几百份别的东西，缓存里没人看的旧读数就被挤掉了（和在书库里一个字一个字地搜书一样）。 */
 const crowdOut = (page: Page) =>
   page.evaluate(() => {

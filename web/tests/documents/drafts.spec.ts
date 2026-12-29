@@ -579,3 +579,71 @@ test("填到一半的版本名字：换一栏、切走再回来还在", async ({
   await button(page, "第 2 版 · 版本").click();
   await expect(name).toHaveValue("送营");
 });
+
+test("交的时候又打了字：回话来了接着交后打的，两回都存上", async ({ page }) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await page.evaluate(() =>
+    window.fake.hold("documents.save", { answered: true }),
+  );
+  await type(page, "先打的，");
+  await expect.poll(() => calls(page, "documents.save")).toHaveLength(1);
+  await page.keyboard.type("后打的。");
+  await page.evaluate(() => window.fake.release("documents.save"));
+  await expect.poll(() => calls(page, "documents.save")).toHaveLength(2);
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await expect(para(page)).toHaveValue("新闻稿第二版。先打的，后打的。");
+  expect(
+    await page.evaluate(() => window.server.doc("press").working!.body),
+  ).toMatchObject({
+    sections: [
+      { blocks: [{ text: "新闻稿第二版。先打的，后打的。" }, {}, {}] },
+    ],
+  });
+});
+
+test("手改赶上 AI 正在写这一篇，没有收：写的停下以后自己再交，不用编辑去点", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  const writing = (task: string | null) =>
+    page.evaluate((task) => {
+      const press = window.server.doc("press");
+      press.summary = { ...press.summary, writing: task as never };
+      window.fake.change("documents", "first");
+    }, task);
+  await page.evaluate(() => window.fake.hold("documents.save"));
+  await type(page, "赶上了。");
+  await expect.poll(() => calls(page, "documents.save")).toHaveLength(1);
+  // 交到的时候这一篇已经在写了，服务不收。
+  await writing("somebody");
+  await expect(row(page, "新闻稿")).toContainText("在改…");
+  await page.evaluate(() => window.fake.release("documents.save"));
+  await expect(row(page, "新闻稿")).toContainText("手改还没存上");
+  await page.waitForTimeout(300);
+  await writing(null);
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await expect(para(page)).toHaveValue("新闻稿第二版。赶上了。");
+});
+
+test("手改先存成一版，那一步没有回音：不说准就不让 AI 开始，话还在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await type(page, "手改的一句。");
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await page.evaluate(() => window.fake.hold("documents.save_version"));
+  await say(page, "短一点");
+  await expect
+    .poll(() => calls(page, "documents.save_version"))
+    .toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("documents.save_version");
+  });
+  await expect(chat(page)).toHaveValue("短一点");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});

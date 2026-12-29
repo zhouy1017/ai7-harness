@@ -8,6 +8,7 @@ import type { SendRecord } from "../../generated/SendRecord";
 import type { Settings } from "../../generated/Settings";
 import type { TaskGroup } from "../../generated/TaskGroup";
 import type { TaskId } from "../../generated/TaskId";
+import { WORKS } from "../../features/why/words";
 import { useRead } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useBooks } from "../knowledge/books";
@@ -19,7 +20,6 @@ import {
   sendKind,
   USAGE,
   USAGE_KINDS,
-  WORKS,
 } from "./words";
 
 const GROUPS: Record<TaskGroup, string> = {

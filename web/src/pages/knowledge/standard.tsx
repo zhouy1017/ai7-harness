@@ -245,7 +245,7 @@ function One({
       {!!strict.length && <p>从严的项：{strict.join("、")}</p>}
       {!!basis.length && (
         <>
-          <p>依据：</p>
+          <p>{set_by === "ai7" ? "依据：" : "AI7 当时的依据："}</p>
           <ul class="ai7-rows">
             {basis.map(({ says, seen }, index) => (
               <li key={index}>

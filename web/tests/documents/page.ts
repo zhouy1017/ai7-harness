@@ -259,6 +259,11 @@ fake.on("versions.rounds", () => ({
 fake.touches("documents.save", () => [["documents", "first"]]);
 fake.on("documents.save", ({ document, base, title, body }) => {
   const one = find(document);
+  const task = one.summary.writing;
+  if (task) {
+    const reason = { kind: "writing" as const, task };
+    throw failure({ code: "DOCUMENT_REFUSED", reason });
+  }
   checkBase(one, base);
   one.working = { title, body };
   one.summary = { ...one.summary, at: { ...base, edits: base.edits + 1 } };

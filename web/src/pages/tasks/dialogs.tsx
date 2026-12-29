@@ -18,12 +18,17 @@ import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
-import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
+import {
+  gapWords,
+  TASK_ACTIONS,
+  unknownWords,
+  WORKS,
+} from "../../features/why/words";
 import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
 import { idOf, nameOf, OnlyThisTime } from "./routes";
-import { TIERS, WORK } from "./words";
+import { TIERS } from "./words";
 
 interface Props {
   task: TaskSummary;
@@ -150,7 +155,7 @@ function Sent({ send, to }: { send: SendRecord; to: string }) {
   const why = unknownWords(send.why);
   return (
     <li>
-      {timeOf(send.at)}，{WORK[send.work]}，发给 {to}，约{" "}
+      {timeOf(send.at)}，{WORKS[send.work]}，发给 {to}，约{" "}
       {characters.toLocaleString("zh-CN")} 字。{why.what}
       {why.action}
     </li>

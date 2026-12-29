@@ -13,12 +13,19 @@ import { useStore } from "../../shell/store";
 import { useWhole } from "../versions/reading";
 import { Body, type Jump, Scores } from "./body";
 import type { Desk } from "./desk";
-import { MISSED, titleOf, unsaved } from "./edits";
+import { MISSED, unsaved } from "./edits";
 import { Field } from "./field";
 import { useFresh } from "./fresh";
 import { atOf, compare, type Content, contentOf, lines } from "./model";
 import { roundsOf } from "./versions";
-import { AFFECTED, CHANNELS, KINDS, roundWords, standingFlag } from "./words";
+import {
+  AFFECTED,
+  CHANNELS,
+  KINDS,
+  roundWords,
+  standingFlag,
+  titleOf,
+} from "./words";
 
 export interface ReaderProps {
   manuscript: ManuscriptId;
@@ -87,7 +94,7 @@ function Writing(props: ReaderProps) {
   const { doc } = props;
   return (
     <div class="ai7-doc-in">
-      <h2>{doc.title}</h2>
+      <h2>{titleOf(doc)}</h2>
       {doc.writing ? (
         <p role="status">
           在写…
@@ -260,7 +267,7 @@ function Loaded(
             onChange={(title) => change({ ...content, title })}
           />
         ) : (
-          <h2>{content.title}</h2>
+          <h2>{titleOf(content)}</h2>
         )}
         <div class="ai7-doc-meta">
           <span>

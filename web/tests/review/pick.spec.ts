@@ -1,4 +1,4 @@
-// 审阅页里挑着看、一次办一批：筛选、来回切页签、一键补查、按篇全部接受和一步退回、当场换模型。
+// 审阅页里挑着看、一次办一批：筛选、来回切页签、一键补查、按章全部接受和一步退回、当场换模型。
 
 import { expect, type Page, test } from "@playwright/test";
 import type { Finding } from "../../src/generated/Finding";
@@ -81,7 +81,7 @@ test("筛选：章、类别、状态、来源各能挑，能叠着挑，说清�
   await reasons("b");
   await filter(page, "状态").selectOption({ label: "没有转成批注的" });
   await reasons("c", "d");
-  await filter(page, "篇章").selectOption({ label: "没能定位的" });
+  await filter(page, "章").selectOption({ label: "没能定位的" });
   await reasons("d");
   // 筛没了和真的没有，不是一回事。
   await filter(page, "类别").selectOption({ label: "时间" });
@@ -240,20 +240,20 @@ const batch = (page: Page) =>
 async function takeTwo(page: Page) {
   await page
     .getByRole("region", { name: "一　桂花", exact: true })
-    .getByRole("button", { name: "这一篇的 5 条全部接受" })
+    .getByRole("button", { name: "这一章的 5 条全部接受" })
     .click();
   await expect(batch(page)).toContainText("下面这 2 条会写进稿件");
   await batch(page).getByRole("button", { name: "接受这 2 条" }).click();
   await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
 }
 
-test("按篇全部接受：先说几条、跳过几条，只交能接受的；别的篇不动", async ({
+test("按章全部接受：先说几条、跳过几条，只交能接受的；别的章不动", async ({
   page,
 }) => {
   await mechanicals(page);
   await page
     .getByRole("region", { name: "一　桂花", exact: true })
-    .getByRole("button", { name: "这一篇的 5 条全部接受" })
+    .getByRole("button", { name: "这一章的 5 条全部接受" })
     .click();
   await expect(batch(page)).toContainText("下面这 2 条会写进稿件");
   await expect(batch(page)).toContainText("1 条的原句已经变了，跳过");
@@ -273,7 +273,7 @@ test("按篇全部接受：先说几条、跳过几条，只交能接受的；�
     { kind: "decide", mark: "ok2", state: "accepted", applied: null },
   ]);
   // 余下的还在，数也跟着变。
-  await expect(button(page, "这一篇的 3 条全部接受")).toBeVisible();
+  await expect(button(page, "这一章的 3 条全部接受")).toBeVisible();
 });
 
 test("全部接受以后一步整批退回；切到覆盖再回来，撤销还在", async ({ page }) => {
@@ -286,7 +286,7 @@ test("全部接受以后一步整批退回；切到覆盖再回来，撤销还�
   const [undo] = await sent(page, "manuscript.undo");
   expect(undo!.params.undoes).toBe("the-batch");
   await expect(button(page, "撤销这一批")).toHaveCount(0);
-  await expect(button(page, "这一篇的 5 条全部接受")).toBeVisible();
+  await expect(button(page, "这一章的 5 条全部接受")).toBeVisible();
 });
 
 test("接受一批以后稿件又改过别的：不替编辑退掉后来的，说清怎么退", async ({
@@ -304,8 +304,8 @@ test("接受一批以后稿件又改过别的：不替编辑退掉后来的，�
 
 test("筛过以后全部接受：只算筛出来的", async ({ page }) => {
   await mechanicals(page);
-  await filter(page, "篇章").selectOption({ label: "二　渡口" });
-  await button(page, "这一篇筛出来的 1 条全部接受").click();
+  await filter(page, "章").selectOption({ label: "二　渡口" });
+  await button(page, "这一章筛出来的 1 条全部接受").click();
   await expect(page.getByText("下面这 1 条会写进稿件")).toBeVisible();
   await button(page, "接受这 1 条").click();
   await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);

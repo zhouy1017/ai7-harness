@@ -262,7 +262,7 @@ function Whole({
         <h3>{title}</h3>
         {wanted.length > 0 && !open && (
           <button type="button" disabled={!ready} onClick={() => onOpen(true)}>
-            {narrowed ? "这一篇筛出来的" : "这一篇的"} {wanted.length}{" "}
+            {narrowed ? "这一章筛出来的" : "这一章的"} {wanted.length}{" "}
             条全部接受
           </button>
         )}

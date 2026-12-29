@@ -15,7 +15,9 @@ function amount({ kind, sum, unreported }: UsageTotal): string {
   if (sum === null) return "未知";
   const text =
     kind === "elapsed_ms"
-      ? `${number(Math.round(sum / 1000))} 秒`
+      ? sum < 1000
+        ? "不到 1 秒"
+        : `${number(Math.round(sum / 1000))} 秒`
       : number(sum);
   return unreported
     ? `${text}（另有 ${unreported} 次没有报，没算在里面）`

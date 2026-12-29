@@ -21,6 +21,7 @@ import type { Session } from "../manuscript/session";
 import { Local } from "./local";
 import { atOf, type Content, contentOf, older, same } from "./model";
 import type { UnsavedEdit } from "./unsaved";
+import { titleOf } from "./words";
 
 /** 停手这么久才交。字早就记在本机了，不怕晚。 */
 const WAIT_MS = 600;
@@ -78,9 +79,6 @@ export const MISSED =
   "这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。";
 
 /** 篇名。编辑清空了的也得有个叫法。 */
-export const titleOf = ({ title }: { title: string }): string =>
-  title.trim() || "没有标题";
-
 export const unsaved = (one: Entry): boolean =>
   !!one.sent || !same(one.now, one.was);
 

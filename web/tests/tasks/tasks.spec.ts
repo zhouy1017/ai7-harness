@@ -237,7 +237,7 @@ test("三组和顶上的数；等额度的写着时刻，能马上接着做、�
     "改用别的模型",
     "取消任务",
   ]);
-  await expect(card(page, "在做的审阅")).toContainText("细读检查 · 第 4 章");
+  await expect(card(page, "在做的审阅")).toContainText("分段细查 · 第 4 章");
   await expect(card(page, "审到一半的审阅")).toContainText("有 2 处没查到");
   // 普通模式里不出现协议里的词。
   await expect(page.locator(".ai7-tasks")).not.toContainText(
@@ -1141,4 +1141,31 @@ test("任务在做的时候开着用量：往下走一步，用量跟着重新�
     });
   });
   await expect(running).toContainText("发出去 4 次");
+});
+
+test("等额度的写明在等额度重置；停下的也看得见做到哪里，做完的不摆进度条", async ({
+  page,
+}) => {
+  await expect(card(page, "等额度的审阅").locator(".ai7-pill")).toHaveText(
+    "在等额度重置",
+  );
+  await expect(
+    card(page, "不知道结果的审阅").getByRole("progressbar"),
+  ).toBeVisible();
+  await expect(
+    group(page, "已完成").getByRole("article").first(),
+  ).toBeVisible();
+  await expect(group(page, "已完成").getByRole("progressbar")).toHaveCount(0);
+});
+
+test("用时不到一秒的照实说，不写 0 秒", async ({ page }) => {
+  await page.evaluate(() => {
+    window.fake.on("tasks.usage", () => ({
+      ...window.fake.reply("tasks.usage", "some_not_reported"),
+      totals: [{ kind: "elapsed_ms" as const, sum: 420, unreported: 0 }],
+    }));
+  });
+  const running = card(page, "在做的审阅");
+  await running.getByRole("button", { name: "详情和用量" }).click();
+  await expect(running).toContainText("不到 1 秒");
 });

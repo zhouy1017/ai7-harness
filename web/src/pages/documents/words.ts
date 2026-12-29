@@ -68,6 +68,10 @@ export const AFFECTED: Record<AffectedWhy, string> = {
   chapter_changed: "依据的那一章内容有变",
 };
 
+/** 标题清空了的，处处写成“没有标题”，不留一块空白。 */
+export const titleOf = ({ title }: { title: string }): string =>
+  title.trim() || "没有标题";
+
 /** 分数都按十分之一分记（第 159 条），画出来除以十：885 是 88.5 分。 */
 export const points = (tenths: number): string => String(tenths / 10);
 
@@ -128,13 +132,13 @@ export function callAll(
     }
     return (one: DocumentSummary) => groups.get(keyOf(one))!;
   };
-  const alike = groupBy((one) => JSON.stringify([one.title, whoOf(one)]));
+  const alike = groupBy((one) => JSON.stringify([titleOf(one), whoOf(one)]));
   const timed = (one: DocumentSummary): string =>
     alike(one).length > 1 ? ` · ${timeOf(one.changed_at)} 改过` : "";
   const twins = groupBy((one) =>
-    JSON.stringify([one.title, whoOf(one), timed(one)]),
+    JSON.stringify([titleOf(one), whoOf(one), timed(one)]),
   );
-  const named = groupBy(({ title }) => title);
+  const named = groupBy(titleOf);
   return new Map(
     docs.map((one) => {
       const same = twins(one);
@@ -144,7 +148,7 @@ export function callAll(
       return [
         one.id,
         {
-          whole: `${one.title} · ${about} · ${versionWords(one)}`,
+          whole: `${titleOf(one)} · ${about} · ${versionWords(one)}`,
           apart: named(one).length > 1 ? about : "",
         },
       ];

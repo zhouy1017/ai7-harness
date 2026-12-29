@@ -902,7 +902,7 @@ test("查了一半的章、有一个阶段没查完的章，都不算审完，�
   ]);
   // 每个阶段各写各的，哪个阶段缺都看得见。
   const whole = page.getByRole("region", { name: "查到了哪里" });
-  await expect(whole.locator("dt")).toHaveText(["分段细查", "通读：段落已读"]);
+  await expect(whole.locator("dt")).toHaveText(["分段细查", "通读段落"]);
   await expect(whole.locator("dd")).toHaveText([
     "已查 72 段 · 还没查 18 段",
     "已查 50 段 · 改动以后没查 6 段 · 把握不大，没有复核 4 段",

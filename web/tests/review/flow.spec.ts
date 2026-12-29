@@ -308,6 +308,8 @@ test("交还给 AI7：交的是空的，依据是读到的那一版；以后不�
     sample<BriefNow>("brief.read", "nothing_written"),
   );
   await button(page, "不用我定的，下次由 AI7 判断").click();
+  // 去掉以后要重新定一遍，先问一句。
+  await button(page, "不用我定的").click();
   await expect(form(page)).toHaveCount(0);
   expect((await sent(page, "brief.set_standard"))[0]!.params).toEqual({
     manuscript: MANUSCRIPT,

@@ -169,3 +169,38 @@ test("右栏里那个任务读不出来：说一声，不一直写着正在开�
   await expect(card.getByRole("button", { name: "再试一次" })).toBeVisible();
   await expect(card).not.toContainText("正在开始…");
 });
+
+test("标题清空了的写“没有标题”；没起名的版本，谁写的只写一遍", async ({
+  page,
+}) => {
+  await open(page, () => {
+    window.server.doc("synopsis").summary.title = " ";
+  });
+  await expect(
+    page.getByRole("button", { name: /^没有标题/ }).first(),
+  ).toBeVisible();
+  await openDoc(page, "新闻稿");
+  await button(page, "第 2 版 · 版本").click();
+  const first = page
+    .getByRole("list", { name: "全部版本" })
+    .getByRole("button", { name: /第 1 版/ });
+  await expect(first).toContainText("第 1 版 · AI7 写的");
+  expect((await first.innerText()).split("AI7 写的")).toHaveLength(2);
+});
+
+test("“给谁看”里按回车：不当成开始写", async ({ page }) => {
+  await open(page);
+  await openDoc(page, "内容简介");
+  await button(page, "换一篇，或者另写").click();
+  await page.getByRole("button", { name: "另写一篇" }).click();
+  await page.getByLabel("给谁看").fill("书店");
+  await page.getByLabel("给谁看").press("Enter");
+  await say(page, "短一点");
+  await expect.poll(() => started(page)).toMatchObject({ audience: "书店" });
+  expect(
+    await page.evaluate(
+      () =>
+        window.fake.calls.filter(({ op }) => op.name === "tasks.start").length,
+    ),
+  ).toBe(1);
+});

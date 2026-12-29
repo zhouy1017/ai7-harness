@@ -40,7 +40,14 @@ import { type Doubt, doubtOf } from "./intent";
 import { Reader } from "./reader";
 import { VersionsRail } from "./versions";
 import { tidy, wantedFor } from "./wanted";
-import { callAll, GROUPS, roundWords, SOURCES, standingFlag } from "./words";
+import {
+  callAll,
+  GROUPS,
+  roundWords,
+  SOURCES,
+  standingFlag,
+  titleOf,
+} from "./words";
 import "./documents.css";
 
 type Rail = "ai" | "versions" | undefined;
@@ -241,7 +248,7 @@ export function Page({ session }: { session: Session }) {
   const confirm = (target: DocumentSummary, how: Revision, name: string) => {
     // 手改刚存成一版的，清单还没有重读：照要改的那一版写。
     const now = docs.map((one) => (one.id === target.id ? target : one));
-    const whole = callAll(now).get(target.id)?.whole ?? target.title;
+    const whole = callAll(now).get(target.id)?.whole ?? titleOf(target);
     setConfirming({ doc: target, whole, name, how });
   };
 
@@ -260,7 +267,7 @@ export function Page({ session }: { session: Session }) {
     };
     const done = await actions.revise(
       where(target.id),
-      target.title,
+      titleOf(target),
       target.at.version,
       how,
       asked === undefined ? name : `改：${asked}`,
@@ -496,7 +503,7 @@ export function Page({ session }: { session: Session }) {
                         aria-current={one.id === doc?.id ? "true" : undefined}
                         onClick={() => look(one.id, undefined)}
                       >
-                        <span>{one.title}</span>
+                        <span>{titleOf(one)}</span>
                         {apart && <small>{apart}</small>}
                         <small>
                           {one.at.version === 0

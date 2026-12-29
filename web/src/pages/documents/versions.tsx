@@ -91,7 +91,9 @@ export function VersionsRail({
                       : SOURCES[one.source])}
                 </span>
                 <small>
-                  {SOURCES[one.source]} · {timeOf(one.at)}
+                  {/* 没起名的，上面写的就是谁写的，不再写一遍。 */}
+                  {one.name !== null && `${SOURCES[one.source]} · `}
+                  {timeOf(one.at)}
                   {round && ` · 依据第 ${round.number} 稿`}
                 </small>
               </button>

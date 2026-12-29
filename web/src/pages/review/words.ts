@@ -72,8 +72,8 @@ export const STAGES: Record<CoverageStage, string> = {
   local_check: "本地规则检查",
   recheck: "模型复审",
   close_check: "分段细查",
-  read: "通读：段落已读",
-  cross_check: "跨卷疑点已核",
+  read: "通读段落",
+  cross_check: "跨卷疑点核对",
   reconcile: "汇总和回读核对",
 };
 
