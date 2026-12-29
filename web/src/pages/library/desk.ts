@@ -287,7 +287,7 @@ export class NewForm extends Form {
     }
     this.draft.refused(turn, sent);
     const title = sent.value.info.title.trim();
-    told.notice = app.tell(`《${title}》没有建成，可以再建一次。`);
+    told.notice = app.tell(`《${title}》没有建成，可以再建一次。你填的还在。`);
   }
 
   /**
@@ -339,6 +339,8 @@ export class BookForm extends Form {
   readonly #op;
   /** 正在存的那一件，存成了返回真。 */
   #saving: Promise<boolean> | undefined;
+  /** 最近交出去的那份书目。连着几次没有回话的，靠它说清是哪一次。 */
+  #latest: Sent<Draft> | undefined;
   /** 编辑说过几次不要了。“存好再回去”等着的时候又说了，那一回就作废。 */
   #givenUp = 0;
 
@@ -409,17 +411,33 @@ export class BookForm extends Form {
   follow(there: Seen<BookDetail>): void {
     const { value } = this.renaming;
     if (!value) return;
-    const { id } = value.typed;
+    const { typed, sent } = value;
+    const { id } = typed;
     const one = there.value.people.find(({ person }) => person === id);
-    if (one) this.#nowNamed({ ...there, value: { id, name: one.name } });
-    else if (!this.renaming.unstored) this.keepName();
+    if (!one) {
+      if (!this.renaming.unstored) this.keepName();
+      return;
+    }
+    this.#nowNamed({ ...there, value: { id, name: one.name } });
+    // 交出去没等到回话的，读到已经改成了，收起来。没有交过的可能还没填完，等编辑点。
+    const handed = sent.some(({ value }) => sameName(value, typed));
+    if (handed && !this.renaming.unstored && !this.#saving) this.#nameDone(id);
+  }
+
+  /** 改名落定了，没有还要查的：收起来。 */
+  #nameDone(id: PersonId): void {
+    this.#sure.forget(`name ${id}`);
+    this.renaming.stored();
+    this.nameSaid.set(undefined);
   }
 
   /**
-   * 正改着名的那个人现在叫什么。`was` 是编辑原先看到的；和它不一样、又不是自己改成的，说一声，返回真。
+   * 正改着名的那个人现在叫什么。`was` 是编辑原先看到的；和它不一样、不是自己改成的、又不是正填着的，
+   * 说一声，返回真。
    */
   #nowNamed(there: Seen<Named>, was = this.renaming.value!.from): boolean {
-    const known = [was, ...this.renaming.value!.sent].some((one) =>
+    const { typed, sent } = this.renaming.value!;
+    const known = [was, { value: typed }, ...sent].some((one) =>
       sameName(one.value, there.value),
     );
     this.renaming.follow(there);
@@ -622,18 +640,21 @@ export class BookForm extends Form {
     if (!this.#fresh(from)) return this.#rebase(turn);
     const base = from.version!;
     const { info, people } = typed;
-    const sent = edited.submit(from.epoch);
+    const sent = (this.#latest = edited.submit(from.epoch));
     let stored = false;
-    /** 存成了。`there` 是查结果时读到的。 */
-    const landed = async (there?: Seen<BookDetail>): Promise<void> => {
+    /** 存成了 `one` 这一份。`there` 是查结果时读到的。 */
+    const landed = async (
+      there?: Seen<BookDetail>,
+      one = sent,
+    ): Promise<void> => {
       stored = edited.is(turn);
       edited.landed(
         turn,
-        sent,
+        one,
         there && { ...there, value: asDraft(there.value) },
       );
       if (stored) this.said.set(undefined);
-      await this.#show((book) => there?.value ?? written(book, sent.value));
+      await this.#show((book) => there?.value ?? written(book, one.value));
     };
     await this.#sure.write(
       { name: "library.change_book", params: { base, book, info, people } },
@@ -649,18 +670,37 @@ export class BookForm extends Form {
             }
             const now = asDraft(there.value);
             if (holds(now, sent.value)) return landed(there);
+            // 库里一直没变的不算：后来交的正好是原来的样子，存没存上看不出来。
+            const later = holds(now, from.value)
+              ? undefined
+              : edited.later(turn, sent, (one) => holds(now, one));
+            if (later) {
+              const shown = landed(there, later);
+              if (!edited.value) this.#sure.forget("details");
+              this.said.set(
+                `早先那次没有存上，后来那次存好了。${edited.unstored ? "你又填的还在，要存就再点“存好修改”。" : ""}`,
+              );
+              return shown;
+            }
             app.cache.check(this.#op);
+            const mine = edited.value;
             const changed = this.#merge(turn, there);
-            if (!changed) return;
-            // 填的又改回了库里的样子，没有要存的了。
-            if (!edited.unstored) edited.giveUp();
+            if (!mine || !changed) return;
+            const done = !edited.unstored;
+            if (done) {
+              this.#sure.forget("details");
+              edited.stored();
+            }
+            const which = sent === this.#latest ? "刚才" : "早先";
             this.said.set(
-              `刚才那次没有存上。${
-                changed.length > 0
-                  ? tellChanged(changed)
-                  : edited.value
-                    ? "你填的还在，要存就再点“存好修改”。"
-                    : "书库里还是现在这个样子。"
+              `${which}那次没有存上。${
+                done && !same(mine.typed, mine.from.value)
+                  ? "书库里已经和你填的一样了，不用再存。"
+                  : changed.length > 0
+                    ? tellChanged(changed)
+                    : done
+                      ? "书库里还是现在这个样子。"
+                      : "你填的还在，要存就再点“存好修改”。"
               }`,
             );
           };
@@ -784,22 +824,25 @@ export class BookForm extends Form {
     if (!name) return false;
     if (!renaming.unstored) {
       // 他现在就叫这个名字，也没有还在路上的，早先那几次不用再查。
-      this.#sure.forget(of);
-      renaming.stored();
+      this.#nameDone(person);
       return true;
     }
     // 重读以后又断了的，这一回不交。
     if (!this.#fresh(from)) {
-      this.#notRenamed(turn, name);
+      this.#notRenamed(turn, name, from.value.name);
       return false;
     }
     const base = from.version!;
     const sent = renaming.submit(from.epoch);
     let renamed = false;
-    /** 改成了。`there` 是查结果时读到的。 */
-    const landed = async (there?: Seen<BookDetail>): Promise<void> => {
+    /** 改成了 `one` 这一份。`there` 是查结果时读到的。 */
+    const landed = async (
+      there?: Seen<BookDetail>,
+      one = sent,
+    ): Promise<void> => {
+      const name = one.value.name.trim();
       renamed = renaming.is(turn);
-      renaming.landed(turn, sent, there && { ...there, value: sent.value });
+      renaming.landed(turn, one, there && { ...there, value: one.value });
       if (renamed) this.nameSaid.set(undefined);
       this.#nowCalled(person, name);
       await this.#show(
@@ -820,9 +863,31 @@ export class BookForm extends Form {
             }
             const one = there.value.people.find((one) => one.person === person);
             if (one?.name === name) return landed(there);
-            if (this.#lookAtName(turn, there, from)) {
-              this.#notRenamed(turn, name);
+            // 名字一直没变的不算，见 `#write`。
+            const later =
+              one &&
+              one.name !== from.value.name &&
+              renaming.later(turn, sent, (its) =>
+                sameName(its, { id: person, name: one.name }),
+              );
+            if (later) {
+              const shown = landed(there, later);
+              const open = !!renaming.value;
+              if (!open) this.#nameDone(person);
+              (open ? this.nameSaid : this.said).set(
+                `名字没有改成“${name}”，后来改的“${one.name}”存好了。${open ? "你又填的还在，要改就再点“改名”。" : ""}`,
+              );
+              return shown;
             }
+            if (!this.#lookAtName(turn, there, from)) return;
+            const now = renaming.value!;
+            if (renaming.unstored || sameName(now.typed, from.value)) {
+              return this.#notRenamed(turn, name, from.value.name);
+            }
+            this.#nameDone(person);
+            this.said.set(
+              `名字没有改成“${name}”。书库里已经和你填的一样了，不用再改。`,
+            );
           };
         },
         failed: (caught) => {
@@ -830,7 +895,7 @@ export class BookForm extends Form {
           const now = renaming.value;
           const shown = now?.turn === turn && sameName(now.typed, typed);
           renaming.refused(turn, sent);
-          if (shown) this.#notRenamed(turn, name);
+          if (shown) this.#notRenamed(turn, name, from.value.name);
           app.fail(caught, {
             refresh_compare: () => app.cache.check(this.#op),
           });
@@ -843,8 +908,8 @@ export class BookForm extends Form {
     return renamed;
   }
 
-  /** 交出去的 `name` 没有改成。填的是原来的名字，交它是为了把前面说不准的那次定下来。 */
-  #notRenamed(turn: number, name: string): void {
+  /** 交出去的 `name` 没有改成。填的是原来的名字，交它是为了把前面说不准的那次定下来。`was` 是交的时候叫什么。 */
+  #notRenamed(turn: number, name: string, was: string): void {
     const { value } = this.renaming;
     if (value?.turn !== turn) return;
     const { typed, from } = value;
@@ -858,7 +923,7 @@ export class BookForm extends Form {
       ? ""
       : "填的新名字还在，可以再点“改名”。";
     this.nameSaid.set(
-      `名字没有改成“${name}”，还是${from.value.name}。${again}`,
+      `名字没有改成“${name}”，${from.value.name === was ? "还是" : "现在是"}${from.value.name}。${again}`,
     );
   }
 }

@@ -401,7 +401,7 @@ test("改书目时还没回话就返回书库，随后断开：照实说，不�
   await expect(button(page, "查一下结果")).toHaveCount(0);
 });
 
-test("改人名时断开：查一下结果有结果", async ({ page }) => {
+test("改人名时断开，其实改成了：重连读到了，自己收起来", async ({ page }) => {
   await openLibrary(page, writable);
   await button(page, "《渡口》的书目").click();
   await button(page, "给周安改名").click();
@@ -409,9 +409,8 @@ test("改人名时断开：查一下结果有结果", async ({ page }) => {
   await cutOff(page, "library.rename_person", () =>
     button(page, "改名").click(),
   );
-  await button(page, "查一下结果").click();
-  await expect(notice(page)).toBeHidden();
   await expect(page.getByLabel("新名字")).toHaveCount(0);
+  await expect(notice(page)).toBeHidden();
   await expect(button(page, "给周平改名")).toBeVisible();
   expect(await sent(page, "library.rename_person")).toHaveLength(1);
 });

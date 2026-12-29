@@ -78,11 +78,15 @@ interface Asked {
   closing: boolean;
   /** 问着的时候，有一样没存的不是存成的，见 `App.gaveUp`。这时不能说都存好了。 */
   dropped: boolean;
-  /**
-   * 稿件那边已经照编辑选的保住了，只差哪一页上填了没存的，正接着问那几样。里面是他选的时候还没做成、
-   * 没存的，见 `App.#leave`。
-   */
-  kept?: ReadonlySet<Step | Unstored>;
+  /** 编辑选了保住，稿件那边已经照他选的办好了，见 `App.#leaveKeeping`。 */
+  kept?: Keeping;
+}
+
+interface Keeping {
+  /** 选的是另存成文件，不是只留在本机。 */
+  copied: boolean;
+  /** 选的时候还没做成、没存的，见 `App.#leave`。 */
+  decided: ReadonlySet<Step | Unstored>;
 }
 
 /** 一页上填了还没有存、本机也没有记着的东西。每改一下换一个新的，见 `App.holdUnstored`。 */
@@ -619,7 +623,8 @@ export class App {
   /** 书目读不成：说原因和下一步。还有没存的字时，另存的办法跟着摆在这里。 */
   #tellUnread(error: ServiceError): void {
     // 断开时没读成的，重新连上以后会再读。正问着关不关窗口的，不去盖掉。
-    if (this.link.value.state !== "ready" || this.#leaving) return;
+    if (this.link.value.state !== "ready" || this.#leaving || this.#asked)
+      return;
     const now = this.notice.value;
     const kept = this.#lasts(now) ? now!.text : "";
     const before = this.#saying ? this.#unread!.before : kept;
@@ -945,7 +950,7 @@ export class App {
       const left = this.#left;
       if (this.#allStored) return await this.#leave();
       await this.host.answerClose(false);
-      if (left.length > 0 && !this.#onlyPages) {
+      if (left.length > 0 && !this.#asChosen) {
         const { current } = this;
         const at = current && left.includes(current) ? current : left[0]!;
         this.open(at.book.value, "manuscript");
@@ -976,7 +981,10 @@ export class App {
   #ask(): void {
     const notice = this.#question();
     if (this.#asked) this.#asked.notice = notice;
-    else this.#asked = { notice, closing: false, dropped: false };
+    else {
+      this.#setAside();
+      this.#asked = { notice, closing: false, dropped: false };
+    }
     this.notice.set(notice);
   }
 
@@ -997,7 +1005,10 @@ export class App {
   /** 关窗口以前问什么：照现在手里还有什么没存好来定。按下去也照按的那一刻来做。 */
   #question(): Notice {
     const [left, half] = [this.#left, this.#half];
-    if (this.#onlyPages) return this.#aboutPages();
+    if (this.#asChosen) {
+      if (this.#unstored.size > 0) return this.#aboutPages();
+      if (left.length + half.length > 0) return this.#aboutChosen();
+    }
     if (left.length > 0) return this.#aboutText(left, half);
     if (half.length > 0) return this.#aboutCards(half);
     if (this.#unstored.size > 0) return this.#aboutPages();
@@ -1020,44 +1031,58 @@ export class App {
   }
 
   /**
-   * 稿件那边照编辑选的保住了，只差各页没存的要接着问。后来又写了字没记下来的、又点了一步的，他没有
-   * 说过怎么办，不算。
+   * 稿件那边还是照编辑选的保住了。选了另存、又写了文件里没有的字；又写了字没记下来；又点了一步：
+   * 他没有说过怎么办，都不算，回头再问稿件。
    */
-  get #onlyPages(): boolean {
+  get #asChosen(): boolean {
     const kept = this.#asked?.kept;
-    if (!kept || this.#unstored.size === 0) return false;
+    if (!kept) return false;
+    if (kept.copied && this.#left.some(({ copied }) => !copied)) return false;
     const steps = [...this.#sessions.values()].flatMap(
       ({ unsettled }) => unsettled.steps,
     );
-    return this.#keptSafe !== "lost" && steps.every((one) => kept.has(one));
+    const told = steps.every((one) => kept.decided.has(one));
+    return told && this.#keptSafe !== "lost";
   }
 
   /**
-   * 编辑选的是保住：稿件那边办好了，各页还有没存的就不关，接着问，不能跟着窗口没了。`decided` 是他选的
-   * 时候还没做成、没存的。
+   * 编辑选的是保住：稿件那边办好了，各页还有没存的就不关，接着问，不能跟着窗口没了。
    */
-  async #leaveKeeping(decided: ReadonlySet<Step | Unstored>): Promise<void> {
-    if (this.#unstored.size === 0) return this.#leave(decided);
-    this.#asked!.kept = decided;
+  async #leaveKeeping(kept: Keeping): Promise<void> {
+    if (this.#unstored.size === 0) return this.#leave(kept.decided);
+    this.#asked!.kept = kept;
     this.#askAgain();
   }
 
-  /** 各页没存的，编辑说了不要：稿件那边没有还没说到的就关。刚打的字先等本机记下来。 */
-  async #dropPages(): Promise<void> {
+  /** 各页没存的存好了，或者编辑说了不要：稿件那边没有还没说到的就关。刚打的字先等本机记下来。 */
+  async #leaveChosen(): Promise<void> {
     const asked = this.#asked;
     if (!asked || asked.closing) return;
     if (this.#left.length + this.#half.length === 0) return this.#leave();
-    if (!this.#onlyPages) return this.#askAgain();
+    if (!this.#asChosen) return this.#askAgain();
     asked.closing = true;
     const decided = this.#unkept;
     try {
       await this.#recorded();
       if (this.#asked !== asked) return;
-      if (this.#keptSafe !== "stored") return this.#askAgain();
+      if (!this.#asChosen || this.#keptSafe !== "stored") {
+        return this.#askAgain();
+      }
       await this.#leave(decided);
     } finally {
       asked.closing = false;
     }
+  }
+
+  /** 各页没存的后来存好了、不要了，稿件那边早就照编辑选的保住了：不从头问。 */
+  #aboutChosen(): Notice {
+    return {
+      text: `${CHOSEN}没有别的要存的了，窗口先没有关。`,
+      buttons: [
+        ["关闭窗口", () => this.#leaveChosen()],
+        ["先不关", () => this.#keepOpen()],
+      ],
+    };
   }
 
   /** 稿件和批注都存好了，或者照编辑选的保住了，只剩哪一页上填了没存的。 */
@@ -1074,10 +1099,10 @@ export class App {
       at.open?.();
     };
     return {
-      text: `${this.#onlyPages ? "稿件那边已经照你选的留好了。" : ""}${this.#aboutUnstored}${shut ? "书库现在打不开，这些先存不进去。" : ""}窗口先没有关。`,
+      text: `${this.#asChosen ? CHOSEN : ""}${this.#aboutUnstored}${shut ? "书库现在打不开，这些先存不进去。" : ""}窗口先没有关。`,
       buttons: [
         ...(shut ? [] : [["回去接着填", back] satisfies Button]),
-        ["不要这些改动，直接关", () => this.#dropPages()],
+        ["不要这些改动，直接关", () => this.#leaveChosen()],
         ["先不关", () => this.#keepOpen()],
       ],
     };
@@ -1135,7 +1160,11 @@ export class App {
                 "先关，下次接着写",
                 unless(
                   () => more() || keptOf(this.#half) !== "stored",
-                  () => this.#leaveKeeping(this.#unkept),
+                  () =>
+                    this.#leaveKeeping({
+                      copied: false,
+                      decided: this.#unkept,
+                    }),
                 ),
               ] satisfies Button,
             ]
@@ -1243,6 +1272,8 @@ export class App {
       const asked = this.#asked;
       if (!asked || asked.closing) return;
       asked.closing = true;
+      // 又打了字再来一遍的，这一遍办完才算照他选的留好了。
+      delete asked.kept;
       const decided = this.#unkept;
       try {
         const uncopied = this.#left.filter((session) => !session.copied);
@@ -1253,7 +1284,7 @@ export class App {
         if (this.#asked !== asked) return;
         if (this.#keptSafe !== "stored") return this.#askAgain();
         // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
-        await this.#leaveKeeping(decided);
+        await this.#leaveKeeping({ copied: true, decided });
       } finally {
         asked.closing = false;
       }
@@ -1291,6 +1322,8 @@ function copyButtons(sessions: readonly Session[]): Button[] {
     () => session.saveCopy(),
   ]);
 }
+
+const CHOSEN = "稿件那边已经照你选的留好了。";
 
 /** 还没有结果的，不能先说记着，也不说没有。 */
 const STORING = "这台电脑上正在记，还没有记完。";

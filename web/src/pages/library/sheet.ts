@@ -94,8 +94,32 @@ export class Sheet<Value> extends Held<Turn<Value>> {
     const now = this.value;
     if (now?.turn !== turn) return;
     if (this.same(now.typed, one.value)) return this.stored();
-    const sent = now.sent.slice(now.sent.indexOf(one) + 1);
-    this.set({ ...now, from: there, sent });
+    this.#read(now, { ...now, from: there, sent: this.#after(now, one) });
+  }
+
+  /** 比 `one` 晚交出去、还没有定的里头，最后一份照 `is` 看是的。 */
+  later(
+    turn: number,
+    one: Sent<Value>,
+    is: (value: Value) => boolean,
+  ): Sent<Value> | undefined {
+    const now = this.value;
+    if (now?.turn !== turn) return undefined;
+    return this.#after(now, one)
+      .filter(({ value }) => is(value))
+      .at(-1);
+  }
+
+  #after({ sent }: Turn<Value>, one: Sent<Value>): readonly Sent<Value>[] {
+    return sent.slice(sent.indexOf(one) + 1);
+  }
+
+  /**
+   * 照读到的换成 `next`。这就不用登记了的，看原先填的是什么：改过的，是库里已经有了，算存成；早就改
+   * 回原样的，没有存过什么，不算。
+   */
+  #read(now: Turn<Value>, next: Turn<Value>): void {
+    this.put(next, !this.same(now.typed, now.from.value));
   }
 
   /** 服务说清了这一份没有写。 */
@@ -113,12 +137,12 @@ export class Sheet<Value> extends Held<Turn<Value>> {
     const now = this.value;
     if (now?.turn !== turn) return;
     const sent = now.sent.filter(({ epoch }) => epoch === from.epoch);
-    this.set({ ...now, typed, from, sent });
+    this.#read(now, { ...now, typed, from, sent });
   }
 
   /** 照着改的那一份，页面又读到了新的。填的、交出去的都不动。 */
   follow(from: Seen<Value>): void {
-    if (this.value) this.set({ ...this.value, from });
+    if (this.value) this.#read(this.value, { ...this.value, from });
   }
 
   /** 编辑说了不要。 */

@@ -34,15 +34,16 @@ export class Held<Value> extends Store<Value | undefined> {
   }
 
   override set(value: Value | undefined): void {
-    this.#put(value, false);
+    this.put(value, false);
   }
 
   /** 存成了，收走。 */
   stored(): void {
-    this.#put(undefined, true);
+    this.put(undefined, true);
   }
 
-  #put(value: Value | undefined, stored: boolean): void {
+  /** `stored` 是万一不用登记了，算不算存成的：重读一遍，填的已经在库里了，也算。 */
+  protected put(value: Value | undefined, stored: boolean): void {
     super.set(value);
     const told = value === undefined ? undefined : this.tell(value);
     const as = told && JSON.stringify(told);

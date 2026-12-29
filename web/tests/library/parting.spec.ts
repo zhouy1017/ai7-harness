@@ -158,26 +158,87 @@ test("另存的时候又填了书目：存完不关，接着问书目", async ({
   await answers(page, [false]);
 });
 
-test("接着问书目时，书目存好了：照旧能关，不用再另存一份", async ({ page }) => {
+for (const { side, make, by } of SIDES) {
+  test(`${side}，接着问书目时书目存好了：不从头问，能直接关`, async ({
+    page,
+  }) => {
+    await asked(page, "书目", make);
+    await press(page, by);
+    await expect(button(page, DROP)).toBeVisible();
+    await details(page);
+    await button(page, "存好修改").click();
+    await expect(notice(page)).not.toContainText(DETAILS);
+    await expect(notice(page)).toContainText("稿件那边已经照你选的留好了");
+    await expect(notice(page)).not.toContainText("还有文字没有保存");
+    await expect(button(page, by)).toHaveCount(0);
+    await press(page, "关闭窗口");
+    await answers(page, [false, true]);
+    expect(await copies(page)).toHaveLength(by === COPY ? 1 : 0);
+  });
+}
+
+test("另存以后又打了字，那份文件里没有：回到稿件的问话，再另存一份才关", async ({
+  page,
+}) => {
   await asked(page, "书目", typed);
   await press(page, COPY);
   await expect(button(page, DROP)).toBeVisible();
+  await para(page).click();
+  await page.keyboard.insertText("后补的新字");
+  await recorded(page);
+  await expect(button(page, COPY)).toBeVisible();
+  await expect(button(page, DROP)).toHaveCount(0);
+  await expect(notice(page)).toContainText("还有文字没有保存");
+  await expect(notice(page)).not.toContainText("留好了");
+  await press(page, COPY);
+  await expect(button(page, DROP)).toBeVisible();
+  const all = await copies(page);
+  expect(all).toHaveLength(2);
+  expect(all[1]).toContain("后补的新字");
+  await press(page, DROP);
+  await answers(page, [false, true]);
+});
+
+test("书目也存好了，另存以后又打了字：照样回到稿件的问话", async ({ page }) => {
+  await asked(page, "书目", typed);
+  await press(page, COPY);
   await details(page);
   await button(page, "存好修改").click();
-  await expect(notice(page)).not.toContainText(DETAILS);
-  await press(page, COPY);
+  await expect(button(page, "关闭窗口")).toBeVisible();
+  await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+  await para(page).click();
+  await page.keyboard.insertText("后补的新字");
+  await expect(button(page, COPY)).toBeVisible();
+  await expect(button(page, "关闭窗口")).toHaveCount(0);
+});
+
+test("选了先关、又打了字，本机记下了：照旧接着问书目，说不要就关", async ({
+  page,
+}) => {
+  await asked(page, "书目", commented);
+  await press(page, LATER);
+  await expect(button(page, DROP)).toBeVisible();
+  await hold(page, "manuscript.commit_edit");
+  await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+  await para(page).click();
+  await page.keyboard.insertText("后补的新字");
+  await recorded(page);
+  await settle(page);
+  await expect(button(page, DROP)).toBeVisible();
+  await press(page, DROP);
   await answers(page, [false, true]);
-  expect(await copies(page)).toHaveLength(1);
 });
 
 for (const when of ["记完以后", "正在记的时候"]) {
-  test(`接着问书目时又写了字、本机没记下，${when}说不要书目：不关，说稿件`, async ({
+  test(`选了先关、又写了字、本机没记下，${when}说不要书目：不关，说稿件`, async ({
     page,
   }) => {
-    await asked(page, "书目", typed);
-    await press(page, COPY);
+    await asked(page, "书目", commented);
+    await press(page, LATER);
+    await hold(page, "manuscript.commit_edit");
     await expect(button(page, DROP)).toBeVisible();
     await disk(page, { ms: 800, fail: "后写的字" });
+    await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
     await para(page).click();
     await page.keyboard.insertText("后写的字");
     if (when === "正在记的时候") {
