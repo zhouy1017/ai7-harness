@@ -356,15 +356,22 @@ export class Model {
     return read!.value;
   }
 
-  /** 一种要法的全部标记。 */
-  async #all(which: WhichMarks, current?: () => boolean): Promise<Mark[]> {
+  /** 一种要法的全部标记。读不出来的不在里面，有几条告诉 `lost`。 */
+  async #all(
+    which: WhichMarks,
+    current?: () => boolean,
+    lost?: (count: number) => void,
+  ): Promise<Mark[]> {
     const all: Mark[] = [];
+    let unreadable = 0;
     let after: string | null = null;
     do {
       const page = await this.#ask(which, after);
       all.push(...page.items);
+      unreadable += page.unreadable.length;
       after = page.next;
     } while (after !== null && (!current || current()));
+    lost?.(unreadable);
     return all;
   }
 
@@ -881,8 +888,11 @@ export class Model {
   }
 
   /** 整部稿件里符合这个要法的，批量处理前列出来用。 */
-  async everyMatching(filter: MarkFilter): Promise<Mark[]> {
-    return this.#all({ by: "matching", filter });
+  async everyMatching(
+    filter: MarkFilter,
+    lost?: (count: number) => void,
+  ): Promise<Mark[]> {
+    return this.#all({ by: "matching", filter }, undefined, lost);
   }
 
   /** 从一份清单里找，找够 `count` 条就停。没复审的不在按段、按条件的读法里，只在它们自己那份里。 */
