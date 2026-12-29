@@ -353,25 +353,18 @@ export class Model {
       name: "marks.page",
       params,
     });
-    return read!.value;
+    return { ...read!.value, version: read!.version };
   }
 
-  /** 一种要法的全部标记。读不出来的不在里面，有几条告诉 `lost`。 */
-  async #all(
-    which: WhichMarks,
-    current?: () => boolean,
-    lost?: (count: number) => void,
-  ): Promise<Mark[]> {
+  /** 一种要法的全部标记。 */
+  async #all(which: WhichMarks, current?: () => boolean): Promise<Mark[]> {
     const all: Mark[] = [];
-    let unreadable = 0;
     let after: string | null = null;
     do {
       const page = await this.#ask(which, after);
       all.push(...page.items);
-      unreadable += page.unreadable.length;
       after = page.next;
     } while (after !== null && (!current || current()));
-    lost?.(unreadable);
     return all;
   }
 
@@ -887,12 +880,29 @@ export class Model {
     this.set({ unfolded: unfolded.set(paragraph, shown + MORE) });
   }
 
-  /** 整部稿件里符合这个要法的，批量处理前列出来用。 */
+  /**
+   * 整部稿件里符合这个要法的，批量处理前列出来用。各页取自同一时刻：翻页中间标记变过，会重也会漏，从头再读。
+   * 读不出来的不在里面，编号告诉 `lost`。
+   */
   async everyMatching(
     filter: MarkFilter,
-    lost?: (count: number) => void,
+    lost?: (ids: readonly string[]) => void,
   ): Promise<Mark[]> {
-    return this.#all({ by: "matching", filter }, undefined, lost);
+    const which = { by: "matching", filter } as const;
+    for (;;) {
+      let page = await this.#ask(which, null);
+      const { version } = page;
+      const all = [...page.items];
+      const unreadable = [...page.unreadable];
+      while (page.next !== null && page.version === version) {
+        page = await this.#ask(which, page.next);
+        all.push(...page.items);
+        unreadable.push(...page.unreadable);
+      }
+      if (page.version !== version) continue;
+      lost?.(unreadable);
+      return all;
+    }
   }
 
   /** 从一份清单里找，找够 `count` 条就停。没复审的不在按段、按条件的读法里，只在它们自己那份里。 */
