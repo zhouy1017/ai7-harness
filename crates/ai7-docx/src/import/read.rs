@@ -9,6 +9,7 @@ use super::{
     ImportRefused, combine, fields,
     numbering::Numbering,
     package::{Package, Rel},
+    sight::{PAPER, Sight, Spot, TINY},
     styles::{Look, Props, Resolved, Styles},
     xml::Element,
 };
@@ -82,6 +83,7 @@ pub(super) struct Hint {
 pub(super) struct Loaded {
     pub document: Document,
     pub hints: Vec<Hint>,
+    pub sight: Sight,
 }
 
 /// 正在读的域。
@@ -104,6 +106,8 @@ struct Walk {
     tables: u32,
     cell: Option<TableCell>,
     cell_fill: Option<String>,
+    /// 所在的表格，样式里写了隐藏。
+    veiled: bool,
     fields: Vec<Field>,
     whole_fields: HashSet<usize>,
     /// 落在段落之间的范围起点，挂到下一段开头。
@@ -127,6 +131,7 @@ struct Reader {
     numbering: Numbering,
     document: Document,
     hints: Vec<Hint>,
+    spots: Vec<Spot>,
     /// 批注的 `w:id` 是第几条。
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
@@ -280,11 +285,11 @@ fn mark_zero_width(content: &mut [Inline]) {
     }
 }
 
-fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
-    let background = look.fill.as_deref().or(around).unwrap_or("FFFFFF");
+pub(super) fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
+    let background = look.fill.as_deref().or(around).unwrap_or(PAPER);
     if look.vanish == Some(true) {
         Some(HiddenWhy::Hidden)
-    } else if look.size.is_some_and(|size| size < 4) {
+    } else if look.size.is_some_and(|size| size < TINY) {
         Some(HiddenWhy::TooSmall)
     } else {
         let same = look.color.as_deref() == Some(background) && !text.trim().is_empty();
@@ -508,6 +513,12 @@ impl Reader {
             .clone()
             .or(resolved.props.fill.clone())
             .or(walk.cell_fill.clone());
+        let spot = Spot {
+            style: style.clone(),
+            fill: direct.fill.clone(),
+            cell: walk.cell_fill.clone(),
+            veiled: walk.veiled,
+        };
         let mut context = Context {
             paragraph: resolved,
             around,
@@ -562,6 +573,7 @@ impl Reader {
             mark,
         });
         self.hints.push(line.hint);
+        self.spots.push(spot);
         walk.number += 1;
         Ok(())
     }
@@ -658,11 +670,11 @@ impl Reader {
             .and_then(|rpr| rpr.child("w:rStyle"))
             .and_then(Element::val)
             .map(str::to_string);
-        let mut look = context.paragraph.look.clone();
-        if let Some(style) = &style {
-            look.under(&self.styles.character(style));
-        }
-        look.under(&Look::read(rpr));
+        let ground = &context.paragraph.look;
+        let look = Look::read(rpr);
+        let look = self
+            .styles
+            .word(ground, walk.veiled, style.as_deref(), &look);
         if let Some(rpr) = rpr {
             line.formatted |= formatted(rpr);
             if let Some(change) = rpr.child("w:rPrChange") {
@@ -927,6 +939,10 @@ impl Reader {
         let outer = walk.cell;
         let mut rows = Vec::new();
         gather(element, "w:tr", &mut rows);
+        let style = element.child("w:tblPr");
+        let style = style.and_then(|one| one.child("w:tblStyle"));
+        let around = walk.veiled;
+        walk.veiled |= self.styles.hides(style.and_then(Element::val));
         // 表里套的表，字算在外层那一格。
         if outer.is_some() {
             for row in rows {
@@ -934,6 +950,7 @@ impl Reader {
                     self.block(walk, row, revised)?;
                 }
             }
+            walk.veiled = around;
             return Ok(());
         }
         self.find(What::Tables, How::Changed);
@@ -1037,6 +1054,7 @@ impl Reader {
         }
         walk.cell = None;
         walk.cell_fill = None;
+        walk.veiled = around;
         Ok(())
     }
 
@@ -1334,6 +1352,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         styles,
         numbering,
         hints: Vec::new(),
+        spots: Vec::new(),
         comments: HashMap::new(),
         ranged: HashSet::new(),
         pointed: HashSet::new(),
@@ -1431,6 +1450,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
     Ok(Loaded {
         document,
         hints: reader.hints,
+        sight: Sight {
+            styles: reader.styles,
+            spots: reader.spots,
+        },
     })
 }
 

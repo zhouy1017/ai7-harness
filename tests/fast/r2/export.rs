@@ -10,6 +10,7 @@ use std::{
 use ai7_docx::{
     export::{ExportOptions, Reply, build},
     import::RevisionChoice::{self, AsMarks, IntoText},
+    model::PARSER,
 };
 use ai7_manuscript::exports::Entry;
 use ai7_protocol::{
@@ -31,7 +32,7 @@ use ai7_protocol::{
         },
         import::{self, ConfirmImport, HiddenWhy, ImportInto, ImportReceipt, OpenImport},
         manuscript::{Anchor, Anchored, CommitEdit, EditChange, TextChange},
-        marks::{MarkKind, MarkSource, MarkState},
+        marks::{MarkChange, MarkKind, MarkSource, MarkState},
     },
 };
 
@@ -232,34 +233,45 @@ async fn only_a_place_chosen_for_writing_is_written() {
     super::support::only_a_chosen_file(FileAccess::Write, word).await;
 }
 
-/// 标着隐藏的字，导出时照原件写回，一个字节也不多动；导出号认得出标没标、为什么标。
+/// 原件里本来就藏着的字，导出时照原件写回，一个字节也不多动；导出号认得出标没标、为什么标。
+/// 稿面标的和原件不一样的，照稿面写。
 #[test]
 fn hidden_words_go_back_as_they_were() {
-    let original = sample("tests/fixtures09/word/chapters.docx");
-    let mut book = Book::open(original, IntoText);
-    let plain = book.export(ExportOptions::CLEAN);
-    let at = book
-        .paragraphs
-        .iter()
-        .position(|one| ai7_text::utf16_len(&one.text) > 4)
-        .unwrap();
-    let mut numbers = vec![plain.number.clone()];
-    let kept = book.paragraphs[at].anchors.clone();
-    for (end, why) in [
-        (2, HiddenWhy::Hidden),
-        (3, HiddenWhy::Hidden),
-        (3, HiddenWhy::SameColour),
-        (3, HiddenWhy::TooSmall),
-        (3, HiddenWhy::ZeroWidth),
-    ] {
-        let what = Anchored::Hidden { end, why };
-        book.paragraphs[at].anchors = kept.clone();
-        book.paragraphs[at]
-            .anchors
-            .insert(0, Anchor { at: 0, what });
-        let marked = book.export(ExportOptions::CLEAN);
-        assert!(marked.bytes == plain.bytes, "{why:?}");
-        numbers.push(marked.number);
+    let looks = [
+        ("<w:vanish/>", HiddenWhy::Hidden),
+        ("<w:color w:val=\"FFFFFF\"/>", HiddenWhy::SameColour),
+        ("<w:sz w:val=\"2\"/>", HiddenWhy::TooSmall),
+    ];
+    let mut numbers = Vec::new();
+    for (look, why) in looks {
+        let odd = format!("<w:r><w:rPr>{look}</w:rPr><w:t>别外传</w:t></w:r>");
+        let body = para(&format!("{odd}{}", run("看得见的字。"))) + &plain("下一段。");
+        let mut book = Book::open(docx(&body, &[]), IntoText);
+        let hidden = |end, why| Anchor {
+            at: 0,
+            what: Anchored::Hidden { end, why },
+        };
+        assert_eq!(book.paragraphs[0].anchors, [hidden(3, why)]);
+        let kept = book.export(ExportOptions::CLEAN);
+        let part = |bytes: &[u8]| reader::unzip(bytes).remove(BODY).unwrap();
+        assert_eq!(part(&kept.bytes), part(&book.original));
+        numbers.push(kept.number);
+        // 夹着看不见的字符，不是藏字：和没标一样写，号不同。
+        for anchors in [
+            vec![],
+            vec![hidden(3, HiddenWhy::ZeroWidth)],
+            vec![hidden(2, why)],
+        ] {
+            let count = anchors.iter().filter(|one| **one == hidden(2, why)).count() * 2;
+            book.paragraphs[0].anchors = anchors;
+            let built = book.export(ExportOptions::CLEAN);
+            let words = |bytes: &[u8]| reader::read(bytes, BODY, View::Accept);
+            assert_eq!(words(&built.bytes), words(&book.original));
+            let sight = reader::dressed(&built.bytes, View::Accept).remove(0);
+            let hidden = sight.iter().take_while(|one| one.sight != '见').count();
+            assert_eq!(hidden, count, "{why:?}");
+            numbers.push(built.number);
+        }
     }
     let all = numbers.len();
     numbers.sort();
@@ -753,6 +765,94 @@ async fn comments_do_not_grow_when_they_go_round() {
     }
 }
 
+/// 真的收回来三遍：作者批注下面由编辑写的回复，书库里不带短号，写出去至多一个，编辑改写过作者那句话的
+/// 也一样；导入时加的说明写成了批注，收回来还是作者的说明，不变成编辑说的话。
+#[tokio::test]
+async fn replies_and_notes_keep_who_said_them_when_they_go_round() {
+    const NOTE: &str = "作者把这一段和下一段合并了。";
+    let codes = |text: &str| text.matches('〔').count();
+    let deleted = format!("<w:del w:id=\"90\" w:author=\"甲\" {DATE}/>");
+    let around = |id: u32, text: &str| {
+        let run = run(text);
+        format!(
+            "<w:commentRangeStart w:id=\"{id}\"/>{run}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+        )
+    };
+    let body = para(&format!(
+        "<w:pPr><w:rPr>{deleted}</w:rPr></w:pPr>{}",
+        around(0, "光绪年间")
+    )) + &para(&around(1, "建的灯塔"))
+        + &plain("末段。");
+    let comments = [(0, "多高？"), (1, "几层？")].map(|(id, body)| {
+        let body = plain(body);
+        format!("<w:comment w:id=\"{id}\" w:author=\"甲\">{body}</w:comment>")
+    });
+    let original = docx(&body, &[("comments", &comments.concat())]);
+
+    let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let from = out.join("原稿.docx");
+    fs::write(&from, &original).unwrap();
+    let (mut library, _) = take_in(dir, out, &from, "原稿").await;
+    library.within(|desk| {
+        let marks = desk.marks();
+        let id = |body: &str| {
+            let mut all = marks.iter();
+            let found = all.find(|one| one.body.as_deref() == Some(body));
+            found.unwrap().id
+        };
+        let reply = |mark: MarkId| MarkChange::Reply {
+            reply: ReplyId::random(),
+            mark,
+            body: "查过了。".into(),
+        };
+        let rewrite = MarkChange::Rewrite {
+            mark: id("几层？"),
+            kind: MarkKind::Comment,
+            replacement: None,
+            body: Some("塔有几层？".into()),
+        };
+        let all = vec![reply(id("多高？")), reply(id("几层？")), rewrite];
+        desk.change(all).unwrap();
+    });
+    for title in ["第一遍", "第二遍", "第三遍"] {
+        let to = library.out.join(format!("{title}.docx"));
+        let mut client = Client::open(options(&library.dir)).await;
+        export(&mut client, &library, ExportOptions::default(), &to).await;
+        client.close().await;
+        let part = reader::unzip(&fs::read(&to).unwrap()).remove("word/comments.xml");
+        let part = reader::parse(&part.unwrap());
+        let sent = part.every("w:comment").into_iter().map(|one| {
+            let words = one.every("w:t").into_iter().map(|one| &*one.text);
+            words.collect::<String>()
+        });
+        let sent: Vec<String> = sent.collect();
+        // 两条批注、两句回复、一条说明。
+        assert_eq!(sent.len(), 5, "{title}：{sent:?}");
+        assert!(sent.iter().all(|one| codes(one) <= 1), "{title}：{sent:?}");
+        (library, _) = take_in(library.dir, library.out, &to, title).await;
+        library.within(|desk| {
+            let reader = desk.store.read().unwrap();
+            for mark in desk.marks() {
+                let body = mark.body.clone().unwrap_or_default();
+                assert_eq!(codes(&body), 0, "{title}：{body}");
+                let replies = ai7_marks::replies(&reader, mark.id, None).unwrap().items;
+                let replies: Vec<_> = replies.iter().map(|one| &*one.body).collect();
+                if body == NOTE {
+                    let author = MarkSource::Author { name: "甲".into() };
+                    assert_eq!(mark.source, author, "{title}");
+                    assert!(replies.is_empty());
+                } else {
+                    assert_eq!(replies, ["查过了。"], "{title}：{body}");
+                }
+            }
+            let notes = desk.marks().into_iter();
+            let notes = notes.filter(|one| one.body.as_deref() == Some(NOTE));
+            assert_eq!(notes.count(), 1, "{title}");
+        });
+    }
+}
+
 /// 没有原件、旧版带来的、原件丢了的，各说各的，不猜，也不说成内部错误。
 #[tokio::test]
 async fn a_book_that_cannot_go_back_to_its_original_says_why() {
@@ -770,10 +870,16 @@ async fn a_book_that_cannot_go_back_to_its_original_says_why() {
             }),
             ExportFailed::OldReading,
         ),
-        // 别的一版读法读出来的。
+        // 别的一版读法读出来的：没有记过是第几版的，和上一版的。
         (
             stock_with(&book, None, |round| {
                 round.info.source.as_mut().unwrap().parser = None;
+            }),
+            ExportFailed::OldReading,
+        ),
+        (
+            stock_with(&book, None, |round| {
+                round.info.source.as_mut().unwrap().parser = Some(PARSER - 1);
             }),
             ExportFailed::OldReading,
         ),

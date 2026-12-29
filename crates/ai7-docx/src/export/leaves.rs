@@ -7,7 +7,11 @@
 
 use std::{collections::HashMap, iter::Peekable, ops::Range, str::Chars};
 
-use super::{Failed, xml::El};
+use super::{
+    Failed,
+    veil::{Veil, veil},
+    xml::El,
+};
 use crate::model::{Anchor, Inline, Paragraph, Part, Revised, View};
 
 pub(super) const NONE: u32 = u32::MAX;
@@ -45,6 +49,8 @@ pub(super) struct Tok {
     pub to: u32,
     /// 原件的第几段。
     pub paragraph: u32,
+    /// 是字的，藏不藏。
+    pub veil: Veil,
 }
 
 /// 看不见的那种片是什么。
@@ -357,6 +363,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         self.keys.clear();
         self.open_fields.clear();
         let mut expected = String::new();
+        let mut veils: Vec<Veil> = Vec::new();
         let mut anchors = Vec::new();
         for inline in &model.content {
             match inline {
@@ -370,6 +377,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                         run.revised.deleted.is_some(),
                     ) {
                         expected.push_str(&run.text);
+                        let one = run.hidden.and_then(veil);
+                        veils.extend(run.text.chars().map(|_| one));
                     }
                 }
                 Inline::Anchor(anchor) => anchors.extend(model_key(anchor)),
@@ -394,12 +403,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                 model.number + 1
             )));
         }
+        let words = self.all.toks[first..].iter_mut();
+        let words = words.filter(|tok| matches!(tok.kind, Kind::Char(_)));
+        for (tok, veil) in words.zip(veils) {
+            tok.veil = veil;
+        }
         self.all.toks.push(Tok {
             kind: Kind::End(end),
             leaf: NONE,
             from: 0,
             to: 0,
             paragraph: self.paragraph,
+            veil: None,
         });
         let range = first as u32..self.all.toks.len() as u32;
         self.all.paragraphs.insert(at, range);
@@ -446,6 +461,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             from,
             to,
             paragraph: self.paragraph,
+            veil: None,
         });
     }
 

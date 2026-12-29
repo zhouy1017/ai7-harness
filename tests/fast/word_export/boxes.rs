@@ -16,13 +16,13 @@ use ai7_protocol::ops::{
 
 use super::{
     AT, Book,
+    dice::Dice,
     make::{para, plain, run},
     moved::{join, paste, select, split, type_over, write},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
     },
-    random::Dice,
     reader::{self, Node, View},
     stuck::table,
 };
@@ -110,7 +110,7 @@ fn boxes(built: &Built, view: View) -> Vec<(String, Vec<String>)> {
             for kid in &one.kids {
                 let gone = match view {
                     View::Accept => "w:del",
-                    View::Reject => "w:ins",
+                    View::Reject | View::Apart => "w:ins",
                 };
                 match kid.name.as_str() {
                     "w:txbxContent" => out.push(kid),

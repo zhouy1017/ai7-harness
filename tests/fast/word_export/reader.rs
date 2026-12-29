@@ -113,12 +113,14 @@ pub fn parse(bytes: &[u8]) -> Node {
 pub enum View {
     Accept,
     Reject,
+    /// 全部拒绝，只是新敲的回车算断开的。只有 [`dressed`] 认。
+    Apart,
 }
 
 fn gone(name: &str, view: View) -> bool {
     match view {
         View::Accept => matches!(name, "w:del" | "w:moveFrom"),
-        View::Reject => matches!(name, "w:ins" | "w:moveTo"),
+        View::Reject | View::Apart => matches!(name, "w:ins" | "w:moveTo"),
     }
 }
 
@@ -524,5 +526,248 @@ pub fn apart(docx: &[u8], original: &[u8]) {
         let note = (note, id.clone());
         let known = before.contains_key(&(*kind, id.clone())) && !before.contains_key(&note);
         assert!(known || found.contains_key(&note), "{note:?} 没有注文");
+    }
+}
+
+/// 一个字在 Word 里是什么样子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dressed {
+    pub letter: char,
+    /// 设成隐藏的写 `藏`，小得看不见的写 `小`，和底色一样的写 `色`，看得见的写 `见`。
+    pub sight: char,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// 段落样式、段落、字各写了什么格式，后面的盖过前面的。
+#[derive(Default, Clone)]
+struct Look {
+    /// 隐藏、粗体、斜体：样式里写了的，和别的合起来有另一套算法，见 [`Sheet::word`]。
+    on: [bool; 3],
+    size: Option<u32>,
+    color: Option<String>,
+    fill: Option<String>,
+}
+
+const SWITCHES: [&str; 3] = ["w:vanish", "w:b", "w:i"];
+
+impl Look {
+    fn over(mut self, properties: Option<&Node>) -> Self {
+        let Some(properties) = properties else {
+            return self;
+        };
+        let value = |name: &str, key: &str| {
+            let one = properties.child(name)?.attr(key)?;
+            (one != "auto").then(|| one.to_ascii_uppercase())
+        };
+        for (on, name) in self.on.iter_mut().zip(SWITCHES) {
+            *on = properties.child(name).map_or(*on, switched);
+        }
+        let size = value("w:sz", "w:val").map(|one| one.parse().unwrap());
+        self.size = size.or(self.size);
+        self.color = value("w:color", "w:val").or(self.color);
+        self.fill = value("w:shd", "w:fill").or(self.fill);
+        self
+    }
+
+    fn sight(&self, letter: char) -> char {
+        let ground = self.fill.as_deref().unwrap_or("FFFFFF");
+        match () {
+            _ if self.on[0] => '藏',
+            _ if self.size.is_some_and(|size| size < 4) => '小',
+            // 空白和底色一样不一样都看不出来。
+            _ if letter.is_whitespace() => '见',
+            _ if self.color.as_deref() == Some(ground) => '色',
+            _ => '见',
+        }
+    }
+}
+
+fn switched(one: &Node) -> bool {
+    !matches!(one.attr("w:val"), Some("0" | "false" | "off"))
+}
+
+/// 样式表。
+struct Sheet(Node);
+
+impl Sheet {
+    fn defaults(&self) -> Look {
+        let all = self.0.child("w:docDefaults");
+        let all = all.and_then(|one| one.child("w:rPrDefault"));
+        Look::default().over(all.and_then(|one| one.child("w:rPr")))
+    }
+
+    /// 从最底下的样式到它自己。没写用哪个的，用这一类里默认的那个。
+    fn chain(&self, kind: &str, id: Option<&str>) -> Vec<&Node> {
+        let mine = |one: &&Node| one.name == "w:style" && one.attr("w:type") == Some(kind);
+        let find = |id: &str| {
+            let mut all = self.0.kids.iter().filter(mine);
+            all.find(|one| one.attr("w:styleId") == Some(id))
+        };
+        let usual = || {
+            let mut all = self.0.kids.iter().filter(mine);
+            all.find(|one| one.attr("w:default") == Some("1"))
+        };
+        let mut next = id.and_then(find).or_else(usual);
+        let mut out = Vec::new();
+        while let Some(one) = next {
+            out.push(one);
+            let based = one.child("w:basedOn").and_then(|one| one.attr("w:val"));
+            next = based.and_then(find);
+        }
+        out.reverse();
+        out
+    }
+
+    /// 段落样式给字的格式，和段落的底色。
+    fn paragraph(&self, properties: Option<&Node>, around: &Around) -> Look {
+        let id = properties.and_then(|one| one.child("w:pStyle"));
+        let chain = self.chain("paragraph", id.and_then(|one| one.attr("w:val")));
+        let shade = |of: Option<&Node>| {
+            let fill = of?.child("w:shd")?.attr("w:fill")?;
+            (fill != "auto").then(|| fill.to_ascii_uppercase())
+        };
+        let styled = chain.iter().rev();
+        let mut styled = styled.filter_map(|one| shade(one.child("w:pPr")));
+        let mut look = self.defaults();
+        look.fill = shade(properties)
+            .or_else(|| styled.next())
+            .or(around.fill.clone());
+        let all = chain.into_iter();
+        all.fold(look, |look, one| look.over(one.child("w:rPr")))
+    }
+
+    /// 一个字。真 Word 里量的：文字样式和文档默认一样时，照段落样式；不一样时，照段落样式反过来；
+    /// 直接写在字上的最后算。
+    fn word(&self, ground: &Look, direct: Option<&Node>, around: &Around) -> Look {
+        let id = direct.and_then(|one| one.child("w:rStyle"));
+        let id = id.and_then(|one| one.attr("w:val"));
+        let chain = self.chain("character", id);
+        let all = |look| {
+            let chain = chain.iter();
+            chain.fold(look, |look: Look, one| look.over(one.child("w:rPr")))
+        };
+        let usual = self.defaults();
+        let named = all(usual.clone());
+        let mut look = all(ground.clone());
+        for nth in 0..SWITCHES.len() {
+            look.on[nth] = ground.on[nth] != (named.on[nth] != usual.on[nth]);
+        }
+        look.on[0] |= around.veiled;
+        look.over(direct)
+    }
+}
+
+/// 在哪样的格子里。
+#[derive(Default, Clone)]
+struct Around {
+    fill: Option<String>,
+    /// 表格样式写了隐藏。真 Word 怎么算没有量过，当藏着。
+    veiled: bool,
+}
+
+/// 一层里照先后的段落和表格。
+fn blocks<'a>(element: &'a Node, out: &mut Vec<&'a Node>) {
+    for one in &element.kids {
+        match one.name.as_str() {
+            "w:p" | "w:tbl" => out.push(one),
+            _ => blocks(one, out),
+        }
+    }
+}
+
+/// 每个字照这种读法是什么样子，一段一行，没有字的段不算：先是正文，再是脚注、尾注，文本框里的不算。
+/// 段落标记没了的，字归后一段，段落样式和底色也照后一段的：Word 接受或拒绝以后就是这样。
+pub fn dressed(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
+    let parts = unzip(docx);
+    let sheet = sheet(&parts);
+    let mut out = Vec::new();
+    for name in ["document", "footnotes", "endnotes"] {
+        let part = parts.get(&format!("word/{name}.xml"));
+        for one in part.iter().flat_map(|part| parse(part).kids) {
+            dress(&one, view, &sheet, &Around::default(), &mut out);
+        }
+    }
+    out.retain(|one| !one.is_empty());
+    out
+}
+
+/// 正文的每个文本框里的字，样子也写上。
+pub fn framed(docx: &[u8], view: View) -> Vec<Vec<Vec<Dressed>>> {
+    let parts = unzip(docx);
+    let sheet = sheet(&parts);
+    let body = parse(&parts["word/document.xml"]);
+    let boxes = body.every("w:txbxContent").into_iter();
+    let boxes = boxes.map(|one| {
+        let mut out = Vec::new();
+        dress(one, view, &sheet, &Around::default(), &mut out);
+        out
+    });
+    boxes.collect()
+}
+
+fn sheet(parts: &BTreeMap<String, Vec<u8>>) -> Sheet {
+    let styles = parts.get("word/styles.xml");
+    Sheet(styles.map(|bytes| parse(bytes)).unwrap_or_default())
+}
+
+fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut Vec<Vec<Dressed>>) {
+    fn letters<'a>(
+        element: &'a Node,
+        view: View,
+        direct: Option<&'a Node>,
+        out: &mut Vec<(char, Option<&'a Node>)>,
+    ) {
+        for one in &element.kids {
+            match one.name.as_str() {
+                "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:instrText"
+                | "w:delInstrText" => {}
+                "w:t" | "w:delText" => out.extend(one.text.chars().map(|one| (one, direct))),
+                "w:tab" => out.push((' ', direct)),
+                "w:br" | "w:cr" if one.attr("w:type").is_none() => out.push(('\n', direct)),
+                name if gone(name, view) => {}
+                "w:r" => letters(one, view, one.child("w:rPr"), out),
+                _ => letters(one, view, direct, out),
+            }
+        }
+    }
+    let mut waiting = Vec::new();
+    let mut all = Vec::new();
+    blocks(element, &mut all);
+    let mut all = all.into_iter().peekable();
+    while let Some(one) = all.next() {
+        if one.name == "w:tbl" {
+            let id = one.child("w:tblPr").and_then(|one| one.child("w:tblStyle"));
+            let chain = sheet.chain("table", id.and_then(|one| one.attr("w:val")));
+            let mut hides = chain.iter().flat_map(|one| one.every("w:vanish"));
+            let veiled = around.veiled || hides.any(switched);
+            for cell in one.every("w:tc") {
+                let shade = cell.child("w:tcPr").and_then(|one| one.child("w:shd"));
+                let fill = shade.and_then(|one| one.attr("w:fill"));
+                let fill = fill.filter(|one| *one != "auto").map(str::to_uppercase);
+                dress(cell, view, sheet, &Around { fill, veiled }, out);
+            }
+            continue;
+        }
+        letters(one, view, None, &mut waiting);
+        let properties = one.child("w:pPr");
+        let mark = properties.and_then(|one| one.child("w:rPr"));
+        // 一格、一条注、整份的最后一段，标记没有了字也还在：后面没有段可并。
+        let gone = mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view)));
+        let gone = gone && view != View::Apart;
+        if gone && all.peek().is_some_and(|next| next.name == "w:p") {
+            continue;
+        }
+        let ground = sheet.paragraph(properties, around);
+        let line = waiting.drain(..).map(|(letter, direct)| {
+            let look = sheet.word(&ground, direct, around);
+            Dressed {
+                letter,
+                sight: look.sight(letter),
+                bold: look.on[1],
+                italic: look.on[2],
+            }
+        });
+        out.push(line.collect::<Vec<_>>());
     }
 }

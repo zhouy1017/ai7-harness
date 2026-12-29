@@ -1095,9 +1095,13 @@ async fn a_change_inside_one_letter_keeps_the_rest_of_it() {
     let [before, after] = [&fs::read(&path).unwrap(), &built.bytes]
         .map(|bytes| word::open("稿.docx", bytes).unwrap());
     for choice in [RevisionChoice::IntoText, RevisionChoice::AsMarks] {
-        let [before, after] = [&before, &after].map(|one| -> Vec<String> {
-            let all = one.manuscript(choice).paragraphs.into_iter();
-            all.map(|one| one.text).collect()
+        let [before, after] = [&before, &after].map(|one| {
+            let mut one = one.manuscript(choice);
+            let all = one.paragraphs.into_iter().map(|one| one.text);
+            // 补成整个字、几处并成一条的，藏着的字也还是那几个。零宽的不是格式，从哪里起跟着文件里怎么
+            // 分截走。
+            one.hidden.retain(|one| one.why != HiddenWhy::ZeroWidth);
+            (all.collect::<Vec<_>>(), one.hidden)
         });
         assert_eq!(before, after);
     }
