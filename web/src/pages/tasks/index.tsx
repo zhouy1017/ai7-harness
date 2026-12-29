@@ -16,6 +16,7 @@ import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { useSureWrite } from "../library/sureWrite";
 import { howItWent, taskNow, type Went, whyNot } from "./check";
+import { Blocked, jobOf, useStarts } from "./starts";
 import { libraryOf } from "./swaps";
 import {
   CancelDialog,
@@ -76,6 +77,7 @@ export function Page() {
   const settled = useRef<number>(undefined);
   useEffect(() => () => clearTimeout(settled.current), []);
   const sure = useSureWrite();
+  const starts = useStarts();
   const page = useRef<HTMLDivElement>(null);
 
   const rowsOf = (group: TaskGroup): readonly TaskSummary[] => {
@@ -134,6 +136,11 @@ export function Page() {
     if (acting.current.has(id)) return;
     // 这个任务上一步还挂着“查一下结果”的话收走它：接着点了别的，那一步就不用再查。别的任务的留着。
     const starting = op.name === "tasks.start";
+    const job = jobOf.review(task.manuscript);
+    if (starting) {
+      const before = starts.blocking(job);
+      if (before) return before.remind();
+    }
     const handed = { book: task.book, library: libraryOf(app) };
     if (!starting) sure.forget(`task ${id}`);
     acting.current.add(id);
@@ -150,6 +157,17 @@ export function Page() {
     };
     /** 上一次没有查出来的缘由。 */
     let why = "";
+    const of = starting ? `start ${op.params.task}` : `task ${id}`;
+    const start = starting
+      ? starts.begin(
+          job,
+          `补查《${task.book_title}》`,
+          task.book,
+          op.params.task,
+        )
+      : undefined;
+    const none = `${name}：查过了，补查没有开始。要补查就再点一次。`;
+    const doubt = `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。`;
     const look = async (): Promise<Went> => {
       if (op.name !== "tasks.start") {
         return howItWent(app, one!, { ...handed, task: id });
@@ -157,21 +175,21 @@ export function Page() {
       const started = await taskNow(app, { ...handed, task: op.params.task });
       return {
         done: !!started,
-        says: started
-          ? STARTED
-          : `${name}：查过了，补查没有开始。要补查就再点一次。`,
+        says: started ? STARTED : none,
       };
     };
     await sure.write(op, {
       // 另开的那一个（补查）有自己的号：接着又点了什么，它开始了没有都还得查。
-      of: starting ? `start ${op.params.task}` : `task ${id}`,
+      of,
       done: () => {
+        start?.over();
         if (starting) app.tell(STARTED);
       },
       check: async () => {
         try {
           const { says } = await look();
           return () => {
+            start?.over();
             reread();
             if (says) app.tell(starting ? says : `${name}：${says}`);
           };
@@ -182,9 +200,10 @@ export function Page() {
       },
       // 每说一次取一次：查过没查出来的，把缘由带上。
       get doubt() {
-        return `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。${why}`;
+        return doubt + why;
       },
       failed: (caught) => {
+        start?.over();
         const { error } = toFailure(caught);
         const other =
           error.code === "TASK_REFUSED" &&
@@ -201,6 +220,17 @@ export function Page() {
       },
       unsure: `${name}：还不知道刚才那一步办成了没有。请看看任务现在怎么样，再决定。`,
     });
+    // 没有等到回话。
+    if (start && starts.has(start)) {
+      start.unanswered({
+        doubt,
+        hush: () => sure.forget(of),
+        known: (started) => {
+          reread();
+          app.tell(started ? STARTED : none);
+        },
+      });
+    }
     acting.current.delete(id);
     setBusy(new Set(acting.current));
     setSettling(true);
@@ -281,6 +311,9 @@ export function Page() {
           和后台服务断开了，下面是断开以前读到的，可能已经过时。
         </p>
       )}
+      {starts.lost.map((one) => (
+        <Blocked key={one.task} start={one} />
+      ))}
       {counts.error && !offline && (
         <ReadFailed op={COUNTS} error={counts.error} />
       )}
@@ -309,6 +342,7 @@ export function Page() {
                 read={one}
                 busy={settling || busy.has(one.task)}
                 offline={offline}
+                blocked={!!starts.blocking(jobOf.review(one.manuscript))}
                 open={open.has(one.task)}
                 onToggle={() =>
                   setOpen((now) => {

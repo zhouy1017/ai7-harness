@@ -9,13 +9,14 @@ import type { Notice } from "../../shell/nextStep";
 import { sorted } from "../knowledge/desk";
 import { useSureWrite } from "../library/sureWrite";
 import {
-  failCheck,
   howItWent,
   sameLibrary,
+  stillUnknown,
   taskNow,
   type Went,
   whyNot,
 } from "../tasks/check";
+import { jobOf, type Start, startsOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 
 export interface Act {
@@ -40,6 +41,8 @@ export interface Act {
   check(): void;
   /** 编辑说不查了。办成没有，看任务本身。 */
   drop(): void;
+  /** 说不准的是不是开始审阅、补查：要花钱的，只有编辑认了才能不查。 */
+  costs(): boolean;
 }
 
 /** 写的是哪一样，见 `SureWriter` 的 `of`：同一样又写成了，早先那句“还不知道”就收走，别的不动。 */
@@ -53,6 +56,8 @@ function thingOf(book: BookId, op: WriteOp): string {
       return `${op.name} ${book}`;
   }
 }
+
+const NOT_STARTED = "查过了，审阅没有开始。要开始就再点一次。";
 
 const DOUBT =
   "刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。";
@@ -71,7 +76,7 @@ async function look(
     case "tasks.start":
       return told(
         !!(await taskNow(app, { book, task: op.params.task, library })),
-        "查过了，审阅没有开始。要开始就再点一次。",
+        NOT_STARTED,
       );
     case "tasks.change": {
       const { task, change } = op.params;
@@ -108,7 +113,7 @@ export function useAct(book: BookId): Act {
   const [state, setState] = useState<Act["state"]>("idle");
   const [settled, setSettled] = useState(0);
   // 占没占着看这个，不看 `state`：连着点的第二下，来的时候页面还没有重画。
-  const turn = useRef<{ sent: boolean } | undefined>(undefined);
+  const turn = useRef<{ sent: boolean; start?: Start } | undefined>(undefined);
   /** 交出去的那一次：怎么查，写的是哪一样。 */
   const asked = useRef<{ of: string; check: () => Promise<() => void> }>(
     undefined,
@@ -117,6 +122,7 @@ export function useAct(book: BookId): Act {
   const doubted = useRef<Notice>(undefined);
   const release = () => {
     app.withdraw(doubted.current);
+    turn.current?.start?.over();
     if (turn.current?.sent) setSettled((now) => now + 1);
     turn.current = undefined;
     setState("idle");
@@ -137,7 +143,7 @@ export function useAct(book: BookId): Act {
         // 同一件事只留一句，换成带缘由的。
         sure.forget(of);
         app.withdraw(doubted.current);
-        doubted.current = failCheck(app, caught, DOUBT, checkNow);
+        doubted.current = stillUnknown(app, DOUBT, whyNot(caught), checkNow);
       },
     );
   };
@@ -146,9 +152,20 @@ export function useAct(book: BookId): Act {
     settled,
     run(op, done) {
       if (turn.current) return;
-      const mine: { sent: boolean } = { sent: false };
+      const mine: { sent: boolean; start?: Start } = { sent: false };
       turn.current = mine;
       const send = (made: WriteOp) => {
+        if (made.name === "tasks.start") {
+          const { manuscript, task } = made.params;
+          const starts = startsOf(app);
+          const job = jobOf.review(manuscript);
+          const before = starts.blocking(job);
+          if (before) {
+            release();
+            return before.remind();
+          }
+          mine.start = starts.begin(job, "审阅这本书", book, task);
+        }
         mine.sent = true;
         setState("sending");
         let answered = false;
@@ -191,7 +208,22 @@ export function useAct(book: BookId): Act {
             unsure: "刚才那一步还不知道办成没有。看一看任务现在的样子再决定。",
           })
           .then(() => {
-            if (!answered) setState("unsure");
+            if (answered) return;
+            setState("unsure");
+            // 这一页放掉了，那一次也还占着：从别处照样能查。
+            mine.start?.unanswered({
+              doubt: DOUBT,
+              hush: () => {
+                sure.forget(of);
+                app.withdraw(doubted.current);
+              },
+              known: (started) => {
+                release();
+                if (started) done?.();
+                else app.tell(NOT_STARTED);
+              },
+              dropped: release,
+            });
           });
       };
       if (typeof op !== "function") return send(op);
@@ -217,5 +249,6 @@ export function useAct(book: BookId): Act {
       if (asked.current) sure.forget(asked.current.of);
       release();
     },
+    costs: () => !!turn.current?.start,
   };
 }

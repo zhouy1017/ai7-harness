@@ -166,8 +166,10 @@ export function useList<Name extends PagedOp["name"]>(
           name,
           params: { ...params, after: at.next },
         } as PagedOp);
-        // 换了一份头一页，或者读的途中变了（头一页会跟着换）：那时再从头来。
-        if (!current || more?.version !== version) return;
+        // 换了一份头一页：那时再从头来。
+        if (!current) return;
+        // 读的途中变了。通知不一定到，自己去核对头一页，它换了就从头来。
+        if (more?.version !== version) return cache.check(op!);
         const { items, unreadable, next } = more!
           .value as unknown as Page<Item>;
         pages.push(items);

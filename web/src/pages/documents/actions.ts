@@ -9,7 +9,6 @@ import type { BookId } from "../../generated/BookId";
 import type { DocumentAt } from "../../generated/DocumentAt";
 import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentId } from "../../generated/DocumentId";
-import type { DocumentKind } from "../../generated/DocumentKind";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { Revision } from "../../generated/Revision";
 import type { ScoreChange } from "../../generated/ScoreChange";
@@ -17,23 +16,19 @@ import type { ScoreSheet } from "../../generated/ScoreSheet";
 import type { TaskId } from "../../generated/TaskId";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import { useApp } from "../../shell/context";
-import { errorNotice, type Notice } from "../../shell/nextStep";
+import { errorNotice } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
-import {
-  failCheck,
-  howItWent,
-  sameLibrary,
-  taskNow,
-  whyNot,
-} from "../tasks/check";
+import { howItWent, sameLibrary, taskNow, whyNot } from "../tasks/check";
+import { jobOf, startsOf } from "../tasks/starts";
 import { libraryOf, swapping } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
 import { SWAPPED as RESTORED, wasKept } from "./kept";
 import { atOf, contentOf } from "./model";
-import { unsureWords, wantedWords } from "./wanted";
+import { wantedWords } from "./wanted";
+import { KINDS } from "./words";
 
 const NOT_SAVED =
   "手头的字还没有存上，先没有做。等写着“手改已自动保存”再来一次。";
@@ -61,8 +56,7 @@ export function useActions() {
   /** 没有做的缘由。`rail` 是哪一篇的右栏里也要写。 */
   const refuse = (text: string, rail?: DocumentId): void => {
     if (rail) desk.say(rail, { from: "ai", text });
-    const close = () => app.notice.set(undefined);
-    app.notice.set({ text, buttons: [["知道了", close]] });
+    app.tell(text);
   };
 
   const failed = (caught: unknown, rail?: DocumentId): void => {
@@ -78,6 +72,15 @@ export function useActions() {
         (error.reason.kind === "no_model" ||
           error.reason.kind === "tool_missing"),
     });
+  };
+
+  /** 同样的一件还占着：说清楚，不再交。 */
+  const blocked = (job: string, rail?: DocumentId): boolean => {
+    const before = startsOf(app).blocking(job);
+    if (!before) return false;
+    if (rail) desk.say(rail, { from: "ai", text: before.words });
+    before.remind();
+    return true;
   };
 
   /** 手头的字存上，读服务里最新的一版。存不上就是没有。 */
@@ -234,8 +237,8 @@ export function useActions() {
 
   /**
    * 开始一个任务。开始了的，在 `rails` 各篇的右栏里留一张卡；说不准的，在头一篇里说，左栏里也一直写着
-   * `asked` 是什么：上面的提示收走了，照样查得了。`again` 是查到没有开始时，接着怎么办。`writes` 是另写
-   * 的哪一种。
+   * `asked` 是什么：上面的提示收走了，照样查得了。`again` 是查到没有开始时，接着怎么办。`job` 是哪一件
+   * 事，`what` 是叫它做什么，都见 `tasks/starts.tsx`；占没占着由调用的地方先看过。
    */
   const start = async (
     { book, manuscript }: Omit<Where, "document">,
@@ -244,8 +247,15 @@ export function useActions() {
       said,
       asked,
       again,
-      writes,
-    }: { said: string; asked: string; again: string; writes?: DocumentKind },
+      job,
+      what,
+    }: {
+      said: string;
+      asked: string;
+      again: string;
+      job: string;
+      what: string;
+    },
     rails: DocumentId[],
     resend: AttemptId[],
     lost: () => void,
@@ -257,15 +267,18 @@ export function useActions() {
     };
     // 一次一个号：连着说了两遍的，后一遍开始了，前一遍有没有开始还得查。
     const of = `start ${task}`;
-    const handed = { book, task, library: libraryOf(app) };
-    const check = async (): Promise<true | string> =>
-      !!(await taskNow(app, handed)) || `查过了，没有开始。${again}`;
+    const mine = startsOf(app).begin(job, what, book, task);
+    const none = `查过了，没有开始。${again}`;
+    const over = () => {
+      mine.over();
+      desk.settled(book, mine);
+    };
     const later = () => {
-      desk.settled(book, task);
+      over();
       tell(`查到开始了。${said}`);
     };
     const missed = (why: string) => {
-      desk.settled(book, task);
+      over();
       refuse(why, rails[0]);
       lost();
     };
@@ -273,43 +286,30 @@ export function useActions() {
       { name: "tasks.start", params },
       {
         of,
-        check,
+        check: async () => !!(await taskNow(app, mine)) || none,
         later,
         lost: missed,
         doubt: START_DOUBT,
         unsure:
           "有没有开始还说不准。左边写着是哪一件，点“查一下”；没有查清以前不要重复说。",
       },
-    );
+    ).catch((caught) => {
+      // 服务说清了没有开始。
+      over();
+      throw caught;
+    });
     if (done === true) {
+      over();
       tell(said);
       return true;
     }
-    let doubted: Notice | undefined;
-    const look = async (): Promise<void> => {
-      let found: true | string | undefined;
-      let failed: unknown;
-      try {
-        found = await check();
-      } catch (caught) {
-        failed = caught;
-      }
-      // 上面的提示说的是同一件：查到了收走，没查出来的换成带缘由的。
-      sure.forget(of);
-      app.withdraw(doubted);
-      // 查的这会儿，从别处已经查清了。
-      if (!desk.pending(book).some((one) => one.task === task)) return;
-      if (found === true) later();
-      else if (found) missed(found);
-      else doubted = failCheck(app, failed, START_DOUBT, look);
-    };
-    desk.waitFor(book, {
-      task,
-      words: asked,
-      library: handed.library,
-      ...(writes && { writes }),
-      check: look,
+    mine.unanswered({
+      doubt: START_DOUBT,
+      hush: () => sure.forget(of),
+      known: (started) => (started ? later() : missed(none)),
+      dropped: () => missed(`没有查清就不查了，那一次可能已经开始了。${again}`),
     });
+    desk.waitFor(book, { start: mine, words: asked });
     if (rails[0]) {
       desk.say(rails[0], {
         from: "ai",
@@ -322,6 +322,7 @@ export function useActions() {
   /**
    * 让 AI 接着改，只改编辑看见的那一份 `at`：别处出了新的一版、在同一版上又改过，都不动。编辑自己接着
    * 改、刚存上的，算他看见的。
+   * `library` 是编辑看见它的时候是第几个书库：换过的，同一篇、同一个版号也可能是别的字。
    * 有没存成版的手改，先存成一版（FR-DOC-068），再照那一版开始；写完另出一版，原来的都不动。
    * 返回开始了没有；说不准的返回 `"unsure"`，后来查到没有开始再叫 `lost`；
    * 以前发过、要编辑同意重发的，返回这时那一篇到了哪一版：手改可能刚存成一版，再问、再开始都照它。
@@ -332,17 +333,18 @@ export function useActions() {
     at: DocumentAt,
     how: Revision,
     what: string,
+    library: number,
     resend: AttemptId[],
     lost: () => void,
   ): Promise<boolean | "unsure" | { resend: DocumentAt }> => {
     const { manuscript, document } = where;
+    const job = jobOf.revise(document);
+    if (blocked(job, document)) return false;
     // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
     const again =
       how.kind === "continue"
         ? "你说的还在，要改就再发一次。"
         : `要做就再点一次“${what}”。`;
-    // 从第一次读以前就认定是哪个书库：换过的，同一篇、同一个版号也可能是别的字。
-    const library = libraryOf(app);
     const sameBooks = (): boolean => {
       const changed = library !== libraryOf(app);
       if (!changed && !swapping(app)) return true;
@@ -356,6 +358,7 @@ export function useActions() {
     };
     let unconfirmed: DocumentAt | undefined;
     const done = await alone<true | "unsure">(document, document, async () => {
+      if (!sameBooks()) return false;
       let now = await latest(where, document);
       if (!now || !sameBooks()) return false;
       if (now.summary.writing) {
@@ -427,7 +430,7 @@ export function useActions() {
         return await start(
           where,
           request,
-          { said, asked, again },
+          { said, asked, again, job, what: `改“${title}”` },
           [document],
           resend,
           lost,
@@ -459,10 +462,8 @@ export function useActions() {
     resend: AttemptId[],
     lost: () => void,
   ): Promise<DocumentId | "unsure" | false> => {
-    if (desk.unsure(where.book, wanted.what)) {
-      refuse(unsureWords(wanted.what), from);
-      return false;
-    }
+    const job = jobOf.write(where.book, wanted.what);
+    if (blocked(job, from)) return false;
     const document = randomId<DocumentId>();
     if (asked) desk.say(document, { from: "me", text: asked });
     const said = `好，另写一篇${wantedWords(wanted)}，不动已有的。`;
@@ -474,7 +475,8 @@ export function useActions() {
           said,
           asked: `另写一篇${wantedWords(wanted)}${asked ? `，要求：${asked}` : ""}`,
           again: `你${asked ? "说" : "选"}的还在，要做就再来一次。`,
-          writes: wanted.what,
+          job,
+          what: `写${KINDS[wanted.what]}`,
         },
         from ? [from, document] : [document],
         resend,

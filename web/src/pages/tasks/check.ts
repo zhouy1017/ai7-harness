@@ -56,13 +56,13 @@ const UNKNOWN = new ServiceFailure({
   scope: "window",
 });
 
-/** 不经过写入器查的，没有查出来：照旧说还不知道，带上缘由，留着“查一下结果”。返回说的那一条。 */
-export const failCheck = (
+/** 不经过写入器说还不知道的，留着“查一下结果”。`why` 是没有查出来的缘由。返回说的那一条。 */
+export const stillUnknown = (
   app: App,
-  caught: unknown,
   doubt: string,
+  why: string,
   again: () => unknown,
-): Notice => app.fail(UNKNOWN, { check_result: again }, doubt + whyNot(caught));
+): Notice => app.fail(UNKNOWN, { check_result: again }, doubt + why);
 
 /** 交出去的那一件：哪本书、哪个任务、交的时候是第几个书库。 */
 export interface Handed {

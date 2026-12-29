@@ -54,11 +54,14 @@ interface Props {
   reviews: Got<Review>;
   brief: Got<BriefNow>;
   act: Act;
+  /** 上一次审阅、补查还占着，见 `tasks/starts.tsx`。 */
+  blocked: boolean;
   close: () => void;
 }
 
 export function StartBox(props: Props) {
-  const { session, preset, chapters, reviews, brief, act, close } = props;
+  const { session, preset, chapters, reviews, brief, act, blocked, close } =
+    props;
   const { manuscript, id: book, info } = useStore(session.book);
   const [range, setRange] = useState(preset.range);
   const [picked, setPicked] = useState<ChapterId[]>(preset.chapters ?? []);
@@ -361,7 +364,7 @@ export function StartBox(props: Props) {
           <button
             type="button"
             class="primary"
-            disabled={!ready || locked}
+            disabled={!ready || locked || blocked}
             onClick={go}
           >
             {range === "gaps" ? "开始补查" : "开始审阅"}

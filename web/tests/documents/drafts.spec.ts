@@ -632,8 +632,15 @@ test("两份“新建”都没有开始成：一份一份接着填，谁也不�
 }) => {
   await open(page);
   await hold(page, "tasks.start");
-  for (const [nth, text] of ["第一份", "第二份"].entries()) {
+  // 头一份没有回话以前，同一种的不能再叫写，两份写的不是一种。
+  for (const [nth, [what, text]] of (
+    [
+      ["新闻稿", "第一份"],
+      ["书讯", "第二份"],
+    ] as const
+  ).entries()) {
     await button(page, "新建").click();
+    await created(page).getByLabel(what, { exact: true }).check();
     await wish(page).fill(text);
     await created(page).getByRole("button", { name: "开始写" }).click();
     await expect.poll(() => calls(page, "tasks.start")).toHaveLength(nth + 1);
@@ -1157,21 +1164,31 @@ const slowRead = (page: Page, name: "tasks.one" | "documents.one") =>
     });
   }, name);
 
+/** 打开“新建”，选上写哪一种。 */
+async function startNew(page: Page, what: string): Promise<void> {
+  await button(page, "新建").click();
+  await created(page).getByLabel(what, { exact: true }).check();
+}
+const goOn = (page: Page) =>
+  created(page).getByRole("button", { name: "开始写" });
+/** 右栏里叫它另写一篇新闻稿。 */
+async function sayNew(page: Page): Promise<void> {
+  await swap(page);
+  await target(page, "另写一篇").click();
+  await say(page, "要突出校注");
+}
+
 test("“新建”开始了、回话没送到，接上以后自动查又断开：留着“查一下结果”，没查清不能再写一篇同样的", async ({
   page,
 }) => {
   await open(page);
   await openDoc(page, "新闻稿");
-  const startNew = async (what: string) => {
-    await button(page, "新建").click();
-    await created(page).getByLabel(what, { exact: true }).check();
-  };
   await page.evaluate(() => window.fake.hold("tasks.one"));
   await cutOff(
     page,
     "tasks.start",
     async () => {
-      await startNew("新闻稿");
+      await startNew(page, "新闻稿");
       await created(page).getByRole("button", { name: "开始写" }).click();
     },
     { landed: true },
@@ -1192,7 +1209,7 @@ test("“新建”开始了、回话没送到，接上以后自动查又断开�
   await expect(list(page)).toContainText("有没有开始还说不准：另写一篇新闻稿");
 
   // 同一种的不能再写一篇，别的照常。
-  await startNew("新闻稿");
+  await startNew(page, "新闻稿");
   const go = created(page).getByRole("button", { name: "开始写" });
   await expect(created(page)).toContainText("有没有开始还没查清");
   await expect(go).toBeDisabled();
@@ -1206,12 +1223,20 @@ test("“新建”开始了、回话没送到，接上以后自动查又断开�
   await expect(talk(page)).toContainText("有没有开始还没查清");
   await expect(chat(page)).toHaveValue("要突出校注");
   expect(await calls(page, "tasks.start")).toHaveLength(1);
+  // 拦下来的那句话自己带着“查一下结果”，只有这一个。
+  await expect(notice(page)).toContainText("先不能再来一次");
+  await expect(button(page, "查一下结果")).toHaveCount(1);
+  const looked = (await calls(page, "tasks.one")).length;
+  await button(page, "查一下结果").click();
+  await expect
+    .poll(async () => (await calls(page, "tasks.one")).length)
+    .toBeGreaterThan(looked);
 
   // 查清了：开始了，也就能再写。
   await page.evaluate(() => window.fake.release("tasks.one"));
   await expect(list(page)).not.toContainText("有没有开始还说不准");
   await expect(button(page, "查一下结果")).toHaveCount(0);
-  await startNew("新闻稿");
+  await startNew(page, "新闻稿");
   await expect(go).toBeEnabled();
   expect(await calls(page, "tasks.start")).toHaveLength(1);
 });
@@ -1272,3 +1297,280 @@ test("用我写的：替那边存版写下了、没有回音，查的时候没�
   expect(await calls(page, SAVE_VERSION)).toHaveLength(1);
   expect(await calls(page, "tasks.start")).toEqual([]);
 });
+
+for (const from of ["左栏新建", "右栏另写一篇"] as const) {
+  test(`叫写新闻稿的回话还在路上，从${from}再叫写一篇新闻稿：不发第二次；有了结果就能再写`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    await hold(page, "tasks.start", true);
+    await startNew(page, "新闻稿");
+    await goOn(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    const again = async () => {
+      if (from === "左栏新建") await startNew(page, "新闻稿");
+      else await sayNew(page);
+    };
+    await openDoc(page, "新闻稿");
+    await again();
+    if (from === "左栏新建") {
+      await expect(created(page)).toContainText("sample-small");
+      await expect(goOn(page)).toBeDisabled();
+      await expect(created(page)).toContainText("还在等回话");
+      // 别的照常。
+      await created(page).getByLabel("书讯", { exact: true }).check();
+      await expect(goOn(page)).toBeEnabled();
+      await created(page).getByLabel("新闻稿", { exact: true }).check();
+    } else {
+      await page.waitForTimeout(200);
+      expect(await calls(page, "tasks.start")).toHaveLength(1);
+      await expect(talk(page)).toContainText("还在等回话");
+      await expect(chat(page)).toHaveValue("要突出校注");
+    }
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate(() => window.fake.release("tasks.start"));
+    if (from === "左栏新建") {
+      await expect(goOn(page)).toBeEnabled();
+      await goOn(page).click();
+    } else {
+      await expect(async () => {
+        await chat(page).press("Enter");
+        expect(await calls(page, "tasks.start")).toHaveLength(2);
+      }).toPass();
+    }
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+  });
+}
+
+for (const [how, end] of [
+  ["没有办成", { result: "failed" }],
+  ["取消了", { result: "cancelled" }],
+  ["办成了", { result: "succeeded" }],
+] as const) {
+  for (const kind of ["backup.restore", "merge.apply"] as const) {
+    const done = end.result === "succeeded";
+    test(`叫写新闻稿没有回话，接着${kind === "merge.apply" ? "合并" : "恢复"}${how}、马上又断开重接：${done ? "书库换过了，能再写" : "换没换说不准，两处都不能再写一篇新闻稿，还能查"}`, async ({
+      page,
+    }) => {
+      await open(page);
+      await openDoc(page, "新闻稿");
+      await slowRead(page, "tasks.one");
+      await cutOff(
+        page,
+        "tasks.start",
+        async () => {
+          await startNew(page, "新闻稿");
+          await goOn(page).click();
+        },
+        { landed: true },
+      );
+      await expect(notice(page)).toContainText("还不知道 AI 开始了没有");
+      await page.evaluate(
+        ([name, result]) => {
+          const error = window.failure({
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 30000 },
+          }).error;
+          window.fake.operation("r", {
+            kind: { name },
+            status: {
+              state: "ended",
+              end: result === "failed" ? { result, error } : { result },
+            },
+          });
+        },
+        [kind, end.result] as const,
+      );
+      await page.waitForTimeout(50);
+      const epoch = await page.evaluate(() => window.fake.epoch);
+      await page.evaluate(() => window.fake.disconnect());
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const link = window.app.link.value;
+            return link.state === "ready" ? link.epoch : undefined;
+          }),
+        )
+        .not.toBe(epoch);
+      await openDoc(page, "新闻稿");
+      await startNew(page, "新闻稿");
+      if (done) {
+        await expect(goOn(page)).toBeEnabled();
+        return;
+      }
+      // 模型读到了，要是没有拦着，这时就能按。
+      await expect(created(page)).toContainText("sample-small");
+      await expect(goOn(page)).toBeDisabled();
+      await expect(created(page)).toContainText("先不能再来一次");
+      // 框里就能查，查不出来的缘由也写在框里。
+      await created(page).getByRole("button", { name: "查一下" }).click();
+      await expect(created(page)).toContainText("没有查出来");
+      await expect(goOn(page)).toBeDisabled();
+      await created(page).getByRole("button", { name: "取消" }).click();
+      await sayNew(page);
+      await expect(talk(page)).toContainText("先不能再来一次");
+      await expect(notice(page)).toContainText("先不能再来一次");
+      await button(page, "查一下结果").click();
+      await expect(notice(page)).toContainText("刚才查过，没有查出来");
+      await expect(button(page, "查一下结果")).toHaveCount(1);
+      // 角上那条说的是恢复、合并自己没有办成，不算；这一件的几处都不催着再做。
+      for (const place of [notice(page), talk(page), list(page)]) {
+        await expect(place).not.toContainText(/没有做|没有改动|再试一次/);
+      }
+      expect(await calls(page, "tasks.start")).toHaveLength(1);
+    });
+  }
+}
+
+test("拦下再写一篇的时候，眼前摆着的是另一件没有回音的事：两件的“查一下结果”都在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await slowRead(page, "tasks.one");
+  await cutOff(
+    page,
+    "tasks.start",
+    async () => {
+      await startNew(page, "新闻稿");
+      await goOn(page).click();
+    },
+    { landed: true },
+  );
+  await expect(notice(page)).toContainText("还不知道 AI 开始了没有");
+  await openDoc(page, "新闻稿");
+  await cutOff(page, "tasks.start", () => say(page, "短一点"), {
+    landed: true,
+  });
+  await expect(list(page).getByRole("button", { name: "查一下" })).toHaveCount(
+    2,
+  );
+  await sayNew(page);
+  await expect(notice(page)).toContainText("先不能再来一次");
+  const waiting = await page.evaluate(() =>
+    [window.app.notice.value, ...window.app.doubts.value].map((one) =>
+      one!.buttons.some(([name]) => name === "查一下结果"),
+    ),
+  );
+  expect(waiting).toEqual([true, true]);
+  expect(await calls(page, "tasks.start")).toHaveLength(2);
+});
+
+test("一直查不清的“新建”：“不查了”先说可能花两份钱，认了才放开；填过的还在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await slowRead(page, "tasks.one");
+  await cutOff(
+    page,
+    "tasks.start",
+    async () => {
+      await startNew(page, "新闻稿");
+      await wish(page).fill("五百字");
+      await goOn(page).click();
+    },
+    { landed: true },
+  );
+  await expect(notice(page)).toContainText("还不知道 AI 开始了没有");
+  // 收了提示、切页回来，都还拦着，还能查，也还有出路。
+  await lookFirst(page);
+  await button(page, "知道了").click();
+  await toManuscript(page);
+  await toDocuments(page);
+  await startNew(page, "新闻稿");
+  await expect(goOn(page)).toBeDisabled();
+  const drop = created(page).getByRole("button", { name: "不查了" });
+  await drop.click();
+  await expect(created(page)).toContainText("它可能已经开始了");
+  await expect(created(page)).toContainText("花两份钱");
+  await expect(goOn(page)).toBeDisabled();
+  await button(page, "再等等").click();
+  await expect(goOn(page)).toBeDisabled();
+  await drop.click();
+  await button(page, "认了，不查了").click();
+  await expect(goOn(page)).toBeEnabled();
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+  await expect(list(page)).not.toContainText("有没有开始还说不准");
+  await created(page).getByRole("button", { name: "取消" }).click();
+  await expect(button(page, "查一下结果")).toHaveCount(0);
+  await button(page, "新建").click();
+  await expect(wish(page)).toHaveValue("五百字");
+  await goOn(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+});
+
+test("叫它改没有查清：再说一句不发第二次，话还在；左栏“不查了”认了才放开", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await slowRead(page, "tasks.one");
+  await cutOff(page, "tasks.start", () => say(page, "短一点"), {
+    landed: false,
+  });
+  await expect(list(page)).toContainText("有没有开始还说不准");
+  await say(page, "再短一点");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+  await expect(talk(page)).toContainText("先不能再来一次");
+  await expect(chat(page)).toHaveValue("再短一点");
+  await expect(button(page, "查一下结果")).toHaveCount(1);
+  await list(page).getByRole("button", { name: "不查了" }).click();
+  await button(page, "认了，不查了").click();
+  await expect(list(page)).not.toContainText("有没有开始还说不准");
+  await expect(chat(page)).toHaveValue(/再短一点/);
+  await chat(page).press("Enter");
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+});
+
+/** 点开确认框。 */
+const asks: Record<string, (page: Page) => Promise<unknown>> = {
+  按改动更新: async (page) => {
+    await openDoc(page, "新闻稿（二）");
+    await button(page, "按改动更新另起一版").click();
+  },
+  整篇重写: async (page) => {
+    await openDoc(page, "新闻稿（二）");
+    await button(page, "整篇重写").click();
+  },
+  重发确认: async (page) => {
+    await openDoc(page, "新闻稿");
+    await say(page, "短一点");
+    await page.getByRole("dialog").getByRole("checkbox").check();
+  },
+};
+for (const [what, ask] of Object.entries(asks)) {
+  test(`${what}的确认框开着时恢复过备份，再点开始：不在换上来的库里开始，说清楚，话还在`, async ({
+    page,
+  }) => {
+    const resending = what === "重发确认";
+    await open(page, () => {});
+    if (resending) {
+      await page.evaluate(() => {
+        const { fake } = window;
+        const sample = fake.reply("tasks.preview", "sent_before_and_unknown");
+        fake.on("tasks.preview", () => ({ ...sample, review: null }));
+        fake.on("tasks.start", ({ resend }) => {
+          if (resend.length === 0) {
+            throw fake.refusal("TASK_REFUSED", "resend_unconfirmed");
+          }
+        });
+      });
+    }
+    await ask(page);
+    const go = page.getByRole("dialog").getByRole("button", { name: "开始" });
+    await expect(go).toBeEnabled();
+    const before = (await calls(page, "tasks.start")).length;
+    await page.evaluate(restoredOnce);
+    // 刚换过的那一会儿本来就不让开始，等它过去。
+    await page.waitForTimeout(1000);
+    await go.click();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "tasks.start")).toHaveLength(before);
+    await expect(notice(page)).toContainText("恢复或者合并过备份");
+    await expect(talk(page)).toContainText("AI 没有开始改");
+    if (resending) await expect(chat(page)).toHaveValue("短一点");
+  });
+}

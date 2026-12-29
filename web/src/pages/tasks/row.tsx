@@ -44,6 +44,8 @@ export interface RowProps {
   /** 这个任务有一步正在办，或者清单上刚办完一步。 */
   busy: boolean;
   offline: boolean;
+  /** 上一次补查、审阅还占着，不能再补查。 */
+  blocked: boolean;
   open: boolean;
   onToggle: () => void;
   onAct: (task: TaskSummary, action: TaskAction) => void;
@@ -54,6 +56,7 @@ export function Row({
   read,
   busy,
   offline,
+  blocked,
   open,
   onToggle,
   onAct,
@@ -119,7 +122,7 @@ export function Row({
               disabled={
                 action === "set_up_model" || action === "see_result"
                   ? false
-                  : busy || offline
+                  : busy || offline || (blocked && action === "fill_gaps")
               }
               onClick={() => onAct(task, action)}
             >

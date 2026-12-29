@@ -702,3 +702,44 @@ test("分页的清单：头一页先摆；读到一半没读成的摆出读到�
   await expect.poll(listed).toEqual(ids);
   expect(await reads()).toEqual([null, "2", "3", "3", "3"]);
 });
+
+for (const broken of [false, true]) {
+  test(`分页的清单：第二页还在路上时清单变了、通知没有到，${broken ? "核对头一页又没读成，能再试" : "自己从头再读"}，不一直停在没读全`, async ({
+    page,
+  }) => {
+    const ids = Array.from({ length: 9 }, (_, nth) => `n${nth}`);
+    await mount(page, {
+      findings: ids.map((id, nth) =>
+        finding(id, {
+          views: ["by_chapter"],
+          seen: { at: at("first-p2", nth, nth + 1), quote: "明" },
+        }),
+      ),
+      trouble: { paged: ["findings.page"], stuck: ["findings.page+"] },
+    });
+    await byChapter(page);
+    const reads = async () =>
+      (await sent(page, "findings.page")).map(({ params }) => params.after);
+    const count = page.getByRole("button", { name: /这一句 \d+ 条/ });
+    await expect(count).toHaveText(/这一句 3 条/);
+    await page.evaluate((broken) => {
+      window.fake.change("findings", "first", false);
+      if (broken) window.trouble.broken = ["findings.page"];
+      window.unstick();
+    }, broken);
+    if (broken) {
+      const retry = page.getByRole("button", { name: "再试一次" }).first();
+      await expect(retry).toBeVisible();
+      await page.evaluate(() => {
+        window.trouble.broken = [];
+      });
+      await retry.click();
+    }
+    await expect(count).toHaveText([/这一句 7 条/, /这一句 2 条/]);
+    // 没有再变，不会一直重读。
+    await settle(page);
+    expect(await reads()).toEqual(
+      broken ? [null, "2", null, null, "2", "3"] : [null, "2", null, "2", "3"],
+    );
+  });
+}

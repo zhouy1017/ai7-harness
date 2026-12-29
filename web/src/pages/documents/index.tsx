@@ -23,6 +23,8 @@ import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
+import { Drop, jobOf } from "../tasks/starts";
+import { libraryOf } from "../tasks/swaps";
 import { useWhole } from "../versions/reading";
 import { useActions } from "./actions";
 import type { Jump } from "./body";
@@ -179,6 +181,8 @@ export function Page({ session }: { session: Session }) {
     whole: string;
     name: string;
     how: Revision;
+    /** 打开时是第几个书库：换过的，框里写着的那一版就不是那边的了。 */
+    library: number;
   }>();
   const focus = useRef<"box" | "fields" | undefined>(undefined);
   const unstarted = desk.unstarted(book).length;
@@ -192,8 +196,10 @@ export function Page({ session }: { session: Session }) {
   // 没有等到回话的，清单里看得出已经在写了，就不用编辑自己去查。
   const waiting = desk.pending(book);
   useEffect(() => {
-    for (const one of waiting) {
-      if (docs.some(({ writing }) => writing === one.task)) void one.check();
+    for (const { start } of waiting) {
+      if (docs.some(({ writing }) => writing === start.task)) {
+        void start.check();
+      }
     }
   }, [docs, waiting]);
   /** 现在开着哪一篇。等回话的时候编辑可能换了篇。 */
@@ -270,18 +276,24 @@ export function Page({ session }: { session: Session }) {
     document: target,
   });
 
-  const confirm = (target: DocumentSummary, how: Revision, name: string) => {
+  const confirm = (
+    target: DocumentSummary,
+    how: Revision,
+    name: string,
+    library: number,
+  ) => {
     // 手改刚存成一版的，清单还没有重读：照要改的那一版写。
     const now = docs.map((one) => (one.id === target.id ? target : one));
     const whole = callAll(now).get(target.id)?.whole ?? titleOf(target);
-    setConfirming({ doc: target, whole, name, how });
+    setConfirming({ doc: target, whole, name, how, library });
   };
 
-  /** 照编辑看见的那一篇那一版 `target` 改。 */
+  /** 照编辑看见的那一篇那一版 `target` 改。`library` 是他看见的时候是第几个书库。 */
   const revise = async (
     target: DocumentSummary,
     how: Revision,
     name: string,
+    library: number,
     resend: AttemptId[] = [],
   ) => {
     setView(undefined);
@@ -296,11 +308,14 @@ export function Page({ session }: { session: Session }) {
       target.at,
       how,
       asked === undefined ? name : `改：${asked}`,
+      library,
       resend,
       back,
     );
     const resending = typeof done === "object";
-    if (resending) confirm({ ...target, at: done.resend }, how, name);
+    if (resending) {
+      confirm({ ...target, at: done.resend }, how, name, library);
+    }
     if (!done || resending) back();
     else if (asked !== undefined) desk.sent(target.id, asked);
   };
@@ -403,6 +418,7 @@ export function Page({ session }: { session: Session }) {
       { ...target, at: seenAt(target) },
       { kind: "continue", asked: text },
       "接着改这一篇",
+      libraryOf(app),
     );
   };
 
@@ -502,12 +518,13 @@ export function Page({ session }: { session: Session }) {
             上回“新建”里填的没有开始写，还留着。点“新建”接着填。
           </p>
         )}
-        {waiting.map((one) => (
-          <p key={one.task} role="status">
-            有没有开始还说不准：{one.words}
-            <button type="button" onClick={() => void one.check()}>
+        {waiting.map(({ start, words }) => (
+          <p key={start.task} role="status">
+            有没有开始还说不准：{words}
+            <button type="button" onClick={() => void start.check()}>
               查一下
             </button>
+            <Drop onDrop={() => start.drop()} />
           </p>
         ))}
         {list.error && <ReadFailed op={op} error={list.error} />}
@@ -580,7 +597,7 @@ export function Page({ session }: { session: Session }) {
             onRail={setRail}
             onLook={(wanted) => look(doc.id, wanted, true)}
             onRevise={(name, how) =>
-              confirm({ ...doc, at: seenAt(doc) }, how, name)
+              confirm({ ...doc, at: seenAt(doc) }, how, name, libraryOf(app))
             }
             onScore={(at, change, what, later) =>
               void actions.score(where(doc.id), at, change, what, later)
@@ -647,7 +664,7 @@ export function Page({ session }: { session: Session }) {
         <NewDocument
           manuscript={manuscript}
           filling={creating}
-          unsure={desk.unsure(book, creating.wanted.what)}
+          job={jobOf.write(book, creating.wanted.what)}
           onChange={(next) => desk.creating(book).set(next)}
           onClose={() => desk.closeNew(book)}
           onLeave={() => desk.leaveNew(book)}
@@ -663,9 +680,16 @@ export function Page({ session }: { session: Session }) {
           name={confirming.name}
           whole={confirming.whole}
           request={request(confirming.doc, confirming.how)}
+          job={jobOf.revise(confirming.doc.id)}
           onClose={() => setConfirming(undefined)}
           onStart={(resend) =>
-            void revise(confirming.doc, confirming.how, confirming.name, resend)
+            void revise(
+              confirming.doc,
+              confirming.how,
+              confirming.name,
+              confirming.library,
+              resend,
+            )
           }
         />
       )}

@@ -443,12 +443,21 @@ test("开始交出去了还没回话，又点了一处缺口：换过来的框�
 
 for (const [how, quit] of [
   [
-    "关了框",
-    (page: Page) => dialog(page).getByRole("button", { name: "关掉" }).click(),
+    "关了框，再点“不查了”",
+    async (page: Page) => {
+      // 收了框不等于不要了：开始了没有还不知道，不能再开始一次。
+      await dialog(page).getByRole("button", { name: "关掉" }).click();
+      await expect(button(page, "查一下结果")).toBeVisible();
+      await button(page, "开始审阅").click();
+      await expect(
+        dialog(page).getByRole("button", { name: "开始审阅" }),
+      ).toBeDisabled();
+      await button(page, "不查了").click();
+    },
   ],
   ["点“不查了”", (page: Page) => button(page, "不查了").click()],
 ] as const) {
-  test(`还不知道开始了没有，${how}：查结果的按钮收走，能重新开始，只再交一次`, async ({
+  test(`还不知道开始了没有，${how}：认了可能花两份钱，查结果的按钮才收走，能重新开始，只再交一次`, async ({
     page,
   }) => {
     await mount(page, { tasks: [] });
@@ -461,6 +470,9 @@ for (const [how, quit] of [
     await page.evaluate(() => window.fake.disconnect());
     await expect(button(page, "查一下结果")).toBeVisible();
     await quit(page);
+    await expect(page.getByText("花两份钱")).toBeVisible();
+    await expect(button(page, "查一下结果")).toBeVisible();
+    await button(page, "认了，不查了").click();
     await expect(page.getByText("还不知道办成没有")).toHaveCount(0);
     // 留着它，重新开始以后再点，头一次的也会交下去，一本书就开了两个审阅。
     await expect(button(page, "查一下结果")).toHaveCount(0);
@@ -1875,3 +1887,42 @@ for (const [what, kind, restored] of [
     expect(await sent(page, "tasks.start")).toHaveLength(1);
   });
 }
+
+test("在审阅页开始、没有查清：到任务页也不能给这本书补查，两页都还能查", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [{ ...task, actions: ["fill_gaps"] }] });
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start", { answered: true });
+    window.fake.on("tasks.one", () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  });
+  await button(page, "开始审阅").click();
+  await dialog(page).getByRole("button", { name: "开始审阅" }).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  await expect(button(page, "查一下结果")).toBeVisible();
+  await page.evaluate(() => window.app.go({ page: "tasks" }));
+  await expect(button(page, "补查没查到的")).toBeDisabled();
+  const held = page.getByRole("status").filter({ hasText: "先不能再来一次" });
+  await held.getByRole("button", { name: "查一下" }).click();
+  await expect(held).toContainText("刚才查过，没有查出来");
+  // 查清了没有开始：两页都放开。
+  await page.evaluate(() =>
+    window.fake.on("tasks.one", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+    }),
+  );
+  await held.getByRole("button", { name: "查一下" }).click();
+  await expect(page.getByText("审阅没有开始")).toBeVisible();
+  await expect(button(page, "补查没查到的")).toBeEnabled();
+  await expect(button(page, "查一下结果")).toHaveCount(0);
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
+});

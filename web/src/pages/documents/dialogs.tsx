@@ -12,8 +12,9 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
+import { Blocked, useStarts } from "../tasks/starts";
 import type { Filling, Written } from "./desk";
-import { unsureWords, WantedFields } from "./wanted";
+import { WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
 
@@ -49,13 +50,16 @@ function Dialog({
   );
 }
 
-/** 用哪个模型、缺什么、以前发过没有。`ready` 是能不能开始。 */
-function useCheck(manuscript: ManuscriptId, request: TaskRequest) {
+/**
+ * 用哪个模型、缺什么、以前发过没有，同样的一件（`job`）是不是还占着。`ready` 是能不能开始。
+ */
+function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
   const op = {
     name: "tasks.preview",
     params: { manuscript, request },
   } as const;
   const { value, error } = useRead(op);
+  const before = useStarts().blocking(job);
   const attempts: AttemptId[] =
     value?.unknown.map(({ attempt }) => attempt) ?? [];
   // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
@@ -64,18 +68,22 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest) {
   const agreed = agreedTo === asked;
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
-  const ready = !!value && !short && (attempts.length === 0 || agreed);
+  const ready =
+    !!value && !short && !before && (attempts.length === 0 || agreed);
   return {
     ready,
     resend: attempts,
     node: (
-      <Seen
-        preview={value}
-        short={short}
-        agreed={agreed}
-        onAgree={(yes) => setAgreedTo(yes ? asked : undefined)}
-        failed={error && <ReadFailed op={op} error={error} />}
-      />
+      <>
+        <Seen
+          preview={value}
+          short={short}
+          agreed={agreed}
+          onAgree={(yes) => setAgreedTo(yes ? asked : undefined)}
+          failed={error && <ReadFailed op={op} error={error} />}
+        />
+        {before && <Blocked key={before.task} start={before} />}
+      </>
     ),
   };
 }
@@ -133,6 +141,7 @@ export function ConfirmRevise({
   name,
   whole,
   request,
+  job,
   onClose,
   onStart,
 }: {
@@ -142,10 +151,12 @@ export function ConfirmRevise({
   /** 哪一篇哪一版。 */
   whole: string;
   request: TaskRequest;
+  /** 见 `jobOf`。 */
+  job: string;
   onClose: () => void;
   onStart: (resend: AttemptId[]) => void;
 }) {
-  const check = useCheck(manuscript, request);
+  const check = useCheck(manuscript, request, job);
   return (
     <Dialog label={name} onClose={onClose}>
       <p>范围：{whole}。写完另起一版，原来的各版不动。</p>
@@ -174,7 +185,7 @@ export function ConfirmRevise({
 export function NewDocument({
   manuscript,
   filling,
-  unsure,
+  job,
   onChange,
   onClose,
   onLeave,
@@ -182,8 +193,8 @@ export function NewDocument({
 }: {
   manuscript: ManuscriptId;
   filling: Filling;
-  /** 叫写过这一种，有没有开始还没查清。 */
-  unsure: boolean;
+  /** 见 `jobOf`。 */
+  job: string;
   onChange: (filling: Filling) => void;
   onClose: () => void;
   onLeave: () => void;
@@ -192,13 +203,14 @@ export function NewDocument({
   const { wanted, asked, again } = filling;
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
-  const check = useCheck(manuscript, {
+  const request = {
     kind: "write",
     document,
     ...wanted,
     audience: null,
     asked: null,
-  });
+  } as const;
+  const check = useCheck(manuscript, request, job);
   return (
     <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
       {again && <p>上回没有开始写，填的都还在。</p>}
@@ -221,7 +233,6 @@ export function NewDocument({
         />
       </label>
       {check.node}
-      {unsure && <p role="status">{unsureWords(wanted.what)}</p>}
       <footer>
         <button type="button" onClick={onClose}>
           取消
@@ -229,7 +240,7 @@ export function NewDocument({
         <button
           type="button"
           class="primary"
-          disabled={!check.ready || unsure}
+          disabled={!check.ready}
           onClick={() => onStart({ wanted, asked: asked.trim() }, check.resend)}
         >
           开始写

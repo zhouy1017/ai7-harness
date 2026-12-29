@@ -1107,7 +1107,9 @@ test("审阅页刚隐藏就收到第二页：回来之前不追问第三页", as
   expect(await cursors()).toEqual([null, "2", "2", "3"]);
 });
 
-test("往下读的途中变了：不把两份拼在一起", async ({ page }) => {
+test("往下读的途中变了：不把两份拼在一起，通知没有到也自己从头再读", async ({
+  page,
+}) => {
   await mount(page, {
     trouble: { paged: ["coverage.chapters"], stuck: ["coverage.chapters+"] },
   });
@@ -1118,9 +1120,9 @@ test("往下读的途中变了：不把两份拼在一起", async ({ page }) => 
     window.fake.change("findings", "first", false);
   });
   await unstick(page);
-  await settle(page);
-  await expect(headTitle(page)).toContainText("各章还在读，读到的 1 章里");
+  await expect(headTitle(page)).toHaveText("已审 0 / 2 章 · 停在《二　渡口》");
   await change(page, "findings");
+  await settle(page);
   await expect(headTitle(page)).toHaveText("已审 0 / 2 章 · 停在《二　渡口》");
 });
 

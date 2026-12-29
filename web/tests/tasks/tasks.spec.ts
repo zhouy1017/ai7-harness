@@ -1604,3 +1604,60 @@ for (const [when, state] of [
     await onlyOnce(page);
   });
 }
+
+test("补查没有查清：收了提示、切页回来都不能再补查，还能查；“不查了”认了才放开", async ({
+  page,
+}) => {
+  const fill = card(page, "审到一半的审阅").getByRole("button", {
+    name: "补查没查到的",
+  });
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start", { answered: true });
+    window.fake.on("tasks.one", () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  });
+  await fill.click();
+  await dialog(page).getByRole("button", { name: "开始补查" }).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  // 回话还在路上。
+  await expect(fill).toBeDisabled();
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  const notice = page.getByRole("alert");
+  const look = notice.getByRole("button", { name: "查一下结果" });
+  await expect(look).toBeVisible();
+  await page.mouse.move(0, 0);
+  await look.click();
+  await expect(notice).toContainText("刚才查过，没有查出来");
+  await expect(fill).toBeDisabled();
+  await notice.getByRole("button", { name: "知道了" }).click();
+  await page.evaluate(() => window.app.go({ page: "settings" }));
+  await page.evaluate(() => window.app.go({ page: "tasks" }));
+  // 刚办完一步，清单上的按钮都要缓一会儿，等它过去再看。
+  await page.waitForTimeout(800);
+  await expect(fill).toBeDisabled();
+  // 别的照常。
+  await expect(
+    card(page, "审到一半的审阅").getByRole("button", { name: "去这本书" }),
+  ).toBeEnabled();
+  const held = page.getByRole("status").filter({ hasText: "先不能再来一次" });
+  await held.getByRole("button", { name: "查一下" }).click();
+  await expect(held).toContainText("刚才查过，没有查出来");
+  await expect(look).toBeVisible();
+  await held.getByRole("button", { name: "不查了" }).click();
+  await expect(held).toContainText("花两份钱");
+  await expect(fill).toBeDisabled();
+  await held.getByRole("button", { name: "认了，不查了" }).click();
+  await expect(held).toHaveCount(0);
+  await expect(look).toHaveCount(0);
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+  await fill.click();
+  await dialog(page).getByRole("button", { name: "开始补查" }).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+});

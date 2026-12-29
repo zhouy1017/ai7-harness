@@ -499,3 +499,25 @@ test("有填了没有定下的分：先不让重写评语，说清为什么；�
   await expect(item(page, "主题")).toContainText("主题：16.5 / 20");
   await expect(item(page, "主题")).toContainText("编辑定的分");
 });
+
+test("只重写评语的确认框开着时恢复过备份，再点开始：不在换上来的库里开始，说清楚", async ({
+  page,
+}) => {
+  await report(page);
+  await button(page, "只重写评语").click();
+  const go = page.getByRole("dialog").getByRole("button", { name: "开始" });
+  await expect(go).toBeEnabled();
+  await page.evaluate(() =>
+    window.fake.operation("r", {
+      kind: { name: "backup.restore" },
+      status: { state: "ended", end: { result: "succeeded" } },
+    }),
+  );
+  // 刚换过的那一会儿本来就不让开始，等它过去。
+  await page.waitForTimeout(1000);
+  await go.click();
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await expect(notice(page)).toContainText("恢复或者合并过备份");
+  await expect(notice(page)).toContainText("再点一次“只重写评语”");
+});

@@ -9,7 +9,7 @@ import type { TaskId } from "../../generated/TaskId";
 import type { App } from "../../shell/app";
 import { Held } from "../../shell/held";
 import { Store } from "../../shell/store";
-import { libraryOf } from "../tasks/swaps";
+import type { Start } from "../tasks/starts";
 import { HandEdits } from "./edits";
 import type { Doubt } from "./intent";
 
@@ -45,15 +45,9 @@ const isBlank = ({ wanted, asked }: Written): boolean =>
 
 /** 叫 AI 写、改，没有等到回话的：有没有开始还说不准，查清以前一直写着。 */
 export interface Pending {
-  task: TaskId;
+  start: Start;
   /** 叫它做的是什么，编辑提的要求也在里面。 */
   words: string;
-  /** 交出去时是第几个书库。 */
-  library: number;
-  /** 另写一篇的，写的是哪一种。 */
-  writes?: DocumentKind;
-  /** 查一下。只看，不会再开始一次。 */
-  check: () => Promise<void>;
 }
 
 /** 追问里能点的一样。按钮上的字由画的时候照清单现写，写着的是哪一版，做的就是哪一版。 */
@@ -294,7 +288,7 @@ export class Desk {
       const route = { page: "documents", book } as const;
       one = new Held<readonly Pending[]>(this.app, { route }, (all) => [
         "叫 AI 写、还没查清开始了没有的那句话",
-        all.map(({ task }) => task),
+        all.map(({ start }) => start.task),
       ]);
       this.#pending.set(book, one);
     }
@@ -305,24 +299,14 @@ export class Desk {
     return this.#waiting(book).value ?? [];
   }
 
-  /**
-   * 叫写过这一种、有没有开始还没查清：这时再叫写一篇，可能写两遍、花两份钱。换过书库的查不清了，不拦着。
-   */
-  unsure(book: BookId, what: DocumentKind): boolean {
-    const library = libraryOf(this.app);
-    return this.pending(book).some(
-      (one) => one.writes === what && one.library === library,
-    );
-  }
-
   waitFor(book: BookId, one: Pending): void {
     this.#waiting(book).set([...this.pending(book), one]);
     this.#changed();
   }
 
-  /** 查清了：开始了，或者没有开始、话还给编辑了。 */
-  settled(book: BookId, task: TaskId): void {
-    const rest = this.pending(book).filter((one) => one.task !== task);
+  /** 不用再等了：查清了，或者编辑不查了。 */
+  settled(book: BookId, start: Start): void {
+    const rest = this.pending(book).filter((one) => one.start !== start);
     if (rest.length > 0) this.#waiting(book).set(rest);
     else this.#waiting(book).stored();
     this.#changed();

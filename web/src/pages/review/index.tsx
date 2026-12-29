@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import type { FindingFilter } from "../../generated/FindingFilter";
 import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
+import { Blocked, Drop, jobOf, useStarts } from "../tasks/starts";
 import { useAct } from "./act";
 import { CoverageTab } from "./coverage";
 import { EVERY_MARK } from "./entries";
@@ -60,6 +61,9 @@ export function Page({ session }: { session: Session }) {
     },
   });
 
+  /** 上一次开始还占着：可能是在任务页补查的，也可能是换书以前交的。 */
+  const before = useStarts().blocking(jobOf.review(manuscript));
+
   return (
     <div class="ai7-sheet ai7-review">
       <Head
@@ -77,10 +81,17 @@ export function Page({ session }: { session: Session }) {
           <button type="button" onClick={() => act.check()}>
             查一下
           </button>
-          <button type="button" onClick={() => act.drop()}>
-            不查了
-          </button>
+          {act.costs() ? (
+            <Drop onDrop={() => act.drop()} />
+          ) : (
+            <button type="button" onClick={() => act.drop()}>
+              不查了
+            </button>
+          )}
         </p>
+      )}
+      {act.state === "idle" && before && (
+        <Blocked key={before.task} start={before} />
       )}
       {start && (
         <StartBox
@@ -91,8 +102,10 @@ export function Page({ session }: { session: Session }) {
           reviews={reviews}
           brief={brief}
           act={act}
+          blocked={!!before}
           close={() => {
-            if (act.state === "unsure") act.drop();
+            // 开始了没有还不知道的，收了框也不放开，上面一直写着。
+            if (act.state === "unsure" && !act.costs()) act.drop();
             setStart(undefined);
           }}
         />
