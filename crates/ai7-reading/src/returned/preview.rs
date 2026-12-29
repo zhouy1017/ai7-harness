@@ -15,6 +15,18 @@ use super::{
 };
 
 const LIMIT: usize = 10;
+/// 消失的旧段够这么多，而且不少于有字旧段的五分之一，才算大段删稿。短稿删几段一眼就能看完，不另推荐。
+const CUT: usize = 10;
+const CUT_SHARE: usize = 5;
+
+/// 推荐另存的原因，两项可以同时成立。页面要对编辑说明是哪一种。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VersionReasons {
+    /// 已确认的和还没确认的合计超过十次。
+    pub questions: bool,
+    /// 旧稿大段不见了。疑问再少，也不说明剩下的都认对了。
+    pub removed: bool,
+}
 
 /// 序号指向本次对回结果中的原项，不另抄一份原文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -203,7 +215,25 @@ impl<'a> Preview<'a> {
     }
     /// 已经操作过的也算在内。只推荐，不改变路径或旧记录。
     pub fn recommend_version(&self) -> bool {
-        self.operations() + self.questions.len() > LIMIT
+        let why = self.version_reasons();
+        why.questions || why.removed
+    }
+    pub fn version_reasons(&self) -> VersionReasons {
+        let written = |i: usize| !self.input.old[i].text.trim().is_empty();
+        let total = (0..self.input.old.len()).filter(|&i| written(i)).count();
+        // 待核、挪动和拆并的都还有去向，不在此列。编辑确认已删的也是删稿。
+        let gone = self
+            .pairing
+            .links()
+            .iter()
+            .filter(|l| l.kind == ai7_text::LinkKind::Removed)
+            .flat_map(|l| &l.old)
+            .filter(|&&i| written(i))
+            .count();
+        VersionReasons {
+            questions: self.operations() + self.questions.len() > LIMIT,
+            removed: gone >= CUT && gone * CUT_SHARE >= total,
+        }
     }
     /// 仅表示正文已经能定稿，和标记是否对回、模型产物是否能沿用无关。
     pub fn ready(&self) -> bool {

@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "novels"))
-from benchmark import audit, copy_errors, difference
+from benchmark import audit, copy_errors, difference, offers
 
 
 def pack(entries):
@@ -62,6 +62,16 @@ class Difference(unittest.TestCase):
                     (3, 1, [0], [0, 1]), (1, 1, [1], [4]), (5, 0, [2], [3, 5]),
                     (1, 0, [3], [6]), (7, 0, [], [2])])
         self.assertEqual(copy_errors(raw), {"deleted": [0], "surviving": [1]})
+
+    def test_a_cut_is_offered_once_and_only_past_both_limits(self):
+        def row(groups, removed, missed, old, blank=0, wrong=0):
+            return dict(groups=groups, removed=removed, missed_delete=missed, old=old,
+                        blank=blank, wrong=wrong, ghost=0)
+        rows = [row(11, 40, 0, 50, wrong=2), row(10, 9, 1, 50, wrong=3), row(0, 9, 0, 9),
+                row(0, 10, 0, 51, wrong=1), row(0, 10, 0, 51, blank=1)]
+        self.assertEqual(offers(rows), {
+            "rounds": {"questions": 1, "cut_only": 2, "neither": 2},
+            "wrong": {"questions": 2, "cut_only": 3, "neither": 1}})
 
     def test_a_blank_follows_its_neighbor(self):
         result = self.check_change(

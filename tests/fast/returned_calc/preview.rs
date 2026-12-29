@@ -5,7 +5,7 @@ use super::support::*;
 use ai7_docx::{export::comment_digest, model::Document};
 use ai7_protocol::ids::MarkId;
 use ai7_reading::returned::{
-    Chapter, Draft, Input, Issue, OldParagraph, Place, Preview, RevisionOrigin,
+    Chapter, Draft, Input, Issue, OldParagraph, Place, Preview, RevisionOrigin, VersionReasons,
 };
 
 fn with_book(case: &Case, doc: &Document, check: impl FnOnce(&[OldParagraph<'_>], &Draft<'_>)) {
@@ -141,6 +141,120 @@ fn the_eleventh_decision_only_recommends_the_alternative() {
             assert_eq!(p.recommend_version(), n == 11);
             assert!(matches!(p.report().held[0].place, Place::Relocate { .. }));
         })
+    }
+}
+
+/// 每段用字都不相同，去向只有一种解释。
+fn unlike(n: usize) -> Vec<String> {
+    (0..n as u32)
+        .map(|i| {
+            (0..24)
+                .map(|k| char::from_u32(0x4e00 + i * 24 + k).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+fn reasons(old: &[String], new: &[String], marks: usize) -> (VersionReasons, bool, usize) {
+    let mut case = Case::new(&old.iter().map(String::as_str).collect::<Vec<_>>());
+    for i in 0..marks {
+        let word: String = old[i].chars().skip(8).take(3).collect();
+        case.held
+            .push(held(MarkId::random(), span(case.ids[i], &old[i], &word)));
+    }
+    let doc = document(&new.iter().map(|s| vec![t(s)]).collect::<Vec<_>>(), vec![]);
+    let mut seen = None;
+    with_book(&case, &doc, |old, draft| {
+        let p = preview(&case, old, draft);
+        // 只推荐。正文没有疑问，两条路都还能走，也没有替编辑作任何决定。
+        assert!(p.ready() && p.operations() == 0);
+        seen = Some((
+            p.version_reasons(),
+            p.recommend_version(),
+            p.questions().len(),
+        ));
+    });
+    seen.unwrap()
+}
+
+#[test]
+fn a_large_cut_recommends_a_new_version_even_without_questions() {
+    // 至少十段，且不少于有字旧段的五分之一。两条都要满足。
+    for (total, cut, expected) in [
+        (50, 10, true),
+        (50, 9, false),
+        (51, 10, false),
+        (60, 11, false),
+        (60, 12, true),
+        (9, 8, false),
+        (12, 12, true),
+        (200, 180, true),
+    ] {
+        let old = unlike(total);
+        let (why, recommended, questions) = reasons(&old, &old[cut..], 0);
+        assert_eq!(questions, 0, "{total} {cut}");
+        assert_eq!(
+            why,
+            VersionReasons {
+                questions: false,
+                removed: expected
+            },
+            "{total} {cut}"
+        );
+        assert_eq!(recommended, expected);
+    }
+}
+
+#[test]
+fn blank_moved_joined_and_rewritten_paragraphs_are_not_a_cut() {
+    let old = unlike(50);
+    // 空段既不凑成删稿，也不冲淡比例。
+    let mut spaced: Vec<_> = old.iter().flat_map(|s| [s.clone(), "　".into()]).collect();
+    let few: Vec<_> = old[9..].to_vec();
+    assert!(!reasons(&spaced, &few, 0).0.removed);
+    assert!(reasons(&spaced, &old[10..], 0).0.removed);
+    spaced.retain(|s| !s.trim().is_empty());
+    assert_eq!(spaced, old);
+
+    let mut moved = old.clone();
+    moved.rotate_left(20);
+    let joined: Vec<_> = old.chunks(2).map(|c| c.concat()).collect();
+    let split: Vec<String> = old
+        .iter()
+        .flat_map(|s| {
+            let c: Vec<_> = s.chars().collect();
+            [c[..12].iter().collect(), c[12..].iter().collect()]
+        })
+        .collect();
+    let edited: Vec<_> = old
+        .iter()
+        .map(|s| s.chars().skip(1).chain(['。']).collect())
+        .collect();
+    let mut added = old.clone();
+    added.extend(unlike(90).drain(50..));
+    for new in [&old, &moved, &joined, &split, &edited, &added] {
+        let (why, recommended, _) = reasons(&old, new, 0);
+        assert_eq!(why, VersionReasons::default());
+        assert!(!recommended);
+    }
+}
+
+#[test]
+fn both_reasons_are_reported_separately() {
+    let old = unlike(60);
+    let change = |new: &mut Vec<String>, n: usize| {
+        for s in new.iter_mut().take(n) {
+            let word: String = s.chars().skip(8).take(3).collect();
+            *s = s.replace(&word, "渔舟");
+        }
+    };
+    for (marks, cut) in [(11, 0), (11, 12), (10, 12), (10, 0)] {
+        let mut new = old[..60 - cut].to_vec();
+        change(&mut new, marks);
+        let (why, recommended, questions) = reasons(&old, &new, marks);
+        assert_eq!(questions, marks);
+        assert_eq!((why.questions, why.removed), (marks > 10, cut > 0));
+        assert_eq!(recommended, marks > 10 || cut > 0);
     }
 }
 
