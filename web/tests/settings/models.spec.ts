@@ -61,7 +61,8 @@ test("搜一家，两区一起筛", async ({ page }) => {
   await expect(region(page, "用密钥接入")).toContainText("没有叫这个名字的");
 });
 
-test("改设置没收到回话：不说成功，编辑点“查一下结果”才再交，用同一个写入号", async ({
+// 第 245 条起，“查一下结果”只读不写。以前这一条测的是拿同一个写入号再交一次。
+test("改设置没收到回话：不说成功，“查一下结果”只看不写，没改成的由编辑再点", async ({
   page,
 }) => {
   await openSettings(page);
@@ -84,10 +85,12 @@ test("改设置没收到回话：不说成功，编辑点“查一下结果”�
     );
   expect(await count()).toHaveLength(1);
   await button(page, "查一下结果").click();
+  await expect(page.locator(".ai7-notice")).toContainText("没有改成");
+  await expect(auto).not.toBeChecked();
+  expect(await count()).toHaveLength(1);
+  await auto.click();
   await expect(auto).toBeChecked();
-  const ids = await count();
-  expect(ids).toHaveLength(2);
-  expect(ids[1]).toBe(ids[0]);
+  expect(await count()).toHaveLength(2);
 });
 
 test("代理地址不对：填的留着，说下一步", async ({ page }) => {
@@ -210,16 +213,19 @@ test("代理：存的途中、断开以后接着写的都留着", async ({ page 
   await expect(box).toHaveValue("http://127.0.0.1:7890");
   await page.evaluate(() => window.fake.hold("settings.change"));
   await button(page, "保存代理").click();
+  // 刚存过一次，要先读一遍新的一版，才轮到交。
+  await expect.poll(() => sent(page, "settings.change")).toHaveLength(2);
   await page.evaluate(() => {
     window.fake.disconnect();
     window.fake.release("settings.change");
   });
   await expect(button(page, "查一下结果")).toBeVisible();
   await box.fill("http://127.0.0.1:1080");
-  const receipts = () => page.evaluate(() => window.fake.receipts.size);
+  // 第 245 条起，只读不写：没有写下，接着写的留着。
   await button(page, "查一下结果").click();
-  await expect.poll(receipts).toBe(2);
+  await expect(page.getByText("刚才那次没有存上")).toBeVisible();
   await page.waitForTimeout(200);
+  expect(await page.evaluate(() => window.fake.receipts.size)).toBe(1);
   await expect(box).toHaveValue("http://127.0.0.1:1080");
 });
 
@@ -279,4 +285,25 @@ test("离开很久、读过的被挤掉了：没存的代理和账号表单还�
     await page.evaluate((name) => window.fake.release(name), name);
     await kept();
   }
+});
+
+test("请求明细里任务清单没读成、有读不出来的：说一声，不当成没有任务", async ({
+  page,
+}) => {
+  await openSettings(page);
+  await page.evaluate(() => {
+    window.fake.on("tasks.page", ({ group }) => {
+      if (group === "running") {
+        throw window.fake.refusal("TASK_REFUSED", "no_model");
+      }
+      const unreadable = group === "finished" ? ["t1", "t2"] : [];
+      return { items: [], unreadable, next: null };
+    });
+  });
+  await page.getByRole("switch", { name: "开发者模式" }).click();
+  const sends = region(page, "请求明细");
+  await sends.getByLabel("哪一本书").selectOption({ label: "桂花巷" });
+  await expect(sends).toContainText("“正在做”的任务没有读全");
+  await expect(sends.getByRole("button", { name: "再试一次" })).toBeVisible();
+  await expect(sends).toContainText("“做完的”里有 2 个任务读不出来");
 });

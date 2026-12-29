@@ -1,140 +1,18 @@
 import { expect, type Page, test } from "@playwright/test";
+import {
+  button,
+  cut,
+  hold,
+  open,
+  openManuscript,
+  region,
+  release,
+  sent,
+  toKnowledge,
+  writeIds,
+} from "./open";
 
-// 本书简报、审阅标准、本书规则。
-
-const button = (page: Page, name: string) =>
-  page.getByRole("button", { name, exact: true });
-const region = (page: Page, name: string) =>
-  page.getByRole("region", { name, exact: true });
-const sent = (page: Page, name: string) =>
-  page.evaluate(
-    (name) =>
-      window.fake.calls
-        .filter((call) => call.op.name === name)
-        .map((call) => (call.op as { params?: any }).params),
-    name,
-  );
-
-async function open(
-  page: Page,
-  which: "nothing_written" | "standard_by_editor" | "only_the_standard",
-  { visit = true } = {},
-) {
-  await page.addInitScript((which) => {
-    window.beforeOpen = (fake) => {
-      // 一本书一份，照稿件号分；写的时候照协议核对看到的是哪一版。
-      const books = new Map<string, ReturnType<typeof make>>();
-      const make = () => ({
-        now: fake.reply("brief.read", which),
-        rules: fake.reply("rules.book", "empty").items,
-      });
-      const of = (manuscript: string) => {
-        if (!books.has(manuscript)) books.set(manuscript, make());
-        return books.get(manuscript)!;
-      };
-      const bookOf = (manuscript: string) =>
-        manuscript.replace("-manuscript", "");
-      const check = (manuscript: string, base: number) => {
-        const current = fake.version("rules", bookOf(manuscript));
-        if (base === current) return;
-        throw window.failure(
-          {
-            code: "EDIT_STALE",
-            reason: {
-              kind: "rules_changed",
-              base: base as never,
-              current: current as never,
-            },
-          },
-          { next: "refresh_compare", scope: "window" },
-        );
-      };
-      fake.on("brief.read", ({ manuscript }) => of(manuscript).now);
-      fake.on("rules.book", ({ manuscript }) => ({
-        items: of(manuscript).rules,
-        unreadable: [],
-        next: null,
-      }));
-      fake.on("brief.save", ({ manuscript, base, words }) => {
-        check(manuscript, base);
-        const { now } = of(manuscript);
-        Object.assign(now.brief, words);
-        now.saved_at = 1;
-      });
-      fake.on("brief.set_standard", ({ manuscript, base, standard }) => {
-        check(manuscript, base);
-        of(manuscript).now.brief.standard = standard;
-      });
-      fake.on("rules.save", ({ manuscript, base, rules }) => {
-        check(manuscript, base);
-        const book = of(manuscript);
-        for (const rule of rules) {
-          const at = book.rules.findIndex((one) => one.id === rule.id);
-          if (at < 0) book.rules = [...book.rules, rule];
-          else book.rules = book.rules.with(at, rule);
-        }
-      });
-      fake.on("rules.remove", ({ manuscript, base, rules }) => {
-        check(manuscript, base);
-        const book = of(manuscript);
-        book.rules = book.rules.filter((one) => !rules.includes(one.id));
-      });
-      for (const name of [
-        "brief.save",
-        "brief.set_standard",
-        "rules.save",
-        "rules.remove",
-      ] as const) {
-        fake.touches(name, ({ manuscript }) => [["rules", bookOf(manuscript)]]);
-      }
-    };
-  }, which);
-  await page.goto("/tests/support/app.html");
-  await expect(page.getByRole("status")).toHaveText("已保存");
-  if (!visit) return;
-  await page.evaluate(() => window.app.go({ page: "knowledge" }));
-  await expect(region(page, "审阅标准")).toBeVisible();
-}
-
-/** 从书库打开这本书的稿件。 */
-async function openManuscript(page: Page, title: string) {
-  await button(page, "书库").click();
-  await page
-    .getByRole("button", { name: new RegExp(title) })
-    .first()
-    .click();
-  await expect(
-    page.getByRole("heading", { name: title, level: 1 }),
-  ).toBeVisible();
-  await expect(page.getByRole("status")).toHaveText("已保存");
-}
-
-const toKnowledge = async (page: Page) => {
-  await page.evaluate(() => window.app.go({ page: "knowledge" }));
-  await expect(
-    page.getByRole("region", { name: "审阅标准", exact: true }),
-  ).toBeVisible();
-};
-
-const hold = (page: Page, name: "brief.save" | "rules.save") =>
-  page.evaluate((name) => window.fake.hold(name), name);
-const release = (
-  page: Page,
-  name: "brief.save" | "rules.save" | "brief.set_standard",
-) => page.evaluate((name) => window.fake.release(name), name);
-/** 没答就断开，再放行：这一次没有写下。 */
-const cut = (page: Page, name: "brief.save" | "rules.save") =>
-  page.evaluate((name) => {
-    window.fake.disconnect();
-    window.fake.release(name);
-  }, name);
-/** 交出去过的写入号。 */
-const writeIds = (page: Page) =>
-  page.evaluate(() =>
-    window.fake.calls.flatMap((call) =>
-      call.mode === "write" ? [call.write_id] : [],
-    ),
-  );
+// 本书简报、审阅标准、本书规则。没存的字怎么保管见 drafts.spec.ts。
 
 test("简报哪一项都可以不填；只填一项，别的交空", async ({ page }) => {
   await open(page, "nothing_written");
@@ -225,7 +103,11 @@ test("规则：加、停用、删；没存上时字还在", async ({ page }) => 
   await page.evaluate(() => window.fake.release("rules.save"));
   await expect(button(page, "查一下结果")).toBeVisible();
   await expect(rules.getByLabel("推荐写法")).toHaveValue("渡船");
+  // 第 245 条起，查一下结果只读不写：没有写下的由编辑自己再点。
   await button(page, "查一下结果").click();
+  await expect(rules).toContainText("刚才那次没有存上");
+  await expect(rules.getByLabel("推荐写法")).toHaveValue("渡船");
+  await button(page, "保存规则").click();
   const one = rules.getByRole("listitem", { name: "词表条目：渡船" });
   await expect(one).toContainText("不用：摆渡船、渡轮");
   await expect(rules.getByRole("form")).toHaveCount(0);
@@ -309,18 +191,20 @@ test("简报：断开后接着写，查一下结果不清掉；不自动重交",
   await page.waitForTimeout(200);
   expect(await writeIds(page)).toHaveLength(1);
   await page.getByLabel("作者风格禁区").fill("旧译名照原样");
+  // 第 245 条起，查一下结果只读不写：以前是拿同一个写入号再交一次。
   await button(page, "查一下结果").click();
-  // 答复回来以后再看。
-  await expect
-    .poll(() => page.evaluate(() => window.fake.receipts.size))
-    .toBe(1);
+  await expect(page.getByText("刚才那次没有存上")).toBeVisible();
   await page.waitForTimeout(200);
   await expect(button(page, "保存简报")).toBeEnabled();
   await expect(page.getByLabel("作者风格禁区")).toHaveValue("旧译名照原样");
   await expect(page.getByText("简报存好了。")).toHaveCount(0);
-  const ids = await writeIds(page);
-  expect(ids).toHaveLength(2);
-  expect(ids[1]).toBe(ids[0]);
+  expect(await writeIds(page)).toHaveLength(1);
+  await button(page, "保存简报").click();
+  await expect(page.getByText("简报存好了。")).toBeVisible();
+  expect((await sent(page, "brief.save")).at(-1)!.words).toMatchObject({
+    genre: "散文集",
+    protected_style: "旧译名照原样",
+  });
 });
 
 test("规则：存的途中接着写的，表单不关，下一次改同一条", async ({ page }) => {
@@ -366,12 +250,15 @@ test("规则：断开后接着写，查一下结果不关表单；不自动重�
   await page.waitForTimeout(200);
   expect(await writeIds(page)).toHaveLength(1);
   await rules.getByLabel("依据或说明").fill("作者来信要求");
+  // 第 245 条起，查一下结果只读不写：以前是拿同一个写入号再交一次。
   await button(page, "查一下结果").click();
-  await expect(rules.getByRole("listitem")).toContainText("对白不加引号");
+  await expect(rules).toContainText("刚才那次没有存上");
   await expect(rules.getByLabel("依据或说明")).toHaveValue("作者来信要求");
-  const ids = await writeIds(page);
-  expect(ids).toHaveLength(2);
-  expect(ids[1]).toBe(ids[0]);
+  await page.waitForTimeout(200);
+  expect(await writeIds(page)).toHaveLength(1);
+  await button(page, "保存规则").click();
+  await expect(rules.getByRole("listitem")).toContainText("对白不加引号");
+  await expect(rules.getByRole("listitem")).toContainText("作者来信要求");
 });
 
 test("规则：存的途中收起又开了一张，晚到的答复不关掉新的", async ({ page }) => {
@@ -587,9 +474,22 @@ test("只改某一部分的标准；不用我定的交空", async ({ page }) => 
   expect(one.manuscript).toBe("first-manuscript");
   expect(one.standard.book.set_by).toBe("ai7");
   expect(one.standard.parts[0].standard.set_by).toBe("editor");
+  // 先问一句再去掉。
   await button(page, "不用我定的，下次审阅让 AI7 重新判断").click();
+  expect(await sent(page, "brief.set_standard")).toHaveLength(1);
+  await button(page, "不用我定的").click();
   await expect(standard).toContainText("还没有定");
   expect((await sent(page, "brief.set_standard")).at(-1)!.standard).toBeNull();
+});
+
+test("改了档位，依据注明是 AI7 当时的", async ({ page }) => {
+  await open(page, "only_the_standard");
+  const whole = region(page, "审阅标准").getByRole("group").first();
+  await expect(whole).toContainText("依据：");
+  await expect(whole).not.toContainText("AI7 当时的依据：");
+  await whole.getByRole("radio", { checked: false }).first().click();
+  await expect(whole).toContainText("你定的");
+  await expect(whole).toContainText("AI7 当时的依据：");
 });
 
 /** 读上几百份别的东西，缓存里没人看的旧读数就被挤掉了（和在书库里一个字一个字地搜书一样）。 */
