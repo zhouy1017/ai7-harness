@@ -20,12 +20,13 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime, useRoutesMoved } from "../tasks/routes";
-import { gotOf, lookOf, useLibrary, useNow } from "../tasks/now";
+import { gotOf, lookOf, useEpoch, useLibrary, useNow } from "../tasks/now";
 import { useRenewed } from "../tasks/dialogs";
 import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
 import { isRestored, useSawRestored } from "../tasks/sawRestored";
 import {
   Blocked,
+  type Elsewhere,
   jobOf,
   useAgreed,
   useLook,
@@ -55,6 +56,18 @@ const RANGES: [Range, string, string][] = [
   ["continue", "续审", "接着做停下的那一次"],
 ];
 
+/** 等手头的字存好的时候，编辑认过的不算了：为什么没有交出去，接着怎么办。 */
+const STALE: Record<Elsewhere | "changed", string> = {
+  handed:
+    "同样的一件在别处交过，那一次可能已经开始了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
+  dropped:
+    "同样的一件在别处交过、又说了“不查了”，那一次可能已经开始了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
+  continued:
+    "这部稿件停下的任务在别处接着做了，你认过的那些可能已经发出去了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
+  changed:
+    "要做的变了，和你认过的不一样了，所以这次 AI 没有开始。看看现在的样子，重新勾过再点一次。",
+};
+
 /** 手头的字最多等这么久。 */
 const SETTLE_MS = 5_000;
 
@@ -81,8 +94,8 @@ export function StartBox(props: Props) {
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
   const [unsaved, setUnsaved] = useState(false);
-  /** 等存盘的时候，同样的一件在别处交过：交过，还是交过又说了“不查了”。 */
-  const [elsewhere, setElsewhere] = useState<"handed" | "dropped">();
+  /** 等存盘的时候，编辑认过的不算了，是哪一种。 */
+  const [stale, setStale] = useState<keyof typeof STALE>();
   const starts = useStarts();
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
@@ -148,6 +161,8 @@ export function StartBox(props: Props) {
   // 标准、方案、覆盖、这个审阅变了一样，或者刚办完一件事（改了标准，开始被拒绝），都要重算。
   // 别的任务往下走一步，任务那几组也会重读，不为它重算。
   const mine = JSON.stringify(inHand(reviews)?.value.task);
+  // 服务重新接上过也要重算，不等上面那几样先读回来：那以前旧的还能照着交。
+  const epoch = useEpoch();
   const preview = useFresh(
     request && !(library > 0 && unsettled)
       ? { name: "tasks.preview", params: { manuscript, request } }
@@ -161,6 +176,7 @@ export function StartBox(props: Props) {
       mine,
       act.settled,
       library,
+      epoch,
     ],
   );
   const seen = preview.state === "sure" ? preview.value : undefined;
@@ -188,6 +204,9 @@ export function StartBox(props: Props) {
     lookOf(seen, request, only),
   ]);
   const [allowed, allow] = useAgreed(look);
+  /** 眼前的。点下去以后还要等存盘，等到了拿它和点的时候那一份比。 */
+  const latest = useRef(look);
+  latest.current = look;
   const routesMoved = useRoutesMoved(choice, seen && (only ?? seen.routes));
   const sure = renewed.sure && (library === 0 || schemesNow.sure);
   /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
@@ -239,14 +258,10 @@ export function StartBox(props: Props) {
       },
     };
     setUnsaved(false);
-    setElsewhere(undefined);
-    const drops = starts.drops(job, ...resend);
-    // 编辑认过的只管一笔。没有要认的，别处交过由服务说。
-    const handed = () =>
-      resend.length > 0 || restored.asks
-        ? starts.handed(job, manuscript, resend)
-        : 0;
-    const before = handed();
+    setStale(undefined);
+    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过、变过由服务说。
+    const agreed = resend.length > 0 || restored.asks;
+    const elsewhere = starts.watch(job, manuscript, resend);
     // 按钮要变灰了，焦点留在框里，Esc 才还管用。
     place.current!.focus();
     act.run(
@@ -256,14 +271,19 @@ export function StartBox(props: Props) {
           setUnsaved(true);
           return undefined;
         }
-        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件，那时的同意就
-        // 不算了。
-        const dropped = starts.drops(job, ...resend) !== drops;
-        if (dropped || handed() !== before) {
-          setElsewhere(dropped ? "dropped" : "handed");
+        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件，或者重读出来的
+        // 变了，那时的同意就不算了。
+        const went = elsewhere();
+        if (went === "dropped" || (went && agreed)) {
+          setStale(went);
           return undefined;
         }
-        return same() ? op : undefined;
+        if (!same()) return undefined;
+        if (agreed && latest.current !== look) {
+          setStale("changed");
+          return undefined;
+        }
+        return op;
       },
       (says) => {
         close();
@@ -460,14 +480,7 @@ export function StartBox(props: Props) {
       )}
       {held && !locked && <Blocked key={held.task} start={held} />}
       {why && <p role="alert">{why}</p>}
-      {elsewhere && (
-        <p role="alert">
-          等手头的字存好的时候，同样的一件在别处交过
-          {elsewhere === "dropped" && "、又说了“不查了”"}
-          ，那一次可能已经开始了，所以这次 AI
-          没有开始。要做就重新看过，再点一次。
-        </p>
-      )}
+      {stale && <p role="alert">等手头的字存好的时候，{STALE[stale]}</p>}
       {unsaved && (
         <p role="alert">
           手头还有字没有存好，先没有开始。等右上角写着“已保存”，再来一次。

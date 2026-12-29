@@ -22,6 +22,7 @@ import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
 import { howItWent, sameLibrary, whyNot } from "../tasks/check";
+import { lookOf } from "../tasks/now";
 import { jobOf, movedSince, startsOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
@@ -283,7 +284,8 @@ export function useActions() {
     lost: Lost,
   ): Promise<true | "unsure"> => {
     const task = randomId<TaskId>();
-    const params = { task, manuscript, request, routes: [], ...consent };
+    const { seen: _seen, ...agreed } = consent;
+    const params = { task, manuscript, request, routes: [], ...agreed };
     const tell = (text: string) => {
       for (const one of rails) desk.say(one, { from: "ai", text, task });
     };
@@ -369,13 +371,9 @@ export function useActions() {
     const job = jobOf.revise(document);
     if (blocked(job, resend, document)) return false;
     const starts = startsOf(app);
-    const drops = starts.drops(job, ...resend);
-    // 编辑认过的只管一笔。没有要认的，别处交过也不碍着。
-    const handed = () =>
-      resend.length > 0 || consent.saw_restored
-        ? starts.handed(job, manuscript, resend)
-        : 0;
-    const before = handed();
+    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过、变过都不碍着。
+    const agreed = resend.length > 0 || !!consent.saw_restored;
+    const elsewhere = starts.watch(job, manuscript, resend);
     // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
     const again =
       how.kind === "continue"
@@ -456,18 +454,35 @@ export function useActions() {
         if (!still(now, { version: next, edits: 0 })) return false;
         kept = `你的手改先存成了第 ${next} 版。`;
       }
-      // 等着读、等着存的时候，同样的几次外发可能在别处交过：框里那时的同意就不算了，不管有没有查清。
+      const base = atOf(now);
+      const request = { kind: "revise", document, base, how } as const;
+      // 框已经收了，等着读、等着存的时候变没变没有人看着：有认过的，交以前再问一次。
+      const params = { manuscript, request };
+      const fresh =
+        agreed &&
+        (await app.client.read({ name: "tasks.preview", params }))!.value;
+      if (!sameBooks()) return false;
+      // 这中间同样的几次外发也可能在别处交过：框里那时的同意就不算了，不管有没有查清。
       if (blocked(job, resend, document)) return false;
-      const dropped = starts.drops(job, ...resend) !== drops;
-      if (dropped || handed() !== before) {
+      const went = elsewhere();
+      if (went === "dropped" || (went && agreed)) {
+        const which =
+          resend.length > 0 ? "要重发的那几次" : "可能重新发送的那些";
         refuse(
-          `${kept}“${title}”${resend.length > 0 ? "要重发的那几次" : "可能重新发送的那些"}，刚才在别处交过${dropped ? "、又没有查清" : ""}，可能已经发出去了，AI 没有开始改。${again}`,
+          went === "continued"
+            ? `${kept}这部稿件停下的任务在别处接着做了，“${title}”${which}可能已经发出去了，AI 没有开始改。${again}`
+            : `${kept}“${title}”${which}，刚才在别处交过${went === "dropped" ? "、又没有查清" : ""}，可能已经发出去了，AI 没有开始改。${again}`,
           document,
         );
         return false;
       }
-      const base = atOf(now);
-      const request = { kind: "revise", document, base, how } as const;
+      if (fresh && lookOf(fresh) !== consent.seen) {
+        refuse(
+          `${kept}“${title}”要做的变了，和你认过的不一样了，AI 没有开始改。${again}`,
+          document,
+        );
+        return false;
+      }
       const said = `${kept}在“${title}”第 ${base.version} 版上${what}，写完另出一版，原来的各版不动。`;
       try {
         const asked = `改“${title}”第 ${base.version} 版：${what}`;

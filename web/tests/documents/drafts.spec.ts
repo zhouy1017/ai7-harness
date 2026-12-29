@@ -2701,3 +2701,127 @@ test("整篇重写同意了重发、正等着读，那一次在任务页重发�
   );
   expect(await calls(page, "tasks.start")).toEqual([]);
 });
+
+/** 整篇重写点了开始，正等着读这一篇。有要认的（`asks`），两种勾都打好了。 */
+const rewriting = async (page: Page, asks = true) => {
+  await open(page);
+  if (asks) await asksBoth(page);
+  await BEGINS["整篇重写"]!(page);
+  if (asks) await tickBoth(page);
+  const before = (await calls(page, "documents.one")).length;
+  await page.evaluate(() => window.fake.hold("documents.one"));
+  await begin(page).click();
+  await expect
+    .poll(async () => (await calls(page, "documents.one")).length)
+    .toBeGreaterThan(before);
+};
+
+for (const what of ["恢复的处数", "线路", "结果不明的那几次"] as const) {
+  test(`整篇重写认过了、正等着读，${what}变了：不拿旧的同意开始，说清楚，重新认过才交`, async ({
+    page,
+  }) => {
+    await rewriting(page);
+    await page.evaluate((what) => {
+      const { fake } = window;
+      const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+      fake.on("tasks.preview", () => ({
+        ...now,
+        review: null,
+        restored: what === "恢复的处数" ? 7 : 1,
+        routes: now.routes.map((one) => ({
+          ...one,
+          route: one.route && {
+            ...one.route,
+            track:
+              what === "线路"
+                ? ("official_client" as const)
+                : ("direct" as const),
+          },
+        })),
+        unknown:
+          what === "结果不明的那几次" ? now.unknown.slice(1) : now.unknown,
+      }));
+      fake.release("documents.one");
+    }, what);
+    await expect(talk(page)).toContainText("要做的变了，和你认过的不一样了");
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    await button(page, "整篇重写").click();
+    await tickBoth(page);
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("整篇重写认过了、正等着读，什么也没变：照旧交一次，带着认过的", async ({
+  page,
+}) => {
+  await rewriting(page);
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  const [only] = await calls(page, "tasks.start");
+  expect(only!.params.saw_restored).toBe(true);
+  expect(only!.params.resend).not.toEqual([]);
+  expect(Object.keys(only!.params).sort()).toEqual(
+    [
+      "manuscript",
+      "request",
+      "resend",
+      "routes",
+      "saw_restored",
+      "task",
+    ].sort(),
+  );
+});
+
+/** 去任务页接着做这部稿件上停下的一个任务，再回来。 */
+const continueElsewhere = async (page: Page) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    const { items } = fake.reply("tasks.page", "needs_editor");
+    const one = {
+      ...items[0]!,
+      why: null,
+      manuscript: fake.calls.flatMap(({ op }) =>
+        op.name === "tasks.preview" ? [op.params.manuscript] : [],
+      )[0]!,
+      actions: ["continue" as const],
+    };
+    fake.on("tasks.page", ({ group }) => ({
+      items: group === "needs_editor" ? [one] : [],
+      unreadable: [],
+      next: null,
+    }));
+    fake.on("tasks.change", () => {});
+    fake.change("tasks", null);
+    window.app.go({ page: "tasks" });
+  });
+  await page
+    .locator(".ai7-tasks")
+    .getByRole("button", { name: "接着做" })
+    .click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  await backTo(page);
+};
+
+test("整篇重写认过了、正等着读，同一部稿件停下的任务接着做了：不交，说的是接着做，不说成那几次交过", async ({
+  page,
+}) => {
+  await rewriting(page);
+  await continueElsewhere(page);
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect(talk(page)).toContainText("这部稿件停下的任务在别处接着做了");
+  await expect(talk(page)).not.toContainText("刚才在别处交过");
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+test("整篇重写没有要认的，正等着读时同一部稿件停下的任务接着做了：不拦，照旧交", async ({
+  page,
+}) => {
+  await rewriting(page, false);
+  await continueElsewhere(page);
+  const asked = (await calls(page, "tasks.preview")).length;
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  // 没有要认的，不为它多问一次。
+  expect(await calls(page, "tasks.preview")).toHaveLength(asked);
+});

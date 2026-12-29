@@ -211,6 +211,12 @@ export class Start implements Handed {
   }
 }
 
+/**
+ * 在别处又交出去过：同样的一件或者同样的几次外发交过，交过、没有查清又说了“不查了”，只是接着做了这部稿件上
+ * 停下的任务。
+ */
+export type Elsewhere = "handed" | "dropped" | "continued";
+
 /** 交出去、还没有结果的那几件。 */
 export class Starts {
   readonly tick = new Store(0);
@@ -282,6 +288,30 @@ export class Starts {
       (sum, one) => sum + (this.#handed.get(one) ?? 0),
       this.drops(job, ...attempts),
     );
+  }
+
+  /**
+   * 编辑认过、点了开始以后还要等一会儿才交的，从点下去起看着。返回的那一个在要交的时候问：这中间同样的又
+   * 交出去过没有，是怎么交的。没有就是空的。
+   */
+  watch(
+    job: string,
+    manuscript: ManuscriptId,
+    attempts: readonly AttemptId[],
+  ): () => Elsewhere | undefined {
+    const count = () => ({
+      drops: this.drops(job, ...attempts),
+      continued: this.#handed.get(goOn(manuscript)) ?? 0,
+      all: this.handed(job, manuscript, attempts),
+    });
+    const before = count();
+    return () => {
+      const now = count();
+      if (now.drops !== before.drops) return "dropped";
+      if (now.all === before.all) return undefined;
+      const continued = now.continued - before.continued;
+      return now.all - before.all > continued ? "handed" : "continued";
+    };
   }
 
   #hand(...of: readonly string[]): void {

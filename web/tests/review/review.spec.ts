@@ -9,6 +9,7 @@ import type { ReadOp } from "../../src/generated/ReadOp";
 import type { Schemes } from "../../src/generated/Schemes";
 import type { ServiceError } from "../../src/generated/ServiceError";
 import type { TaskDetail } from "../../src/generated/TaskDetail";
+import type { TaskPreview } from "../../src/generated/TaskPreview";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
 import { gapWords } from "../../src/features/why/words";
 import { errorText } from "../../src/shell/errorText";
@@ -3089,3 +3090,204 @@ test("审阅页取消的确认开着时换过书库，在钮上按住回车：�
   await go.click();
   await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
 });
+
+/** 勾好、点了开始，正等手头的字存好。预览照 `change` 变过几回，每回都重读过，再回到这个框。 */
+const changedWhileSaving = async (
+  page: Page,
+  changes: readonly Partial<TaskPreview>[],
+) => {
+  for (const change of changes) {
+    await toTasks(page);
+    await page.evaluate((change) => {
+      Object.assign(window.served.preview, change);
+    }, change);
+    const before = (await sent(page, "tasks.preview")).length;
+    await toReview(page);
+    await expect
+      .poll(async () => (await sent(page, "tasks.preview")).length)
+      .toBeGreaterThan(before);
+    await expect(agreeOf(page)).toBeVisible();
+  }
+};
+const CHANGED_WHILE_SAVING = "要做的变了，和你认过的不一样了";
+
+for (const [what, changes] of [
+  ["恢复的处数变了", [{ restored: 7 }]],
+  ["恢复的处数变了又变回", [{ restored: 7 }, { restored: 2 }]],
+  ["默认的线路变了", "routes"],
+  ["结果不明的那几次变了", "unknown"],
+] as [string, Partial<TaskPreview>[] | "routes" | "unknown"][]) {
+  test(`开始审阅在等手头的字存好时，重读出来${what}：勾掉了，存好了也不拿旧的同意交，说清楚，重新勾才交`, async ({
+    page,
+  }) => {
+    await ticked(page, { unsaved: true });
+    await begin(page).click();
+    await expect(dialog(page)).toContainText("正在存手头的字…");
+    const now = await page.evaluate(() => window.served.preview);
+    const all =
+      changes === "routes"
+        ? [
+            {
+              routes: now.routes.map((one) => ({
+                ...one,
+                route: one.route && { ...one.route, effort: "low" },
+              })),
+            },
+          ]
+        : changes === "unknown"
+          ? [{ unknown: now.unknown.slice(1) }]
+          : changes;
+    await changedWhileSaving(page, all);
+    for (const one of [agreeOf(page), known(page)]) {
+      await expect(one).not.toBeChecked();
+    }
+    await saveNow(page);
+    // 交出去了框就收走，没有交的说清楚：等到其中一样再数。
+    await expect(page.getByText("正在存手头的字…")).toHaveCount(0);
+    await page.waitForTimeout(200);
+    expect(await sent(page, "tasks.start")).toEqual([]);
+    await expect(dialog(page).getByRole("alert")).toContainText(
+      CHANGED_WHILE_SAVING,
+    );
+    await tick(page);
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("开始审阅在等手头的字存好时，切页回来重读的一样、或者还没读回来：照旧交一次", async ({
+  page,
+}) => {
+  await ticked(page, { unsaved: true });
+  await begin(page).click();
+  await expect(dialog(page)).toContainText("正在存手头的字…");
+  await changedWhileSaving(page, [{}]);
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  await toTasks(page);
+  await toReview(page);
+  await saveNow(page);
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  const [only] = await sent(page, "tasks.start");
+  expect(only!.params.saw_restored).toBe(true);
+});
+
+test("开始审阅没有要认的，在等手头的字存好时预览变了：不拦，照旧交", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [] }, typeUnsaved(page));
+  await button(page, "开始审阅").click();
+  await begin(page).click();
+  await expect(dialog(page)).toContainText("正在存手头的字…");
+  const before = (await sent(page, "tasks.preview")).length;
+  await toTasks(page);
+  await page.evaluate(() => {
+    window.served.preview.review!.reread = 9;
+  });
+  await toReview(page);
+  await expect
+    .poll(async () => (await sent(page, "tasks.preview")).length)
+    .toBeGreaterThan(before);
+  await saveNow(page);
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+});
+
+/** 去任务页接着做这部稿件上停下的任务，再回来。 */
+const continueElsewhere = async (page: Page) => {
+  await toTasks(page);
+  await page
+    .locator(".ai7-tasks")
+    .getByRole("button", { name: "接着做" })
+    .click();
+  await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
+  await toReview(page);
+};
+
+test("开始审阅在等手头的字存好时，任务页接着做了同一部稿件停下的任务：不交，说的是接着做，不说成同样的一件", async ({
+  page,
+}) => {
+  await ticked(page, {
+    tasks: [{ ...HALTED, actions: ["continue"] }],
+    unsaved: true,
+  });
+  await begin(page).click();
+  await expect(dialog(page)).toContainText("正在存手头的字…");
+  await continueElsewhere(page);
+  await saveNow(page);
+  const says = dialog(page).getByRole("alert");
+  await expect(says).toContainText("这部稿件停下的任务在别处接着做了");
+  await expect(says).not.toContainText("同样的一件");
+  expect(await sent(page, "tasks.start")).toEqual([]);
+});
+
+test("开始审阅没有要认的，在等手头的字存好时同一部稿件停下的任务接着做了：不拦，照旧交", async ({
+  page,
+}) => {
+  const halted: TaskSummary = { ...HALTED, actions: ["continue"] };
+  await mount(page, { tasks: [halted] }, async () => {
+    await page.evaluate((summary) => {
+      window.served.detail.summary = summary;
+    }, halted);
+    await typeUnsaved(page)();
+  });
+  await button(page, "开始审阅").click();
+  await begin(page).click();
+  await expect(dialog(page)).toContainText("正在存手头的字…");
+  await continueElsewhere(page);
+  await saveNow(page);
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+});
+
+for (const [what, restored] of [
+  ["变了", 7],
+  ["一样", 2],
+] as const) {
+  test(`开始审阅勾好了，服务重启，简报、方案、章和任务都还没读回来：旧的预览不能交，自己先重问；读回来${what}，${restored === 2 ? "勾还在" : "重新勾"}`, async ({
+    page,
+  }) => {
+    await ticked(page);
+    const epoch = () =>
+      page.evaluate(() => {
+        const link = window.app.link.value;
+        return link.state === "ready" ? link.epoch : undefined;
+      });
+    const was = await epoch();
+    const before = (await sent(page, "tasks.preview")).length;
+    await page.evaluate((restored) => {
+      const { fake, served } = window;
+      served.preview.restored = restored;
+      fake.hold("brief.read");
+      fake.hold("review.schemes");
+      fake.hold("coverage.chapters");
+      fake.hold("tasks.page");
+      fake.hold("tasks.preview");
+      fake.disconnect();
+    }, restored);
+    // 已经接上新的那一个进程。
+    await expect
+      .poll(async () => {
+        const now = await epoch();
+        return !!now && now !== was;
+      })
+      .toBe(true);
+    await page.waitForTimeout(300);
+    await begin(page).evaluate((button: HTMLButtonElement) => button.click());
+    await page.waitForTimeout(200);
+    expect(await sent(page, "tasks.start")).toEqual([]);
+    expect((await sent(page, "tasks.preview")).length).toBeGreaterThan(before);
+    await expect(begin(page)).toBeDisabled();
+    await page.evaluate(() => {
+      window.fake.release("tasks.preview");
+      window.fake.release("brief.read");
+      window.fake.release("review.schemes");
+      window.fake.release("coverage.chapters");
+      window.fake.release("tasks.page");
+    });
+    if (restored === 2) await expect(begin(page)).toBeEnabled();
+    else {
+      await expect(agreeOf(page)).toBeEnabled();
+      await tick(page);
+    }
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+}

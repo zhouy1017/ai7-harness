@@ -3514,3 +3514,72 @@ test("换线路的框换过书库、重新认过，改选别的又改回：那�
   await expect(agree).not.toBeChecked();
   await expect(go).toBeDisabled();
 });
+
+for (const [what, listed] of [
+  ["一样的", ["a1", "a2", "a3"]],
+  ["换了一次的", ["a1", "a2", "a4"]],
+  ["又多一次的", ["a1", "a2", "a3", "a4"]],
+] as const) {
+  test(`重发框勾好了，没换书库、只重启了服务：新清单读回来以前不能交；读回来${what}，${what === "一样的" ? "勾还在" : "重新勾"}`, async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      const [one] = window.fake.reply("tasks.sends", "every_outcome").items;
+      window.fake.on("tasks.sends", () => ({
+        items: (window as unknown as { listed: string[] }).listed.map(
+          (attempt) => ({ ...one!, attempt: attempt as never }),
+        ),
+        unreadable: [],
+        next: null,
+      }));
+      Object.assign(window, { listed: ["a1", "a2"] });
+    });
+    const go = await ASKED.重发(page);
+    const box = dialog(page);
+    await expect(box.getByRole("listitem")).toHaveCount(2);
+    await expect(go).toBeEnabled();
+    await page.evaluate(() => {
+      Object.assign(window, { listed: ["a1", "a2", "a3"] });
+      window.fake.change("tasks", "first");
+    });
+    await expect(box.getByRole("listitem")).toHaveCount(3);
+    const agree = box.getByRole("checkbox", { name: /这几次我也看过了/ });
+    await agree.check();
+    await expect(go).toBeEnabled();
+
+    const before = (await calls(page, "tasks.sends")).length;
+    await page.evaluate((listed) => {
+      Object.assign(window, { listed });
+      window.fake.hold("tasks.sends");
+      window.fake.disconnect();
+    }, listed);
+    await expect
+      .poll(async () => (await calls(page, "tasks.sends")).length)
+      .toBeGreaterThan(before);
+    // 外框已经接上新的进程、什么都不等了，只差这一份清单。
+    await expect
+      .poll(() => page.evaluate(() => window.app.link.value.state))
+      .toBe("ready");
+    await page.waitForTimeout(200);
+    await go.evaluate((button: HTMLButtonElement) => button.click());
+    await page.waitForTimeout(100);
+    expect(await calls(page, "tasks.change")).toEqual([]);
+    await expect(go).toBeDisabled();
+    // 旧的清单照样摆着看。
+    await expect(box.getByRole("listitem")).toHaveCount(3);
+
+    await page.evaluate(() => window.fake.release("tasks.sends"));
+    await expect(box.getByRole("listitem")).toHaveCount(listed.length);
+    await expect(agree).toBeEnabled();
+    if (what !== "一样的") {
+      await expect(agree).not.toBeChecked();
+      await expect(go).toBeDisabled();
+      await agree.check();
+    }
+    await expect(agree).toBeChecked();
+    await go.click();
+    await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+    const [only] = await calls(page, "tasks.change");
+    expect(only!.params.change).toEqual({ kind: "resend", attempts: listed });
+  });
+}

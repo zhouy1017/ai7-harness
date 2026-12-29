@@ -46,7 +46,7 @@ export interface Now<Value> {
 }
 
 /** 接着的是哪一个服务进程。断开着的时候还是原来那个：等接上了再问。 */
-function useEpoch(): ServiceEpoch | undefined {
+export function useEpoch(): ServiceEpoch | undefined {
   const link = useStore(useApp().link);
   const last = useRef<ServiceEpoch>(undefined);
   if (link.state === "ready") last.current = link.epoch;
@@ -124,11 +124,14 @@ export const lookOf = (
 
 type PagedOp = Extract<ReadOp, { params: { after: Cursor | null } }>;
 
-/** 分页的清单，读到底，见 `useList`。头一页和后面的都是换过书库以后问的，才算读全。 */
+/**
+ * 分页的清单，读到底，见 `useList`。照它定重发哪几次，所以和 `usePreview` 一样现问：换过书库、服务重新接上过，
+ * 头一页和后面的都重新问回来，才算读全。
+ */
 export function useNowList<Name extends PagedOp["name"]>(
   op: Extract<ReadOp, { name: Name }>,
 ): ReturnType<typeof useListFrom<Name>> {
-  const { sure, value, version, error, again } = useNow<Name>(op);
+  const { sure, value, version, error, again } = useNow<Name>(op, true);
   const first = {
     ...(sure && { value, version }),
     ...(error && { error }),

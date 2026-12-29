@@ -60,8 +60,11 @@ function Dialog({
   );
 }
 
-/** 开始以前编辑认过的：同意重发哪几次，知道里面有从备份恢复的。 */
-export type Consent = { resend: AttemptId[] } & Saw;
+/**
+ * 开始以前编辑认过的：同意重发哪几次，知道里面有从备份恢复的。`seen` 是照哪一份认的，见 `lookOf`；它不交
+ * 出去，点了以后还要等的，交以前拿它和现在的比。
+ */
+export type Consent = { resend: AttemptId[]; seen?: string | undefined } & Saw;
 
 /**
  * 用哪个模型、缺什么、以前发过没有、有没有从备份恢复的，同样的一件（`job`）是不是还占着。`ready` 是能不能
@@ -99,7 +102,8 @@ function useCheck(
   const before = useStarts().blocking(job, attempts);
   // 同意的是看到的这一份、这一件事。有一样变了，换了写哪一种，都要重新同意。
   const choice = JSON.stringify(request);
-  const look = useLook({ job, manuscript, attempts }, [choice, lookOf(value)]);
+  const read = lookOf(value);
+  const look = useLook({ job, manuscript, attempts }, [choice, read]);
   const [agreed, agree] = useAgreed(look);
   const routesMoved = useRoutesMoved(choice, value?.routes);
   const restored = useSawRestored(
@@ -115,7 +119,11 @@ function useCheck(
     !before &&
     restored.ready &&
     (attempts.length === 0 || agreed);
-  const consent: Consent = { resend: attempts, ...restored.saw };
+  const consent: Consent = {
+    resend: attempts,
+    seen: read,
+    ...restored.saw,
+  };
   return {
     ready,
     consent,
