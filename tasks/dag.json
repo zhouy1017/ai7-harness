@@ -2188,7 +2188,7 @@
         "docs/0.9/research/02-map-extraction.md#§解析和坏条目隔离",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-tests --test fast tasks::",
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model -p ai7-replay -p ai7-lab && cargo test --locked -p ai7-tests --test fast -- tasks:: quota:: http_track:: cli_track::",
       "card_path": "tasks/cards/T-402.md",
       "status": "in_progress"
     },
@@ -2571,7 +2571,7 @@
         "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-documents core:: && cargo test --locked -p ai7-tests --test fast documents::",
+      "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast -- documents:: score:: skills::",
       "card_path": "tasks/cards/T-415.md",
       "status": "pending"
     },
@@ -3014,7 +3014,10 @@
         "web/tests/knowledge/**",
         "web/tests/settings/**",
         "web/tests/versions/**",
-        "web/tests/marks/**"
+        "web/tests/marks/**",
+        "web/src/pages/manuscript/session.ts",
+        "web/src/features/data/**",
+        "web/tests/data/**"
       ],
       "read_only_refs": [
         "docs/0.9/ui-template.md",
@@ -3023,7 +3026,7 @@
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell/parts.spec.ts",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/data tests/shell",
       "card_path": "tasks/cards/T-434.md",
       "status": "pending"
     },
@@ -3957,12 +3960,11 @@
       "read_only_refs": [
         "docs/0.9/srs/functions-a.md#§F-REV-06",
         "docs/0.9/srs/functions-a.md#§F-REV-03",
-        "docs/0.9/srs/functions-a.md#FR-TSK-036",
-        "governance/assumptions.md#~194. 返稿确认,~195. 新版本"
+        "governance/assumptions.md#~194. 返稿确认,~195. 新版本,~199. 新版本"
       ],
       "acceptance_cmd": "pnpm --dir web exec playwright test --project=chromium tests/returned && pnpm --dir web exec playwright test --project=chromium tests/factcheck",
       "card_path": "tasks/cards/T-543.md",
-      "status": "pending"
+      "status": "blocked"
     },
     {
       "id": "T-544",
