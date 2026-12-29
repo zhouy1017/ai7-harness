@@ -14,7 +14,7 @@ import { useStore } from "../../shell/store";
 import { useWhole } from "../versions/reading";
 import { Body, Scores } from "./body";
 import type { Desk } from "./desk";
-import { unsaved } from "./edits";
+import { MISSED, titleOf, unsaved } from "./edits";
 import { Field } from "./field";
 import { useFresh, useSteady } from "./fresh";
 import { atOf, compare, type Content, contentOf, lines } from "./model";
@@ -330,7 +330,7 @@ function Saving({
   const entry = desk.edits.entry(manuscript, doc.id);
   const copy = () =>
     void app.host
-      .saveCopy(`${entry!.now.title}.txt`, lines(entry!.now).join("\n\n"))
+      .saveCopy(`${titleOf(entry!.now)}.txt`, lines(entry!.now).join("\n\n"))
       .catch((caught) => app.fail(caught));
   const unstored = entry && unsaved(entry) && !entry.stored && (
     <p role="alert">
@@ -392,11 +392,7 @@ function Saving({
         </p>
       )}
       {unstored}
-      {desk.edits.missed && (
-        <p role="alert">
-          这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。
-        </p>
-      )}
+      {desk.edits.missed && <p role="alert">{MISSED}</p>}
     </>
   );
 }

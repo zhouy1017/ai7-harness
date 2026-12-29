@@ -15,7 +15,9 @@ import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { Revision } from "../../generated/Revision";
 import type { TaskId } from "../../generated/TaskId";
+import type { TaskState } from "../../generated/TaskState";
 import type { TaskRequest } from "../../generated/TaskRequest";
+import type { App } from "../../shell/app";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
@@ -44,8 +46,18 @@ type Rail = "ai" | "versions" | undefined;
 
 const NONE: readonly DocumentSummary[] = [];
 
+/** 写到这几样就不会再写下去了，除非编辑去任务那里接着做。 */
+const OVER: readonly (TaskState | undefined)[] = [
+  "cancelled",
+  "failed",
+  "interrupted",
+];
+
 /** 窗口够宽，右栏一开始就摆着。 */
 const WIDE = 1280;
+
+/** 软件一打开就把本机留着的手改接着交，不用等编辑来这一页（`routes.ts`）。 */
+export const resend = (app: App): void => void deskOf(app);
 
 /**
  * 右栏的下沿贴着窗口的下沿。上面多出一条提示时也一样：不然说话的框正好给挤到窗口外面。
@@ -80,6 +92,7 @@ export function Page({ session }: { session: Session }) {
   const desk = deskOf(app);
   useStore(desk.tick);
   useStore(desk.edits.tick);
+  useStore(desk.creating(book));
   desk.edits.opened(manuscript, session);
   const actions = useActions();
   const op = {
@@ -94,9 +107,18 @@ export function Page({ session }: { session: Session }) {
   const called = useMemo(() => callAll(docs), [docs]);
   const chosen = desk.current(book);
   const found = docs.find(({ id }) => id === chosen);
-  // 刚叫写的那一篇，清单里还没有。
+  // 刚叫写的那一篇，清单里还没有。那个任务已经停下、取消了的，不会再有了。
+  const making =
+    !found && chosen
+      ? desk.messages(chosen).findLast(({ task }) => task)?.task
+      : undefined;
+  const made = useRead(
+    making && { name: "tasks.one", params: { book, task: making } },
+  );
   const starting =
-    !found && !!chosen && desk.messages(chosen).some(({ task }) => task);
+    !!making &&
+    made.error?.code !== "NOT_FOUND" &&
+    !OVER.includes(made.value?.summary.state);
   const stead = docs.find(({ id }) => id === desk.stead(book));
   const doc = found ?? (starting ? undefined : (stead ?? docs[0]));
   // 摆出来的就记住：编辑多半不会先去清单里点它。要赶在他能打字以前。
@@ -117,9 +139,7 @@ export function Page({ session }: { session: Session }) {
     innerWidth >= WIDE ? "ai" : undefined,
   );
   const railBox = useFit(shown && !!rail && !!doc);
-  /** 正开着“新建”。`first` 是上回没有开始写的。 */
-  const [creating, setCreating] = useState<{ first?: Written }>();
-  const openNew = () => setCreating({ first: desk.resume(book) });
+  const creating = desk.creating(book).value;
   /** 正请编辑确认的。`whole` 是打开时那一版的样子：写着哪一版，开始的就是哪一版。 */
   const [confirming, setConfirming] = useState<{
     doc: DocumentSummary;
@@ -132,8 +152,17 @@ export function Page({ session }: { session: Session }) {
   // 有没开始写的，把框再摆出来。编辑正在打字、开着别的框的不打断：左栏写着，点“新建”就是它。
   useEffect(() => {
     if (!unstarted || !shown || document.querySelector("dialog[open]")) return;
-    if (!document.activeElement?.matches("textarea, input")) openNew();
+    if (!document.activeElement?.matches("textarea, input")) {
+      desk.openNew(book);
+    }
   }, [unstarted, shown]);
+  // 没有等到回话的，清单里看得出已经在写了，就不用编辑自己去查。
+  const waiting = desk.pending(book);
+  useEffect(() => {
+    for (const one of waiting) {
+      if (docs.some(({ writing }) => writing === one.task)) void one.check();
+    }
+  }, [docs, waiting]);
   /** 现在开着哪一篇。等回话的时候编辑可能换了篇。 */
   const open = useRef<DocumentId | undefined>(undefined);
   open.current = doc?.id;
@@ -209,7 +238,9 @@ export function Page({ session }: { session: Session }) {
   });
 
   const confirm = (target: DocumentSummary, how: Revision, name: string) => {
-    const whole = called.get(target.id)?.whole ?? target.title;
+    // 手改刚存成一版的，清单还没有重读：照要改的那一版写。
+    const now = docs.map((one) => (one.id === target.id ? target : one));
+    const whole = callAll(now).get(target.id)?.whole ?? target.title;
     setConfirming({ doc: target, whole, name, how });
   };
 
@@ -224,7 +255,7 @@ export function Page({ session }: { session: Session }) {
     const asked = how.kind === "continue" ? how.asked : undefined;
     // 没有开始的，话放回框里，不用重打。说不准的先不放，免得顺手又发一遍。
     const back = () => {
-      if (asked !== undefined) desk.back(target.id, asked);
+      if (asked !== undefined) desk.back(book, target.id, asked);
     };
     const done = await actions.revise(
       where(target.id),
@@ -235,8 +266,9 @@ export function Page({ session }: { session: Session }) {
       resend,
       back,
     );
-    if (done === "resend") confirm(target, how, name);
-    if (done === false || done === "resend") back();
+    const resending = typeof done === "object";
+    if (resending) confirm({ ...target, at: done.resend }, how, name);
+    if (!done || resending) back();
     else if (asked !== undefined) desk.sent(target.id, asked);
   };
 
@@ -298,9 +330,11 @@ export function Page({ session }: { session: Session }) {
     if (!doc) return;
     const text = desk.typed(doc.id);
     if (text && !desk.typed(target)) {
-      desk.type(target, text);
-      desk.type(doc.id, "");
+      desk.type(book, target, text);
+      desk.type(book, doc.id, "");
     }
+    // 点的是“改那一篇”：那边先前选着另写一篇的，换回来，不然发出去做的是另一件事。
+    desk.aim(target);
     focus.current = "box";
     look(target, undefined);
   };
@@ -316,7 +350,7 @@ export function Page({ session }: { session: Session }) {
     if (!draft) return consider(doc, text);
     desk.aim(doc.id);
     void create({ wanted: draft, asked: text }, () =>
-      desk.back(doc.id, text, draft),
+      desk.back(book, doc.id, text, draft),
     );
   };
 
@@ -380,7 +414,7 @@ export function Page({ session }: { session: Session }) {
     const { about, text } = message.ask;
     if (choice.do === "write") {
       const typed = desk.typed(doc.id);
-      desk.type(doc.id, typed ? `${text}\n${typed}` : text);
+      desk.type(book, doc.id, typed ? `${text}\n${typed}` : text);
       focus.current = "fields";
       return desk.aim(doc.id, desk.draft(doc.id) ?? wantedFor(text, doc));
     }
@@ -418,7 +452,11 @@ export function Page({ session }: { session: Session }) {
       <aside aria-label="这本书的文档">
         <header>
           <h2>这本书的文档</h2>
-          <button type="button" class="primary" onClick={openNew}>
+          <button
+            type="button"
+            class="primary"
+            onClick={() => desk.openNew(book)}
+          >
             新建
           </button>
         </header>
@@ -427,6 +465,14 @@ export function Page({ session }: { session: Session }) {
             上回“新建”里填的没有开始写，还留着。点“新建”接着填。
           </p>
         )}
+        {waiting.map((one) => (
+          <p key={one.task} role="status">
+            有没有开始还说不准：{one.words}
+            <button type="button" onClick={() => void one.check()}>
+              查一下
+            </button>
+          </p>
+        ))}
         {list.error && <ReadFailed op={op} error={list.error} />}
         {!whole && !list.error && <p>正在读…</p>}
         {whole && docs.length === 0 && (
@@ -474,7 +520,11 @@ export function Page({ session }: { session: Session }) {
       </aside>
       <main>
         {chosen && whole && !found && !starting && (
-          <p role="status">要看的那一篇已经不在了。</p>
+          <p role="status">
+            {making && made.value
+              ? "刚才叫写的那一篇停下了，没有写成。别的几篇都没动。"
+              : "要看的那一篇已经不在了。"}
+          </p>
         )}
         {starting && (
           <p class="ai7-doc-in" role="status">
@@ -492,13 +542,14 @@ export function Page({ session }: { session: Session }) {
             onRail={setRail}
             onLook={(wanted) => look(doc.id, wanted, true)}
             onRevise={(name, how) => confirm(doc, how, name)}
-            onRestore={(wanted) =>
-              void actions.restore(where(doc.id), wanted).then((done) => {
-                // 等的时候又去看别的篇的旧版了，不去收它。
-                if (done)
-                  setView((now) => (now?.of === doc.id ? undefined : now));
-              })
-            }
+            onRestore={(wanted) => {
+              // 等的时候又去看别的篇的旧版了，不去收它。
+              const back = () =>
+                setView((now) => (now?.of === doc.id ? undefined : now));
+              void actions
+                .restore(where(doc.id), wanted, back)
+                .then((done) => done && back());
+            }}
             onStop={() => doc.writing && stop(doc, doc.writing)}
             onJump={jump}
           />
@@ -540,8 +591,10 @@ export function Page({ session }: { session: Session }) {
               manuscript={manuscript}
               doc={doc}
               looking={version}
+              name={desk.versionName(doc.id)}
+              onName={(name) => desk.nameVersion(doc.id, name)}
               canSave={!doc.read_only && !doc.writing && !desk.busy(doc.id)}
-              onSave={(name) => actions.saveVersion(where(doc.id), name)}
+              onSave={(name) => void actions.saveVersion(where(doc.id), name)}
               onLook={(wanted) => look(doc.id, wanted, true)}
             />
           )}
@@ -550,15 +603,14 @@ export function Page({ session }: { session: Session }) {
       {creating && (
         <NewDocument
           manuscript={manuscript}
-          first={creating.first}
-          onClose={() => setCreating(undefined)}
-          onLeave={(written) => {
-            setCreating(undefined);
-            desk.leave(book, written);
+          filling={creating}
+          onChange={(next) => desk.creating(book).set(next)}
+          onClose={() => desk.closeNew(book)}
+          onLeave={() => desk.leaveNew(book)}
+          onStart={(written, resend) => {
+            desk.closeNew(book, true);
+            void create(written, () => desk.leave(book, written), resend);
           }}
-          onStart={(written, resend) =>
-            void create(written, () => desk.leave(book, written), resend)
-          }
         />
       )}
       {confirming && (

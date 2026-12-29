@@ -265,7 +265,7 @@ test("取消自动继续以后，原来的位置能恢复", async ({ page }) => 
   );
 });
 
-test("现在就继续：回话没收到，不说办成了也不自己再发；查结果用同一个号", async ({
+test("现在就继续：回话没收到，不说办成了也不自己再发；查结果只看，照现在的样子说", async ({
   page,
 }) => {
   await page.evaluate(() => window.fake.hold("tasks.change"));
@@ -282,10 +282,14 @@ test("现在就继续：回话没收到，不说办成了也不自己再发；�
   await expect(notice).toContainText("还不知道");
   await page.waitForTimeout(300);
   expect(await calls(page, "tasks.change")).toHaveLength(1);
+  // 原来断言用同一个写入号再交一次。第 245 条定了“查一下结果”只读不写。
   await notice.getByRole("button", { name: "查一下结果" }).click();
-  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(2);
-  const [first, second] = await calls(page, "tasks.change");
-  expect(second).toEqual(first);
+  await expect(notice).toContainText(
+    "《桂花巷》的“等额度的审阅”：它现在没有在做",
+  );
+  const all = await calls(page, "tasks.change");
+  expect(all).toHaveLength(1);
+  const [first] = all;
   expect(first!.params.change).toEqual({
     kind: "continue_now",
     plan: "plan-1",
@@ -310,6 +314,60 @@ test("说不准的那一步之后又点了别的，旧的“查一下结果”�
   await expect.poll(() => calls(page, "tasks.change")).toHaveLength(2);
   await expect(check).toHaveCount(0);
 });
+
+test("接着点了别的任务，这一个的“查一下结果”还在；办成了的，查一下就收走", async ({
+  page,
+}) => {
+  await page.evaluate(() =>
+    window.fake.hold("tasks.change", { answered: true }),
+  );
+  const quota = card(page, "等额度的审阅");
+  await quota.getByRole("button", { name: "不自动继续" }).click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.change");
+  });
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("“等额度的审阅”：还不知道");
+  await card(page, "在做的审阅").getByRole("button", { name: "取消" }).click();
+  await dialog(page).getByRole("button", { name: "取消任务" }).click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(2);
+  await expect(notice).toContainText("“等额度的审阅”：还不知道");
+  await notice.getByRole("button", { name: "查一下结果" }).click();
+  await expect(notice).toBeHidden();
+  await expect(quota).toContainText("不会自动继续");
+  expect(await calls(page, "tasks.change")).toHaveLength(2);
+});
+
+for (const landed of [true, false]) {
+  test(`补查没有回话，${landed ? "开始了" : "没有开始"}：查一下只看，照实说，不再开一个`, async ({
+    page,
+  }) => {
+    await page.evaluate((landed) => {
+      window.fake.hold("tasks.start");
+      const done = window.fake.reply("tasks.one", "running");
+      window.fake.on("tasks.one", () => {
+        if (landed) return done;
+        throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+      });
+    }, landed);
+    await card(page, "审到一半的审阅")
+      .getByRole("button", { name: "补查没查到的" })
+      .click();
+    await dialog(page).getByRole("button", { name: "开始补查" }).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
+    const notice = page.getByRole("alert");
+    await expect(notice).toContainText("还不知道");
+    await notice.getByRole("button", { name: "查一下结果" }).click();
+    await expect(notice).toContainText(landed ? "补查开始了" : "补查没有开始");
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
 
 test("结果不明的，看过说明才重发，只发说明里列出的", async ({ page }) => {
   await card(page, "不知道结果的审阅")

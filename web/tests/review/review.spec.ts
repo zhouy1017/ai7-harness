@@ -300,7 +300,7 @@ test("上次发过、结果不明的，看过说明点了同意才能开始", as
   );
 });
 
-test("开始没有回话：不说成功，不自己再发，查结果用原来那一次", async ({
+test("开始没有回话：不说成功，不自己再发；查结果只看，开始了才说开始了", async ({
   page,
 }) => {
   await mount(page, { tasks: [] });
@@ -318,11 +318,68 @@ test("开始没有回话：不说成功，不自己再发，查结果用原来�
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 
   await page.evaluate(() => window.fake.release("tasks.start"));
+  // 原来断言用同一个写入号再交一次。第 245 条定了“查一下结果”只读不写。
   await button(page, "查一下结果").click();
   await expect(box).toBeHidden();
-  const [first, second] = await sent(page, "tasks.start");
-  expect(second).toEqual(first);
+  await expect(page.getByText("审阅开始了")).toBeVisible();
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
+
+test("开始没有回话，查了没有开始：照实说，框还开着，能再点一次", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [] });
+  await button(page, "开始审阅").click();
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start");
+    window.fake.on("tasks.one", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+    });
+  });
+  const box = dialog(page);
+  const start = box.getByRole("button", { name: "开始审阅" });
+  await start.click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  await button(page, "查一下结果").click();
+  await expect(page.getByText("查过了，审阅没有开始。")).toBeVisible();
+  await expect(page.getByText("审阅开始了")).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
+});
+
+for (const landed of [true, false]) {
+  test(`改审阅标准没有回话，${landed ? "存下了" : "没有存下"}：查一下只看，照实说`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    await page.getByRole("button", { name: /审阅标准/ }).click();
+    const form = page.getByRole("form", { name: "改审阅标准" });
+    await form.getByRole("combobox").selectOption("contemporary");
+    await page.evaluate((landed) => {
+      window.fake.on("brief.set_standard", ({ standard }) => {
+        window.served.brief.brief.standard = standard;
+      });
+      window.fake.hold("brief.set_standard", { answered: landed });
+    }, landed);
+    await form.getByRole("button", { name: "存下" }).click();
+    await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("brief.set_standard");
+    });
+    await button(page, "查一下结果").click();
+    if (landed) await expect(form).toHaveCount(0);
+    else {
+      await expect(page.getByText("审阅标准没有存下")).toBeVisible();
+      await expect(form.getByRole("combobox")).toHaveValue("contemporary");
+    }
+    expect(await sent(page, "brief.set_standard")).toHaveLength(1);
+  });
+}
 
 for (const [how, quit] of [
   [

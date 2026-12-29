@@ -33,7 +33,7 @@ const EVERYTHING: FindingFilter = {
 /** 审阅：发起、进度、批注总览、覆盖与缺口。 */
 export function Page({ session }: { session: Session }) {
   const { id: book, manuscript } = useStore(session.book);
-  const act = useAct();
+  const act = useAct(book);
   const [tab, setTab] = useState<Tab>("overview");
   const [start, setStart] = useState<Preset>();
 

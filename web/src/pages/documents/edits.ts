@@ -12,10 +12,12 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { WriteId } from "../../generated/WriteId";
+import type { BookId } from "../../generated/BookId";
 import type { App } from "../../shell/app";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import type { Session } from "../manuscript/session";
 import { Local } from "./local";
 import { atOf, type Content, contentOf, older, same } from "./model";
 import type { UnsavedEdit } from "./unsaved";
@@ -45,6 +47,8 @@ interface Kept {
   was: Content;
   now: Content;
   sent?: Sent;
+  /** 在哪本书里。早先记下的没有。 */
+  book?: { id: BookId; title: string };
 }
 
 export interface Entry extends Kept {
@@ -69,6 +73,14 @@ export interface Entry extends Kept {
 const keyOf = (manuscript: ManuscriptId, document: DocumentId): string =>
   `${manuscript} ${document}`;
 
+/** 本机记着的没有读出来时说的。 */
+export const MISSED =
+  "这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。";
+
+/** 篇名。编辑清空了的也得有个叫法。 */
+export const titleOf = ({ title }: { title: string }): string =>
+  title.trim() || "没有标题";
+
 export const unsaved = (one: Entry): boolean =>
   !!one.sent || !same(one.now, one.was);
 
@@ -87,7 +99,11 @@ export class HandEdits {
   readonly #all = new Map<string, Entry>();
   readonly #local = new Local();
   /** 各本稿件现在装着的是哪一份页面。 */
-  readonly #opened = new Map<ManuscriptId, object>();
+  readonly #opened = new Map<ManuscriptId, Session>();
+  /** 登记给外壳的：还没有存上，这台电脑上也还没有记下。 */
+  readonly #told = new Map<Entry, Content>();
+  /** 没打开过文档页的，已经说过一声的。 */
+  readonly #warned = new WeakSet<Entry>();
   /** 最近接上的服务进程。断开的时候还算它。 */
   #epoch: ServiceEpoch | undefined;
   /** 换过几次服务进程、有书重新装过几次。在这以前读的，不能再信。 */
@@ -121,7 +137,7 @@ export class HandEdits {
    * 页面告诉一声现在装着的是哪一份。书放掉重装过（从备份恢复了、合并了），手里存上了的就作废，
    * 没存上的交以前再对一次。
    */
-  opened(manuscript: ManuscriptId, session: object): void {
+  opened(manuscript: ManuscriptId, session: Session): void {
     const before = this.#opened.get(manuscript);
     this.#opened.set(manuscript, session);
     if (!before || before === session) return;
@@ -183,6 +199,7 @@ export class HandEdits {
     now: Content,
   ): void {
     const key = keyOf(manuscript, document);
+    const book = this.#opened.get(manuscript)?.book.value;
     let one = this.#all.get(key);
     if (!one || (!unsaved(one) && !this.ahead(one, read))) {
       one = {
@@ -198,12 +215,15 @@ export class HandEdits {
         check: false,
         busy: false,
         moved: 0,
+        ...(book && { book: { id: book.id, title: book.info.title } }),
       };
       this.#all.set(key, one);
     }
     // 照旧画面改的，交以前先对一次。
     if (!read.fresh) one.check = true;
     one.now = now;
+    // 改回原来的样子，没有要存的了：没有存成什么。
+    if (!unsaved(one)) this.#untell(one, false);
     one.since ??= Date.now();
     this.#keep(one);
     if (one.status !== "conflict") {
@@ -236,15 +256,29 @@ export class HandEdits {
     return !unsaved(one);
   }
 
-  /** 两份对不上，编辑说用他写的这一份：照服务里现在的样子盖上去。 */
+  /**
+   * 两份对不上，编辑说用他写的这一份：照服务里现在的样子盖上去。那边还有没存成版的手改，先替它存成一版，
+   * 盖了也找得回来；没有存成就不盖。
+   */
   async overwrite(
     manuscript: ManuscriptId,
     document: DocumentId,
   ): Promise<void> {
     const one = this.entry(manuscript, document);
-    if (!one) return;
+    if (!one || one.busy) return;
+    one.busy = true;
     try {
-      const { at, content } = await this.#latest(one);
+      let { at, content } = await this.#latest(one);
+      if (at.edits > 0) {
+        const params = { manuscript, document, base: at, name: null };
+        await this.app.client.write(
+          { name: "documents.save_version", params },
+          randomId(),
+        );
+        ({ at, content } = await this.#latest(one));
+      }
+      // 等的时候编辑又说不要了。
+      if (!this.#holds(one)) return;
       this.#on(one, at);
       one.was = content;
       delete one.sent;
@@ -254,10 +288,16 @@ export class HandEdits {
       delete one.error;
       this.#keep(one);
       this.#changed();
-      await this.#flush(one);
     } catch (caught) {
-      this.app.failReading(caught, "没有读到现在的样子，你写的字还在。");
+      this.app.failReading(
+        caught,
+        "没有换成你写的：现在的样子没有读到，或者那边的手改没有先存成一版。你写的字还在，再点一次就再来。",
+      );
+      return;
+    } finally {
+      one.busy = false;
     }
+    await this.#flush(one);
   }
 
   /** 编辑说了不要他写的。 */
@@ -266,6 +306,9 @@ export class HandEdits {
     const one = this.#all.get(key);
     if (!one) return;
     clearTimeout(one.timer);
+    // 正问着关不关窗口的，往后不能说都存好了。
+    if (unsaved(one)) this.app.gaveUp();
+    this.#untell(one, false);
     this.#all.delete(key);
     this.#local.erase(key);
     this.#changed();
@@ -389,6 +432,10 @@ export class HandEdits {
     one.status = "held";
     one.error = error;
     this.#keep(one);
+    // 只是断开的，接上自己会再交，用不着说。
+    if (!unsure) {
+      this.#warn(one, "服务没有收。字还在这台电脑上，到那一篇里看一下。");
+    }
     return false;
   }
 
@@ -396,6 +443,20 @@ export class HandEdits {
     one.status = "conflict";
     delete one.sent;
     this.#keep(one);
+    this.#warn(
+      one,
+      "那一篇在别处改过了。两份都留着，到那一篇里看一下，选用哪一份。",
+    );
+  }
+
+  /** 这本书的文档页没有打开着，那一页上的话编辑看不到：在上面说一声，一篇只说一次。 */
+  #warn(one: Entry, why: string): void {
+    if (this.#opened.has(one.manuscript) || this.#warned.has(one)) return;
+    this.#warned.add(one);
+    const where = one.book ? `《${one.book.title}》的` : "";
+    this.app.tell(
+      `上次在${where}文档“${titleOf(one.now)}”里改的字还没有存进书库：${why}`,
+    );
   }
 
   #done(one: Entry): void {
@@ -407,10 +468,19 @@ export class HandEdits {
   }
 
   #keep(one: Entry): void {
-    const { format, manuscript, document, base, was, now, sent } = one;
+    const { format, manuscript, document, base, was, now, sent, book } = one;
     const key = keyOf(manuscript, document);
     if (!unsaved(one)) return this.#local.erase(key);
-    const kept: Kept = { format, manuscript, document, base, was, now, sent };
+    const kept: Kept = {
+      format,
+      manuscript,
+      document,
+      base,
+      was,
+      now,
+      ...(sent && { sent }),
+      ...(book && { book }),
+    };
     void this.#local.keep(key, kept).then((stored) => {
       one.stored = stored;
       if (stored) one.recorded = now;
@@ -436,6 +506,7 @@ export class HandEdits {
       });
     }
     this.loaded = true;
+    if (this.missed && this.#opened.size === 0) this.app.tell(MISSED);
     this.#changed();
     for (const one of this.#all.values()) void this.#flush(one);
   }
@@ -449,5 +520,30 @@ export class HandEdits {
       stored: one.recorded === one.now,
     }));
     if (!same(left, this.left.value)) this.left.set(left);
+    for (const one of this.#all.values()) this.#tell(one);
+    // 换掉了、重新装过的，留着的是另外一份。
+    for (const one of [...this.#told.keys()])
+      if (!this.#holds(one)) this.#untell(one, true);
+  }
+
+  /** 还没存上、这台电脑上也没有记下的，登记给外壳：关窗口以前要问。记下了、存上了就收走。 */
+  #tell(one: Entry): void {
+    if (!unsaved(one) || one.recorded === one.now) {
+      return this.#untell(one, true);
+    }
+    if (this.#told.get(one) === one.now) return;
+    this.#told.set(one, one.now);
+    const what = `文档“${titleOf(one.now)}”的手改`;
+    const page = "documents" as const;
+    const { document, book } = one;
+    this.app.holdUnstored(one, {
+      what,
+      route: book ? { page, book: book.id, document } : { page: "library" },
+    });
+  }
+
+  #untell(one: Entry, stored: boolean): void {
+    if (!this.#told.delete(one)) return;
+    this.app.holdUnstored(one, undefined, stored);
   }
 }
