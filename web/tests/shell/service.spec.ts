@@ -522,3 +522,41 @@ test("断开以后、接上以前交的，假服务和真的壳一样当场退�
   await expect.poll(() => asked(page)).toBeGreaterThan(before);
   await expect(status(page)).toHaveText("已保存");
 });
+
+test("接上以后那次状态没读成，隔一会儿自己再读，不用等下一次断开", async ({
+  page,
+}) => {
+  const got = () =>
+    page.evaluate(() => ({
+      judged: window.app.operations.judged.value,
+      link: window.app.link.value.state,
+      asked: window.fake.calls.filter(({ op }) => op.name === "system.status")
+        .length,
+    }));
+  const before = (await got()).asked;
+  await page.evaluate(() => {
+    const { fake } = window;
+    let left = 2;
+    fake.on("system.status", () => {
+      if (left-- <= 0) {
+        return {
+          service_version: "0.0.0",
+          library_format: 1,
+          ...fake.data,
+          operations: [],
+        };
+      }
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+    fake.disconnect();
+  });
+  await expect
+    .poll(got)
+    .toEqual({ judged: true, link: "ready", asked: before + 3 });
+  // 说准了就不再问。
+  await page.waitForTimeout(1500);
+  expect((await got()).asked).toBe(before + 3);
+});

@@ -572,6 +572,7 @@ export class App {
         this.#resend();
         // 书库打不打得开，这时才知道。
         this.#askAgain();
+        void this.#untilJudged();
       });
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
@@ -612,6 +613,20 @@ export class App {
     await this.client
       .read(RECENT_BOOKS)
       .catch((caught) => this.#tellUnread(toFailure(caught).error));
+  }
+
+  /** 重新接上以后那次状态没读成的，隔一会儿再读：没说准以前，叫 AI 改这些事都不开始。 */
+  async #untilJudged(): Promise<void> {
+    const turn = this.#linked;
+    const { judged } = this.operations;
+    while (!judged.value) {
+      await new Promise((resolve) => setTimeout(resolve, PREPARING_MS));
+      // 又断了的，由接上的那一次去看。
+      if (turn !== this.#linked || this.link.value.state !== "ready") return;
+      if (judged.value) return;
+      await this.#lookAtData(false);
+      this.#askAgain();
+    }
   }
 
   /** 眼前这条是不是 `#tellUnread` 摆的。 */
