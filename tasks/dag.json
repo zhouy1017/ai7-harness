@@ -3186,7 +3186,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
       "card_path": "tasks/cards/T-444.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-445",
