@@ -138,16 +138,19 @@ export function FindBar({ session }: { session: Session }) {
     setSure(false);
     const base = version!;
     try {
-      const receipt = await session.perform(async () => ({
-        name: "manuscript.replace_all",
-        params: {
-          manuscript,
-          base,
-          intent: randomId(),
-          find,
-          with: replacement,
-        },
-      }));
+      const receipt = await session.perform(
+        async () => ({
+          name: "manuscript.replace_all",
+          params: {
+            manuscript,
+            base,
+            intent: randomId(),
+            find,
+            with: replacement,
+          },
+        }),
+        { rewrites: true },
+      );
       if (receipt) session.status.set("全部换好了，可以一步撤销");
     } catch (caught) {
       if (toFailure(caught).error.code === "EDIT_STALE") {

@@ -11,7 +11,7 @@ import type { WriteReceipt } from "../../generated/WriteReceipt";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
-import type { LocalDrafts } from "./localDrafts";
+import type { Kept, LocalDrafts } from "./localDrafts";
 import type { Unsaved } from "./merging";
 
 export type SaveState =
@@ -61,8 +61,8 @@ export interface Swap {
 export interface DraftsHost {
   write(op: WriteOp, id: WriteId): Promise<WriteReceipt>;
   onState(state: SaveState): void;
-  /** 有一份本机没存成。 */
-  onUnstored(): void;
+  /** 本机记得怎么样变了：开始记、记成了、没记成。 */
+  onKept(): void;
   /** 稿件在别处变了。把等着的合到新的上面，用 `rebase` 换掉；合不了返回 `false`。 */
   merge(): Promise<boolean>;
 }
@@ -84,6 +84,8 @@ export class Drafts {
   #leaving = false;
   /** 本机没记下的那几份。排在它们后面的重开时不能照先后直接交，中间会缺一份。 */
   readonly #missing = new Set<WriteId>();
+  /** 正往本机写、还没有结果的，各是最近的哪一次。 */
+  readonly #writing = new Map<WriteId, Promise<boolean>>();
 
   constructor(
     readonly manuscript: ManuscriptId,
@@ -106,9 +108,12 @@ export class Drafts {
     return this.#queue.length > 0;
   }
 
-  /** 没交上去的，本机都另记着。 */
-  get stored(): boolean {
-    return !this.#queue.some(({ id }) => this.#missing.has(id));
+  /** 没交上去的，还在打、已经交到这里的也算，本机记得怎么样。 */
+  get kept(): Kept {
+    const ids = this.#drafts.map(({ id }) => id);
+    if (this.#sketch) ids.push(this.#sketch.id);
+    if (ids.some((id) => this.#missing.has(id))) return "lost";
+    return ids.some((id) => this.#writing.has(id)) ? "storing" : "stored";
   }
 
   /** 有没有等着交的编辑。撤销这些不算。 */
@@ -141,7 +146,7 @@ export class Drafts {
     if (edit) {
       this.#sketch ??= this.#next(goesOn);
       const draft = { kind: "draft", ...this.#sketch, ...edit } as const;
-      void this.local.change([this.#record(draft, this.#expected(draft))]);
+      void this.#keep(draft, this.#expected(draft));
     } else if (this.#sketch) {
       void this.local.change([], [this.#sketch.id]);
       this.#sketch = undefined;
@@ -420,20 +425,24 @@ export class Drafts {
     { id }: Draft,
     base: DataVersion,
   ): Promise<DataVersion | undefined> {
-    if (await done) {
-      this.#recorded([id]);
-      return base;
+    this.#writing.set(id, done);
+    this.host.onKept();
+    const stored = await done;
+    // 又写了一遍的，成没成看后面那一次。
+    const last = this.#writing.get(id) === done;
+    if (last) this.#writing.delete(id);
+    if (stored) this.#recorded([id]);
+    else if (last) {
+      this.#missing.add(id);
+      this.host.onKept();
     }
-    this.#missing.add(id);
-    this.host.onUnstored();
-    return undefined;
+    return stored ? base : undefined;
   }
 
-  /** 这几份记下了。先前说过有没记下的、现在都记下了，页面上说过的话要跟着改。 */
+  /** 这几份记下了。页面上说过的话要跟着改。 */
   #recorded(ids: readonly string[]): void {
-    const before = this.stored;
     for (const id of ids) this.#missing.delete(id as WriteId);
-    if (!before && this.stored) this.host.onState(this.#state);
+    this.host.onKept();
   }
 
   /** 轮到它时会依据哪一版。前面有说不准的，就是 [`UNKNOWN`]，重开时按段合，不直接交。 */
