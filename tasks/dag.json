@@ -1851,7 +1851,7 @@
       "read_only_refs": [
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec tsc --noEmit",
+      "acceptance_cmd": "cargo test --locked -p ai7-protocol && cargo test --locked -p ai7-docx && cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast edit:: && cargo test --locked -p ai7-tests --test fast r2:: -- returned_calc:: && pnpm --dir web exec tsc --noEmit",
       "card_path": "tasks/cards/T-231.md",
       "status": "pending"
     },
