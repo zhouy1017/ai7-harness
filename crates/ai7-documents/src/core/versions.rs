@@ -17,7 +17,7 @@ use ai7_store::{digest::Digest, not_written, parse, queue::Write, unreadable};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub title: String,
     pub body: DocumentBody,
@@ -48,6 +48,8 @@ pub struct Started {
     document: DocumentId,
     grant: i64,
     from: Option<VersionId>,
+    /// 查重起点含旁存。正文和评分仍以 from 为依据。
+    last_at_start: Option<VersionId>,
     goal: Goal,
 }
 
@@ -102,13 +104,32 @@ pub enum Written {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ListedVersion {
     pub id: VersionId,
     pub version: DocumentVersion,
     pub beside: bool,
     /// 合并后仍挂在旧版上的本机手改。首次写入会另存为旁版。
     pub detached: Option<Draft>,
+}
+
+impl std::fmt::Debug for Draft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Draft")
+            .field("sections", &self.body.sections.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ListedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListedVersion")
+            .field("id", &self.id)
+            .field("number", &self.version.number)
+            .field("beside", &self.beside)
+            .field("detached", &self.detached.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 fn read_json<T: DeserializeOwned>(text: &str) -> Result<T, ServiceError> {
@@ -148,14 +169,17 @@ fn require_idle(
     book: &Connection,
     document: DocumentId,
     except: Option<(&TaskId, &str)>,
+    resuming: bool,
 ) -> Result<(), ServiceError> {
     let task = except.map(|(task, _)| task.to_string());
     let order = except.map(|(_, order)| order);
     let other: Option<String> = book
         .query_row(
-            &format!("SELECT o.task {OPEN} AND NOT (o.task IS ?2 AND (o.key IS ?3 OR
-             (o.state='waiting' AND (o.place,o.key) > (SELECT place,key FROM work_orders WHERE task=?2 AND key=?3)))) LIMIT 1"),
-            params![document.to_string(), task, order],
+            &format!(
+                "SELECT o.task {OPEN} AND NOT (o.task IS ?2 AND (o.key IS ?3 OR o.state='waiting'))
+             AND (NOT ?4 OR o.state='running') LIMIT 1"
+            ),
+            params![document.to_string(), task, order, resuming],
             |row| row.get(0),
         )
         .optional()
@@ -170,7 +194,13 @@ fn require_idle(
 }
 
 /// 同一工单在同一份手改上重启，能认出已经替它存好的那一版。
-fn freeze_id(task: TaskId, order: &str, document: DocumentId, base: DocumentAt) -> VersionId {
+fn freeze_id(
+    task: TaskId,
+    order: &str,
+    document: DocumentId,
+    base: DocumentAt,
+    draft: &Draft,
+) -> VersionId {
     let mut bytes = Digest::default()
         .text("document-edit")
         .text(&task.to_string())
@@ -178,6 +208,8 @@ fn freeze_id(task: TaskId, order: &str, document: DocumentId, base: DocumentAt) 
         .text(&document.to_string())
         .number(base.version.into())
         .number(base.edits.into())
+        .text(&draft.title)
+        .text(&content(&draft.body))
         .done();
     bytes[6] = bytes[6] & 0x0f | 0x80;
     bytes[8] = bytes[8] & 0x3f | 0x80;
@@ -191,6 +223,7 @@ pub fn can_resume(book: &Connection, started: &Started) -> Result<(), ServiceErr
         book,
         started.document,
         Some((&started.task, &started.order)),
+        true,
     )
 }
 
@@ -206,7 +239,7 @@ pub fn begin(
 ) -> Result<Started, ServiceError> {
     let grant =
         grant(write, document, task, &order.0)?.ok_or(ErrorKind::NotFound(NotFound::Task))?;
-    require_idle(write, document, Some((&task, &order.0)))?;
+    require_idle(write, document, Some((&task, &order.0)), false)?;
     let from = match goal {
         Goal::New { .. } => {
             let exists: bool = write
@@ -230,8 +263,8 @@ pub fn begin(
         }
         Goal::Revise(base) => {
             let head = current(write, document)?.ok_or(ErrorKind::NotFound(NotFound::Document))?;
-            preserve_detached(write, book, document, &head, now)?;
-            let frozen = freeze_id(task, &order.0, document, base);
+            preserve_detached(write, book, document, &head, None, now)?;
+            let frozen = freeze_id(task, &order.0, document, base, &head.draft);
             let resumed = base.edits != 0 && head.id == frozen && head.at.edits == 0;
             if !resumed && head.at != base {
                 return Err(moved(head.at));
@@ -247,7 +280,19 @@ pub fn begin(
         }
     };
     write.touch(book, Area::Documents)?;
+    let last_at_start = write
+        .query_row(
+            "SELECT id FROM document_versions WHERE document=?1 ORDER BY at DESC,seq DESC LIMIT 1",
+            [document.to_string()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(unreadable)?
+        .as_deref()
+        .map(parse)
+        .transpose()?;
     Ok(Started {
+        last_at_start,
         book,
         task,
         order: order.0.clone(),
@@ -301,6 +346,7 @@ pub(super) fn finish(
         order,
         document,
         grant: original_grant,
+        last_at_start: _,
         from,
         goal,
     } = started;
@@ -488,12 +534,22 @@ fn preserve_detached(
     book: BookId,
     document: DocumentId,
     active: &Head,
+    name: Option<&str>,
     now: i64,
 ) -> Result<Option<VersionId>, ServiceError> {
     let Some(old) = detached(write, document, active.id)? else {
         return Ok(None);
     };
-    freeze_edits(write, &old, book, document, None, now, None).map(Some)
+    // 和 restore::merge::KEEP_DRAFT 完全相同，直接取版次的前十六字节。
+    let rev: String = write
+        .query_row(
+            "SELECT hex(substr(rev,1,16)) FROM document_drafts WHERE id=?1",
+            [document.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(unreadable)?;
+    let id = parse(&rev)?;
+    freeze_edits(write, &old, book, document, name, now, Some(id)).map(Some)
 }
 
 fn moved(current: DocumentAt) -> ServiceError {
@@ -517,12 +573,12 @@ pub fn save_edit(
     draft: &Draft,
     now: i64,
 ) -> Result<DocumentAt, ServiceError> {
-    require_idle(write, document, None)?;
+    require_idle(write, document, None, false)?;
     let head = verify(write, document, base)?;
     if head.source == DocumentSource::Legacy {
         return Err(ErrorKind::DocumentRefused(DocumentRefused::FromOldVersion).into());
     }
-    preserve_detached(write, book, document, &head, now)?;
+    preserve_detached(write, book, document, &head, None, now)?;
     let body = content(&draft.body);
     let edits = write.query_row(
         "INSERT INTO document_drafts (id, from_version, title, content, at)
@@ -548,9 +604,9 @@ pub fn save_version(
     name: Option<&str>,
     now: i64,
 ) -> Result<VersionId, ServiceError> {
-    require_idle(write, document, None)?;
+    require_idle(write, document, None, false)?;
     let head = verify(write, document, base)?;
-    if let Some(id) = preserve_detached(write, book, document, &head, now)? {
+    if let Some(id) = preserve_detached(write, book, document, &head, name, now)? {
         return Ok(id);
     }
     freeze_edits(write, &head, book, document, name, now, None)
@@ -780,13 +836,14 @@ pub fn version_for_task(
     Ok(first)
 }
 
-/// 工单回执使用开写时冻结的来源 ID，合并后现查版号。
+/// 工单回执使用开写时最后一版的 ID（含旁存），合并后现查版号。
 pub fn result_version(
     book: &Connection,
     started: &Started,
 ) -> Result<Option<ListedVersion>, ServiceError> {
     let list = versions(book, started.document)?;
-    let base = match started.from {
+    let base = match started.last_at_start {
+        None if started.from.is_some() => return Err(ErrorKind::NotFound(NotFound::Version).into()),
         None => 0,
         Some(id) => {
             list.iter()

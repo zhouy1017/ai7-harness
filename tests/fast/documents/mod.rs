@@ -1,6 +1,125 @@
-//! 占位。做这一块的任务把它换成真的测试。
+//! 用实际备份、恢复和合并路径检查两台电脑各自保存的文档版本。
+use crate::restore::{Machine, book};
+use ai7_documents::core::{self, Draft, Goal};
+use ai7_protocol::{
+    ids::{DocumentId, TaskId, VersionId},
+    ops::documents::{Block, DocumentAt, DocumentBody, Section},
+    work::{order::OrderKey, standard::SetBy},
+};
+use ai7_store::backup::Scope;
+
+fn seed(machine: &Machine) -> DocumentId {
+    assert!(ai7_tests::task_id().is_some());
+    let doc = DocumentId::random();
+    let first = VersionId::random();
+    machine.edit(0,&format!(r#"INSERT INTO documents(id,kind,channel,at) VALUES('{doc}','editorial_report','internal',1);
+        INSERT INTO document_versions(id,document,made_by,title,digest,at,content)
+        VALUES('{first}','{doc}','editor','初版',x'01',1,'{{"sections":[]}}');"#));
+    doc
+}
+
+fn edit(machine: &Machine, doc: DocumentId, title: &str, text: &str) {
+    let draft = Draft {
+        title: title.into(),
+        body: DocumentBody {
+            sections: vec![Section {
+                key: "a".into(),
+                title: None,
+                set_by: SetBy::Editor,
+                blocks: vec![Block::Paragraph { text: text.into() }],
+                entry: None,
+            }],
+        },
+    };
+    machine
+        .shelf()
+        .book(book(0))
+        .run(move |w| {
+            core::save_edit(
+                w,
+                book(0),
+                doc,
+                DocumentAt {
+                    version: 1,
+                    edits: 0,
+                },
+                &draft,
+                2,
+            )
+        })
+        .unwrap();
+}
 
 #[test]
-fn placeholder() {
-    assert!(ai7_tests::task_id().is_some());
+fn review_different_drafts_frozen_by_one_order_survive_real_merge() {
+    for (title, text) in [("乙", "正文"), ("甲", "改文")] {
+        let mut here = Machine::with_two_books();
+        let doc = seed(&here);
+        let task = TaskId::random();
+        let there = here.copy();
+        edit(&here, doc, "甲", "正文");
+        edit(&there, doc, title, text);
+        for m in [&here, &there] {
+            m.edit(0,&format!(r#"INSERT INTO tasks(id,kind,title,state,frozen) VALUES('{task}','document','写稿','running','{{}}');
+            INSERT INTO work_orders(task,key,place,kind,target,state,body) VALUES('{task}','one',0,'report','{doc}','running','{{"target":{{"on":"document","document":"{doc}"}}}}');"#));
+            m.shelf()
+                .book(book(0))
+                .run(move |w| {
+                    core::begin(
+                        w,
+                        book(0),
+                        task,
+                        &OrderKey("one".into()),
+                        doc,
+                        Goal::Revise(DocumentAt {
+                            version: 1,
+                            edits: 1,
+                        }),
+                        3,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        here.merge(&there.backup(Scope::Library), None);
+        let count=here.in_book(0,"SELECT CAST(count(DISTINCT title || content) AS TEXT) FROM document_versions WHERE from_version IS NOT NULL");
+        assert_eq!(count, ["2"]);
+    }
+}
+
+#[test]
+fn review_detached_draft_kept_once_after_real_merge() {
+    let mut here = Machine::with_two_books();
+    let doc = seed(&here);
+    edit(&here, doc, "标题", "正文");
+    let second = VersionId::random();
+    here.edit(0,&format!("INSERT INTO document_versions(id,document,made_by,title,digest,at,content)
+        SELECT '{second}',document,'editor','另存',digest,3,content FROM document_versions WHERE document='{doc}'"));
+    let there = here.copy();
+    for m in [&here, &there] {
+        m.shelf()
+            .book(book(0))
+            .run(move |w| {
+                core::save_version(
+                    w,
+                    book(0),
+                    doc,
+                    DocumentAt {
+                        version: 2,
+                        edits: 0,
+                    },
+                    None,
+                    4,
+                )
+            })
+            .unwrap();
+    }
+    here.merge(&there.backup(Scope::Library), None);
+    assert_eq!(
+        here.in_book(
+            0,
+            "SELECT CAST(count(*) AS TEXT) FROM document_versions WHERE beside"
+        ),
+        ["1"]
+    );
 }

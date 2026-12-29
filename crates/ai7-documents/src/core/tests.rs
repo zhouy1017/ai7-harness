@@ -227,6 +227,14 @@ use ai7_store::queue::Write;
 fn scenario(
     test: impl FnOnce(&mut Write<'_>, BookId, DocumentId, TaskId) -> Result<(), ServiceError>,
 ) {
+    with_writer(|writer, book| {
+        writer
+            .transaction(|w| test(w, book, DocumentId::random(), TaskId::random()))
+            .unwrap();
+    });
+}
+
+fn with_writer(test: impl FnOnce(&mut ai7_store::queue::Writer, BookId)) {
     let path = ai7_tests::new_data_dir();
     let area = DataDir::lock(&path).unwrap();
     let book = BookId::random();
@@ -244,9 +252,7 @@ fn scenario(
     )
     .unwrap();
     let mut writer = area.open_book(book, &mut |_| {}).unwrap();
-    writer
-        .transaction(|w| test(w, book, DocumentId::random(), TaskId::random()))
-        .unwrap();
+    test(&mut writer, book);
     drop(writer);
     drop(area);
     fs::remove_dir_all(path).unwrap();
@@ -1086,4 +1092,307 @@ fn document_new_piece_is_independent_and_scoring_has_no_writing_inputs() {
     let score = super::calculate(&method, response, &sample, &Default::default(), None);
     assert!(!super::scoring::complete(&score, false));
     assert!(super::scoring::complete(&score, true));
+}
+
+fn submit(
+    w: &mut Write<'_>,
+    started: &super::Started,
+    text: &str,
+    now: i64,
+) -> Result<Written, ServiceError> {
+    let method = Method::builtin();
+    let sample = [shown("甲。")];
+    let links: Vec<_> = method
+        .items
+        .iter()
+        .map(|one| super::EvidenceLink {
+            item: one.key.clone(),
+            number: 4,
+            origin: super::Origin::New,
+        })
+        .collect();
+    let made = MadeWith {
+        task: started.task(),
+        skills: vec![],
+        model: "replay".into(),
+        method: Some(method.name.clone()),
+    };
+    let delivery = super::Delivery {
+        prepared: &prepared(&[("a", text)]),
+        context: context(),
+        spoiler_answers: &[],
+        made: &super::Made {
+            manuscript: None,
+            used: &made,
+        },
+        links: &links,
+        rating: super::Rating::Rate {
+            method: &method,
+            reply: grade(&method, &sample[0], false),
+            paragraphs: &sample,
+            stale: &Default::default(),
+        },
+    };
+    let super::Published::Written { outcome, .. } = super::publish(w, started, delivery, now)?
+    else {
+        panic!("交稿未写入")
+    };
+    Ok(outcome)
+}
+
+#[test]
+fn review_second_order_after_beside_keeps_own_score_and_receipt() {
+    scenario(|w, b, d, t| {
+        initial(w, b, d, TaskId::random())?;
+        let one = order(w, d, t, "one", 0, "running")?;
+        let two = order(w, d, t, "two", 1, "waiting")?;
+        let base = latest(w, d)?.unwrap().0;
+        let first = begin(w, b, t, &one, d, Goal::Revise(base), 23)?;
+        w.execute(
+            "UPDATE tasks SET state='interrupted',page='needs_editor' WHERE id=?1",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let edited = save_edit(w, b, d, base, &draft("手改"), 24)?;
+        super::save_version(w, b, d, edited, None, 25)?;
+        w.execute(
+            "UPDATE tasks SET state='running',page='running' WHERE id=?1",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        assert_eq!(
+            submit(w, &first, "旁稿", 26)?,
+            Written::Saved {
+                version: 3,
+                beside: true
+            }
+        );
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1 AND key='one'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        w.execute(
+            "UPDATE work_orders SET state='running' WHERE task=?1 AND key='two'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let base = latest(w, d)?.unwrap().0;
+        assert_eq!(base.version, 2);
+        let second = begin(w, b, t, &two, d, Goal::Revise(base), 27)?;
+        assert_eq!(
+            submit(w, &second, "新稿", 28)?,
+            Written::Saved {
+                version: 4,
+                beside: false
+            }
+        );
+        let list = versions(w, d)?;
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            latest(w, d)?.unwrap().1.body.sections[0].blocks,
+            [Block::Paragraph {
+                text: "新稿".into()
+            }]
+        );
+        for one in &list[2..] {
+            assert!(super::read_score(w, one.id)?.is_some());
+        }
+        assert_eq!(
+            submit(w, &first, "旁稿", 29)?,
+            Written::Saved {
+                version: 3,
+                beside: true
+            }
+        );
+        assert_eq!(
+            submit(w, &second, "新稿", 29)?,
+            Written::Saved {
+                version: 4,
+                beside: false
+            }
+        );
+        assert_eq!(versions(w, d)?.len(), 4);
+        merge_version(w, d, 10)?;
+        assert_eq!(
+            submit(w, &first, "旁稿", 30)?,
+            Written::Saved {
+                version: 4,
+                beside: true
+            }
+        );
+        assert_eq!(
+            submit(w, &second, "新稿", 30)?,
+            Written::Saved {
+                version: 5,
+                beside: false
+            }
+        );
+        let count: i64 = w
+            .query_row("SELECT count(*) FROM scores", [], |r| r.get(0))
+            .map_err(ai7_store::unreadable)?;
+        assert_eq!(count, 2);
+        Ok(())
+    });
+}
+
+#[test]
+fn review_waiting_before_its_dependency_is_not_a_writer() {
+    scenario(|w, b, d, t| {
+        let later = order(w, d, t, "b", 0, "waiting")?;
+        let first = order(w, d, t, "a", 1, "running")?;
+        let started = begin(w, b, t, &first, d, new_goal(), 1)?;
+        assert_eq!(
+            finish(w, &started, &draft("一"), None, 2)?,
+            Written::Saved {
+                version: 1,
+                beside: false
+            }
+        );
+        w.execute(
+            "UPDATE work_orders SET state='running' WHERE task=?1 AND key='b'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let at = latest(w, d)?.unwrap().0;
+        assert!(matches!(
+            begin(w, b, t, &later, d, Goal::Revise(at), 3)
+                .err()
+                .unwrap()
+                .kind,
+            ErrorKind::DocumentRefused(DocumentRefused::Writing { .. })
+        ));
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1 AND key='a'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let next = begin(w, b, t, &later, d, Goal::Revise(at), 4)?;
+        let u = TaskId::random();
+        let other = order(w, d, u, "c", 0, "running")?;
+        let err = begin(w, b, u, &other, d, Goal::Revise(at), 5)
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.kind,
+            ErrorKind::DocumentRefused(DocumentRefused::Writing { task: t })
+        );
+        w.execute(
+            "UPDATE tasks SET state='cancelled',page='finished' WHERE id=?1",
+            [u.to_string()],
+        )
+        .map_err(not_written)?;
+        assert_eq!(
+            finish(w, &next, &draft("二"), None, 6)?,
+            Written::Saved {
+                version: 2,
+                beside: false
+            }
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn review_named_detached_draft() {
+    scenario(|w, b, d, t| {
+        initial(w, b, d, t)?;
+        save_edit(w, b, d, latest(w, d)?.unwrap().0, &draft("待存版"), 21)?;
+        merge_version(w, d, 22)?;
+        let id = super::save_version(w, b, d, latest(w, d)?.unwrap().0, Some("手改版本名"), 23)?;
+        let list = versions(w, d)?;
+        assert!(list[2].beside);
+        assert_eq!(list[2].id, id);
+        assert_eq!(list[2].version.name.as_deref(), Some("手改版本名"));
+        Ok(())
+    });
+}
+
+#[test]
+fn review_debug_hides_draft_and_version_text() {
+    scenario(|w, b, d, t| {
+        initial(w, b, d, t)?;
+        let test = draft("标题不可打印");
+        save_edit(w, b, d, latest(w, d)?.unwrap().0, &test, 21)?;
+        merge_version(w, d, 22)?;
+        let list = versions(w, d)?;
+        assert!(list[0].detached.is_some());
+        for text in [format!("{test:?}"), format!("{list:?}")] {
+            assert!(!text.contains("标题不可打印") && !text.contains('丙'));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn review_score_insert_failure_rolls_back_frozen_draft_and_publication() {
+    with_writer(|writer, b| {
+        let d = DocumentId::random();
+        let t = TaskId::random();
+        let at = writer
+            .transaction(|w| {
+                initial(w, b, d, t)?;
+                save_edit(w, b, d, latest(w, d)?.unwrap().0, &draft("手改"), 21)
+            })
+            .unwrap();
+        let failed=writer.transaction(|w|{
+            let key=order(w,d,t,"two",1,"running")?;
+            let started=begin(w,b,t,&key,d,Goal::Revise(at),22)?;
+            w.execute_batch("CREATE TEMP TRIGGER reject_score BEFORE INSERT ON scores BEGIN SELECT RAISE(ABORT,'test rollback'); END;").map_err(not_written)?;
+            submit(w,&started,"新稿",23)
+        });
+        assert!(failed.is_err());
+        writer
+            .transaction(|w| {
+                assert_eq!(versions(w, d)?.len(), 1);
+                let (base, hand, _) = latest(w, d)?.unwrap();
+                assert_eq!(base, at);
+                assert_eq!(hand.title, "手改");
+                let count: i64 = w
+                    .query_row("SELECT count(*) FROM scores", [], |r| r.get(0))
+                    .map_err(ai7_store::unreadable)?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn review_manual_score_survives_publishing_second_version() {
+    scenario(|w, b, d, t| {
+        let one = order(w, d, t, "one", 0, "running")?;
+        let started = begin(w, b, t, &one, d, new_goal(), 1)?;
+        submit(w, &started, "初稿", 2)?;
+        let id = versions(w, d)?[0].id;
+        let method = Method::builtin();
+        let score = calc::change(
+            &method,
+            &super::read_score(w, id)?.unwrap(),
+            &[ai7_protocol::ops::documents::ScoreChange::Score {
+                item: method.items[0].key.clone(),
+                score: Some(105),
+            }],
+        )
+        .unwrap();
+        super::record_score(w, b, d, id, DocumentSource::Editor, &score, 3)?;
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1 AND key='one'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let two = order(w, d, t, "two", 1, "running")?;
+        let next = begin(w, b, t, &two, d, Goal::Revise(latest(w, d)?.unwrap().0), 4)?;
+        assert_eq!(
+            submit(w, &next, "新稿", 5)?,
+            Written::Saved {
+                version: 2,
+                beside: false
+            }
+        );
+        let saved = super::read_score(w, versions(w, d)?[1].id)?.unwrap();
+        assert_eq!(saved.sheet.items[0].edited, Some(105));
+        assert_eq!(saved.sheet.total, score.sheet.total);
+        Ok(())
+    });
 }
