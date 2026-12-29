@@ -86,6 +86,20 @@ fn the_numbers_of_an_itemized_report_add_up_to_its_list() {
         low,
     ];
     let report = itemize(&list);
+    let (draft, stats) = ai7_documents::core::itemized_report("专项", &list);
+    assert_eq!(stats, report);
+    let ids: Vec<_> = draft
+        .body
+        .sections
+        .iter()
+        .filter_map(|one| one.entry.as_ref())
+        .flat_map(|one| &one.findings)
+        .copied()
+        .collect();
+    assert_eq!(ids, report.items);
+    assert!(
+        matches!(&draft.body.sections[0].blocks[0],ai7_protocol::ops::documents::Block::Table{rows,..} if rows.contains(&vec!["列出的条目".to_owned(),ids.len().to_string()]))
+    );
     assert_eq!(report.total, 7);
     assert_eq!(report.items.len(), 4);
     assert_eq!(
