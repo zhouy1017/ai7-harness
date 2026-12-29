@@ -1267,7 +1267,7 @@ test("用我写的：替那边存版写下了、没有回音，查的时候没�
   await expect(notice(page)).toContainText(
     "刚才查过，没有查出来：等的时间太长，这一步停下了。先别再做一次，过一会儿再查。",
   );
-  await expect(notice(page)).not.toContainText(/没有做|没有改动|再试一次/);
+  await neverUrges(page);
   await expect(button(page, "查一下结果")).toBeVisible();
   expect(await calls(page, SAVE_VERSION)).toHaveLength(1);
   expect(await calls(page, "tasks.start")).toEqual([]);
