@@ -197,7 +197,7 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
     }
     let open = {
         let mut q = w
-            .prepare("SELECT id FROM tasks WHERE state IN ('interrupted','waiting','running')")
+            .prepare("SELECT id FROM tasks WHERE state IN ('waiting','running')")
             .map_err(unreadable)?;
         q.query_map([], |r| r.get::<_, String>(0))
             .map_err(unreadable)?
@@ -489,11 +489,15 @@ fn malformed_list(
     guard::unusable(w, id)?;
     let already=w.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints c JOIN subscriptions s ON s.step=json_extract(c.body,'$.step')
         WHERE c.kind='list_format' AND json_extract(c.body,'$.key')=?1 AND s.send_key=?1 AND s.delivery='waiting'
-        AND json_extract(c.body,'$.retry')=1)",[key],|r|r.get::<_,bool>(0)).map_err(unreadable)?;
+        AND json_extract(c.body,'$.retry')=1
+        AND coalesce(json_extract(c.body,'$.binding'),0)=(SELECT coalesce(max(h.seq),0)
+            FROM task_events h WHERE h.task=c.task AND h.kind='routes'))",[key],|r|r.get::<_,bool>(0)).map_err(unreadable)?;
     let retry = !already && matches!(guard::look(w, p, line, now)?, Answered::Go(_));
     for (s, k) in waiting {
         change(w,"INSERT INTO checkpoints(id,task,order_key,kind,body)
-            SELECT ?2,task,order_key,'list_format',json_object('key',?3,'step',?1,'retry',?4) FROM run_steps WHERE id=?1",
+            SELECT ?2,task,order_key,'list_format',json_object('key',?3,'step',?1,'retry',?4,
+                'binding',(SELECT coalesce(max(h.seq),0) FROM task_events h WHERE h.task=r.task AND h.kind='routes'))
+            FROM run_steps r WHERE r.id=?1",
             params![s,format!("format/{id}/{s}"),k,retry])?;
         if retry {
             change(
@@ -566,8 +570,8 @@ fn receiving(
             let saved = w
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM attempts a JOIN artifacts f ON f.id=a.id
-                WHERE a.id=?1 AND a.outcome='truncated' AND f.version=?2)",
-                    params![id.to_string(), p.order.grant.version.to_string()],
+                WHERE a.id=?1 AND a.outcome='truncated')",
+                    [id.to_string()],
                     |r| r.get::<_, bool>(0),
                 )
                 .map_err(unreadable)?;
@@ -579,6 +583,31 @@ fn receiving(
                 Denial::GrantChanged | Denial::RolledBack | Denial::OutsideGrant
             ) =>
         {
+            // 发送轻门把整单暂停也归入 GrantChanged。仅给这条已订阅、
+            // 已收妥的回执复核授权，不能据此领活、登记、复用别的结果或重发。
+            if refused.denial == Denial::GrantChanged
+                && now.revocation == p.order.grant.revocation
+                && let Ok(keys) = p.keys(line)
+            {
+                let paused = w.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM artifacts f WHERE f.id=a.id)
+                     FROM run_steps r JOIN tasks t ON t.id=r.task
+                     JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
+                     JOIN attempts a ON a.id=?2 AND a.send_key=?3
+                     WHERE r.id=?1 AND t.state='interrupted' AND o.state IN ('waiting','running','interrupted')
+                     AND t.grant_epoch=json_extract(o.body,'$.grant.epoch')
+                     AND json_extract(t.frozen,'$.scope')=json_extract(o.body,'$.grant.scope')
+                     AND coalesce((SELECT id FROM rounds ORDER BY number DESC LIMIT 1),
+                         json_extract(o.body,'$.grant.round'))=json_extract(o.body,'$.grant.round')
+                     AND NOT EXISTS(SELECT 1 FROM failure_counts c WHERE c.what IN
+                         ('unusable '||a.id,'forgiven '||a.id))",
+                    params![step,id.to_string(),ai7_runtime::gate::send_text(&keys.send)],
+                    |r|r.get::<_,bool>(0)
+                ).optional().map_err(unreadable)?;
+                if paused.is_some() {
+                    return Ok(paused);
+                }
+            }
             withdraw(w, p)?;
             // 已结束的根任务不再修改。合并后仍显示在途的步骤也必须关掉。
             if change(w,"UPDATE run_steps SET state='cancelled',not_before=NULL,at=unixepoch()
@@ -644,11 +673,7 @@ pub fn deliver(
         return Ok(Delivery::Inactive);
     };
     let asked = guard::asked(w, id, p)?;
-    if asked.version != p.order.grant.version {
-        withdraw(w, p)?;
-        park(w, &step, &GapWhy::DraftReplaced {}, false)?;
-        return Ok(Delivery::Inactive);
-    }
+    // 发送版本由 guard::keep 按登记保存。接收单凭自己的段落摘要核对覆盖。
     let changed = changed_paragraphs(w, p, &asked.spans)?;
     note_changes(w, &step, &changed)?;
     let mut checked = Checked::default();
@@ -728,6 +753,7 @@ pub fn deliver(
     change(w,"UPDATE subscriptions SET delivery='received',at=unixepoch() WHERE step=?1 AND delivery='waiting'
         AND send_key=(SELECT send_key FROM attempts WHERE id=?2)",params![step,id.to_string()])?;
     touch(w)?;
+    super::tree::refresh(w, p.order.task, None)?;
     listing::post(w, p.order.task)?;
     Ok(if !changed.is_empty() {
         Delivery::Relocate {
@@ -785,9 +811,16 @@ pub(super) fn reuse(
             list_gaps(w, &step, id, gaps)?;
         }
     }
-    change(w,"UPDATE subscriptions SET delivery='received',at=unixepoch() WHERE step=?1 AND delivery='waiting'
-        AND send_key IN (SELECT send_key FROM attempts WHERE id IN (SELECT value FROM json_each(?2)))",params![step,json(&ids)])?;
+    // 另一条线的整份材料已覆盖这一步，不再等待原先的半截。
+    change(
+        w,
+        "UPDATE subscriptions SET delivery=CASE WHEN send_key IN
+        (SELECT send_key FROM attempts WHERE id IN (SELECT value FROM json_each(?2)))
+        THEN 'received' ELSE 'withdrawn' END,at=unixepoch() WHERE step=?1 AND delivery='waiting'",
+        params![step, json(&ids)],
+    )?;
     touch(w)?;
+    super::tree::refresh(w, p.order.task, None)?;
     listing::post(w, p.order.task)?;
     Ok(Some(changed))
 }

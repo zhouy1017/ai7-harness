@@ -338,7 +338,7 @@ impl<'a> Engine<'a> {
                 lock(&self.gate.state)
                     .lanes
                     .iter()
-                    .any(|(l, here)| *l == lane && here.halted)
+                    .any(|(l, here)| *l == lane && (here.halted || here.full()))
             };
             if still && blocked {
                 skip.push(step.clone());
@@ -573,15 +573,22 @@ impl<'a> Engine<'a> {
                 .query_row(
                     "SELECT a.id FROM subscriptions s
                 JOIN attempts a ON a.send_key=s.send_key JOIN artifacts f ON f.id=a.id
-                WHERE s.step=?1 AND s.delivery='waiting' AND a.outcome='truncated' AND f.version=?2
+                WHERE s.step=?1 AND s.delivery='waiting' AND a.outcome='truncated'
                 AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id)
                 ORDER BY a.seq DESC LIMIT 1",
-                    params![step, p.order.grant.version.to_string()],
+                    [&step],
                     |r| r.get(0),
                 )
                 .optional()
                 .map_err(unreadable)?;
-            if let Some(id) = pending {
+            // 同一半截可能刚好覆盖全部；另有整份新材料则按轻门判断直接复用。
+            if let Some(id) = pending
+                && match &view {
+                    Answered::Reuse { artifact, .. } => artifact == &id,
+                    Answered::Covered { artifacts } => artifacts.contains(&id),
+                    _ => true,
+                }
+            {
                 return Ok(Dispatch::Local(Answered::Collect {
                     attempt: ai7_store::parse(&id)?,
                 }));
@@ -626,7 +633,7 @@ impl<'a> Engine<'a> {
                     return Ok(Dispatch::Blocked(reason));
                 }
                 Err(reason) => {
-                    if reason == Blocked::Halted {
+                    if matches!(reason, Blocked::Halted | Blocked::LaneFull) {
                         defer(None)?;
                     }
                     book::release(store, step.clone(), None)?;

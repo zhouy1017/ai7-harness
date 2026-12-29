@@ -1,18 +1,37 @@
 use super::*;
+mod chain;
+mod recovery;
 use ai7_protocol::work::order::{Ending, Gap, GapWhy, OrderKey};
 use ai7_runtime::gate::text_digest;
 use std::sync::atomic::AtomicU64;
 
 fn orders(d: &Desk, e: &Engine<'_>, l: &Through) -> Vec<Piece> {
-    use ai7_protocol::ops::tasks::{TaskKind, TaskRequest};
-    let mut o = d.order();
-    o.steps.retain(|s| s.id == "find");
-    o.steps[0].takes.clear();
+    plan(d, e, l, Shape::Single)
+}
+
+enum Shape {
+    Single,
+    Linked,
+    Normal,
+}
+
+fn plan(d: &Desk, e: &Engine<'_>, l: &Through, shape: Shape) -> Vec<Piece> {
+    let o = d.order();
     let orders: Vec<_> = ["a", "b", "c"]
         .into_iter()
         .enumerate()
+        .filter(|(_, key)| !matches!(shape, Shape::Normal) || *key != "b")
         .map(|(i, key)| {
             let mut next = o.clone();
+            if !matches!(shape, Shape::Normal) || key != "a" {
+                next.steps.retain(|s| {
+                    s.id == "find" || (matches!(shape, Shape::Linked) && s.id == "save")
+                });
+                next.steps[0].takes.clear();
+                if matches!(shape, Shape::Linked) {
+                    next.steps[1].takes = vec!["find".into()];
+                }
+            }
             next.key = OrderKey(key.into());
             next.spans[0].from.paragraph = d.whole(&o).draft[i].id;
             next.spans[0].to.paragraph = d.whole(&o).draft[i].id;
@@ -22,6 +41,16 @@ fn orders(d: &Desk, e: &Engine<'_>, l: &Through) -> Vec<Piece> {
             next
         })
         .collect();
+    start_orders(d, e, l, orders)
+}
+
+fn start_orders(
+    d: &Desk,
+    e: &Engine<'_>,
+    l: &Through,
+    orders: Vec<ai7_protocol::work::order::WorkOrder>,
+) -> Vec<Piece> {
+    use ai7_protocol::ops::tasks::{TaskKind, TaskRequest};
     let parts = orders.iter().map(|o| d.whole(o)).collect();
     let plan = engine::Start {
         kind: TaskKind::Scan,
@@ -41,6 +70,21 @@ fn orders(d: &Desk, e: &Engine<'_>, l: &Through) -> Vec<Piece> {
     };
     e.start(&d.store(), |_, _| Ok(plan)).unwrap();
     parts
+}
+
+// 本地算子替身只交付实际领到的那一步，不代替引擎解依赖或收尾。
+fn local(d: &Desk, p: &Piece, name: &str) {
+    let id = format!("{}/{}/{name}/0", p.order.task, p.order.key.0);
+    assert_eq!(take(d, 100), Some(id.clone()));
+    assert_eq!(
+        d.write(move |w| {
+            Ok(w.execute(
+                "UPDATE run_steps SET state='done' WHERE id=?1 AND state='running' AND step<>'find'",
+                [&id],
+            ).unwrap())
+        }),
+        1
+    );
 }
 
 fn close(d: &Desk, p: &Piece, why: Option<GapWhy>) -> bool {
@@ -442,6 +486,16 @@ fn strict_dependencies_stay_blocked() {
         1
     );
     assert_eq!(d.count("SELECT count(*) FROM attempts"), 3);
+    assert!(!close(&d, &p[2], Some(GapWhy::ResultUnknown {})));
+    assert!(close(&d, &p[2], Some(GapWhy::BadAnswer {})));
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE order_key='c' AND state='cancelled'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM tasks WHERE state='done_with_gaps'"),
+        1
+    );
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
@@ -468,9 +522,11 @@ fn audit(d: &Desk, calls: &AtomicUsize, paid: i64) {
         ),
         0
     );
-    // 本例唯一的依赖是 c 等 a。用独立的判断核对页面，没有调用被测的领取 SQL。
+    // 每张单 save 等本单 find，c 的 find 另等 a 收尾。独立核对页面。
     let work=d.count("SELECT count(*) FROM run_steps s WHERE s.state IN ('ready','running','held')
-        OR (s.state='blocked' AND EXISTS(SELECT 1 FROM work_orders WHERE key='a' AND state IN ('done','done_with_gaps')))");
+        OR (s.state='blocked' AND ((s.step='find' AND s.order_key='c'
+          AND EXISTS(SELECT 1 FROM work_orders WHERE key='a' AND state IN ('done','done_with_gaps')))
+          OR (s.step='save' AND EXISTS(SELECT 1 FROM run_steps x WHERE x.order_key=s.order_key AND x.step='find' AND x.state='done'))))");
     assert_eq!(
         d.count("SELECT count(*) FROM tasks WHERE page='running'"),
         i64::from(work > 0)
@@ -494,6 +550,24 @@ async fn seeded_task_walk() {
     for i in (1..bag.len()).rev() {
         bag.swap(i, random() as usize % (i + 1));
     }
+    // 恢复会替换整库。每次切换场景重建书库，打散恢复、共享订阅和分支中断的顺序。
+    let mut cases = [0, 1, 2, 3, 4, 5, 6];
+    for i in (1..cases.len()).rev() {
+        cases.swap(i, random() as usize % (i + 1));
+    }
+    for case in cases {
+        match case {
+            0 => recovery::restore_once().await,
+            1 => recovery::versions(false, true).await,
+            2 => recovery::versions(random().is_multiple_of(2), false).await,
+            3 => wait_for_editor(random().is_multiple_of(2)).await,
+            4 => recovery::consent().await,
+            5 => recovery::last_window(false).await,
+            _ => recovery::last_window(true).await,
+        }
+    }
+    recovery::sibling_window().await;
+    recovery::interrupted_with_stale_ready();
     for round in 0..5 {
         let mut d = Desk::new();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -502,10 +576,11 @@ async fn seeded_task_walk() {
         let accounts = [through("m-1"), through("m-1")];
         let mut account = 0;
         let mut paid = 0;
-        let p = orders(
+        let p = plan(
             &d,
             &Engine::using_clock(d.machine.shelf().library(), d.process, &tick),
             &accounts[0],
+            Shape::Linked,
         );
         let task = p[0].order.task;
         let cancel_at = random() as usize % 3;
@@ -538,6 +613,7 @@ async fn seeded_task_walk() {
             let l = &accounts[account];
             let engine = Engine::using_clock(d.machine.shelf().library(), d.process, &tick);
             let step = engine.pick(&d.store()).unwrap().expect("还有可做的单子");
+            assert!(step.ends_with("/find/0"));
             let i = p
                 .iter()
                 .position(|part| step.contains(&format!("/{}/", part.order.key.0)))
@@ -587,17 +663,35 @@ async fn seeded_task_walk() {
                 }
                 Lost => {
                     assert!(!close(&d, part, None));
+                    reset(&mut d);
+                    audit(&d, &calls, paid);
+                    assert_eq!(d.count(&format!("SELECT count(*) FROM run_steps WHERE order_key='{}' AND step='find' AND state='unknown'",part.order.key.0)),1);
                     assert!(close(&d, part, Some(GapWhy::ResultUnknown {})));
+                    assert_eq!(d.count(&format!("SELECT count(*) FROM run_steps WHERE order_key='{}' AND step='save' AND state='cancelled'",part.order.key.0)),1);
                     finished += 1;
                 }
                 _ => {
-                    let got = collect(&d, part, l, id);
+                    let got = if event == Edit {
+                        crate::tasks::restart::deliver_to(&d, part, l, id)
+                    } else {
+                        collect(&d, part, l, id)
+                    };
                     if event == Edit {
                         assert!(matches!(got, Delivery::Relocate { .. }));
+                        assert_eq!(
+                            d.count(&format!(
+                                "SELECT count(*) FROM coverage WHERE unit='{}'",
+                                part.draft[i].id
+                            )),
+                            0
+                        );
                     } else {
                         assert_eq!(got, Delivery::Done);
                     }
                     paid += 1;
+                    audit(&d, &calls, paid);
+                    assert!(!close(&d, part, Some(GapWhy::BadAnswer {})));
+                    local(&d, part, "save");
                     assert!(close(&d, part, None));
                     finished += 1;
                 }
@@ -690,4 +784,61 @@ fn late_after_revocation_or_round_change_only_records_receipt() {
             1
         );
     }
+}
+
+// 第一单失联后先做另一张单，检查改线和重启都不会使未明的步骤重新出队。
+async fn wait_for_editor(restart_before: bool) {
+    let mut d = Desk::new();
+    let l = through("m-1");
+    let p = plan(
+        &d,
+        &Engine::new(d.machine.shelf().library(), d.process),
+        &l,
+        Shape::Linked,
+    );
+    let [a, b, c] = &p[..] else { unreachable!() };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = take(&d, 100).unwrap();
+    assert!(first.contains("/a/find/"));
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    attempt(run(&e, &d, a.clone(), &l, fake(200, "data: {", &calls)).await);
+    drop(e);
+    if restart_before {
+        reset(&mut d);
+    }
+    audit(&d, &calls, 0);
+    assert!(take(&d, 100).unwrap().contains("/b/find/"));
+    chain::success(&d, b, &l, &calls).await;
+    if !restart_before {
+        reset(&mut d);
+    }
+    audit(&d, &calls, 1);
+    local(&d, b, "save");
+    assert!(close(&d, b, None));
+    audit(&d, &calls, 1);
+    let other = through("m-1");
+    chain::change_line(&d, a, &other);
+    assert!(take(&d, 100).is_none());
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let mut again = a.order.clone();
+    again.task = ai7_protocol::ids::TaskId::random();
+    let q = start_orders(&d, &e, &other, vec![again]).pop().unwrap();
+    assert!(matches!(
+        without_confirmation(&e, &d, q.clone(), &other).await,
+        Dispatch::Paused(GapWhy::ResultUnknown {})
+    ));
+    assert!(close(&d, &q, Some(GapWhy::ResultUnknown {})));
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+    assert!(close(&d, a, Some(GapWhy::ResultUnknown {})));
+    assert!(take(&d, 100).unwrap().contains("/c/find/"));
+    chain::success(&d, c, &other, &calls).await;
+    local(&d, c, "save");
+    assert!(close(&d, c, None));
+    assert_eq!(
+        d.count("SELECT count(*) FROM tasks WHERE state='done_with_gaps'"),
+        2
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 3);
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 2);
 }

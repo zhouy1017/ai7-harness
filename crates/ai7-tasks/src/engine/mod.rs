@@ -15,6 +15,7 @@ pub use book::{Delivery, Restart, cancel, deliver, deliver_list, restart, withdr
 pub use dispatch::{Dispatch, Engine};
 pub use tree::{
     Start, change_routes, finish_batch, finish_order, prior_gaps, reorder, require_complete,
+    resume_restored,
 };
 mod limits;
 mod rotation;
@@ -151,6 +152,15 @@ struct LaneState {
 }
 
 impl LaneState {
+    fn full(&self) -> bool {
+        let limit = if self.probe || self.openings > 0 {
+            1
+        } else {
+            self.limit
+        };
+        self.in_flight >= limit
+    }
+
     fn new(track: Track) -> Self {
         Self {
             limit: match track {
@@ -222,12 +232,7 @@ impl Gate {
                 until: here.not_before,
             });
         }
-        let limit = if here.probe || here.openings > 0 {
-            1
-        } else {
-            here.limit
-        };
-        if here.in_flight >= limit {
+        if here.full() {
             return Err(Blocked::LaneFull);
         }
         // 一个登录可能分在几个模型的道上。
