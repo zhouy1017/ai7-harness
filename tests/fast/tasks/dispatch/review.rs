@@ -1,10 +1,15 @@
 use super::*;
+mod fourth;
 use ai7_protocol::{ids::AttemptId, work::terms::Artifact};
 use ai7_runtime::guard::Answered;
 use ai7_tasks::engine::{self, Delivery};
 
 fn take(d: &Desk, at: i64) -> Option<String> {
-    d.write(move |w| engine::pick(w, at))
+    Engine::using_clock(d.machine.shelf().library(), d.process, &|| {
+        Duration::from_secs(at as u64)
+    })
+    .pick(&d.store())
+    .unwrap()
 }
 fn reset(d: &mut Desk) -> engine::Restart {
     d.restart();

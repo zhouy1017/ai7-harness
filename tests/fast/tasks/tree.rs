@@ -163,7 +163,7 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
         SELECT task,'merged',kind,target,body,2 FROM work_orders WHERE key='a';
         INSERT INTO run_steps(id,task,order_key,step,place,op,state)
         SELECT task||'/merged/find/0',task,'merged','find',0,op,'ready' FROM run_steps WHERE order_key='a'");
-    assert!(d.write(move |w| engine::pick(w, 100)).is_none());
+    assert!(e.pick(&d.store()).unwrap().is_none());
     assert_eq!(
         d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
         2

@@ -3,7 +3,7 @@
 
 use ai7_protocol::{
     error::{ErrorKind, ServiceError, StorageFailed},
-    ids::{AttemptId, ServiceEpoch, TaskId},
+    ids::{AttemptId, ParagraphId, ServiceEpoch, TaskId},
     message::Area,
     ops::findings::CoverageStage,
     work::order::{GapWhy, Span},
@@ -81,29 +81,9 @@ pub(super) fn park(
         })
         .map_err(unreadable)?,
     )?;
-    change(
-        w,
-        "UPDATE work_orders SET state='interrupted',why=?2,at=unixepoch()
-        WHERE (task,key)=(SELECT task,order_key FROM run_steps WHERE id=?1)
-        AND state IN ('running','waiting') AND NOT EXISTS
-        (SELECT 1 FROM run_steps s WHERE s.task=work_orders.task AND s.order_key=work_orders.key
-         AND s.state IN ('ready','running','held'))",
-        [step, &reason],
-    )?;
     touch(w)?;
-    if change(
-        w,
-        "UPDATE tasks SET state='interrupted',page='needs_editor',why=?2
-       WHERE id=?1 AND state IN ('waiting','running') AND NOT EXISTS
-       (SELECT 1 FROM run_steps WHERE task=?1 AND state IN ('ready','running','held'))",
-        [&task.to_string(), &reason],
-    )? > 0
-    {
-        event(w, task, "state", r#"{"state":"interrupted"}"#)?;
-    } else {
-        listing::post(w, task)?;
-    }
-    Ok(())
+    super::tree::refresh(w, task, None)?;
+    listing::post(w, task)
 }
 
 /// 一次启动只在旧进程确已退出后调用。已落盘的答复由调用方逐单核验、补投。
@@ -215,6 +195,18 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
             _ => {}
         }
     }
+    let open = {
+        let mut q = w
+            .prepare("SELECT id FROM tasks WHERE state IN ('interrupted','waiting','running')")
+            .map_err(unreadable)?;
+        q.query_map([], |r| r.get::<_, String>(0))
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
+    };
+    for id in open {
+        super::tree::refresh(w, parse(&id)?, None)?;
+    }
     result.held = {
         let mut q=w.prepare("SELECT s.id,s.not_before FROM run_steps s JOIN tasks t ON t.id=s.task JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.state='held' AND t.state IN ('waiting','running') AND o.state IN ('waiting','running') ORDER BY s.not_before,s.id").map_err(unreadable)?;
         q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -290,15 +282,21 @@ pub fn cancel(w: &mut Write<'_>, task: TaskId) -> Result<Vec<AttemptId>, Service
         [&id],
     )?;
     // 登记者已撤单，即使有订阅者也不可能再通过 depart 的授权复查。
-    change(
-        w,
-        "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch()
-        WHERE task<>?1 AND state IN ('running','held') AND id IN (
-          SELECT s.step FROM subscriptions s JOIN attempts a ON a.send_key=s.send_key
-          WHERE s.delivery='waiting' AND a.stage='registered'
-          AND a.step IN (SELECT id FROM run_steps WHERE task=?1))",
-        [&id],
-    )?;
+    let released = {
+        let mut q = w
+            .prepare(
+                "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch()
+            WHERE task<>?1 AND state IN ('running','held') AND id IN (
+              SELECT s.step FROM subscriptions s JOIN attempts a ON a.send_key=s.send_key
+              WHERE s.delivery='waiting' AND a.stage='registered'
+              AND a.step IN (SELECT id FROM run_steps WHERE task=?1)) RETURNING task",
+            )
+            .map_err(not_written)?;
+        q.query_map([&id], |r| r.get::<_, String>(0))
+            .map_err(not_written)?
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            .map_err(not_written)?
+    };
     change(
         w,
         "UPDATE attempts SET stage='cancelled' WHERE stage='registered'
@@ -323,6 +321,9 @@ pub fn cancel(w: &mut Write<'_>, task: TaskId) -> Result<Vec<AttemptId>, Service
         WHERE task=?1 AND state IN ('scheduled','triggering')",
         [&id],
     )?;
+    for other in released {
+        super::tree::refresh(w, parse(&other)?, None)?;
+    }
     event(w, task, "state", r#"{"state":"cancelled"}"#)?;
     Ok(stop)
 }
@@ -334,8 +335,16 @@ pub enum Delivery {
     Paused,
     Inactive,
     Done,
-    DoneWithGaps { rejected: usize },
+    DoneWithGaps {
+        rejected: usize,
+    },
     Missing(Vec<Span>),
+    /// 存的是开工版本。业务层只对这些段做重定位，不把结果直接套到新稿。
+    Relocate {
+        changed: Vec<ParagraphId>,
+        missing: Vec<Span>,
+        rejected: usize,
+    },
 }
 
 /// 只从带可信终态的回执取条目。check 由算子核验格式、引文与位置，失败的条目不产生覆盖。
@@ -351,27 +360,23 @@ pub fn deliver_list(
     use ai7_model::send::{Outcome, Refusal};
     use ai7_protocol::work::status::SendOutcome;
     let step = step_id(p);
-    match guard::look(w, p, line, now)? {
-        Answered::Collect { attempt } if attempt == id => {}
-        Answered::Reuse { artifact, .. } if artifact == id.to_string() => {}
-        _ => {
-            // 同一份坏回执只计一次，其他订阅者也能读到处理结果。
-            let previous = w
-                .query_row(
-                    "SELECT json_extract(c.body,'$.retry') FROM checkpoints c
+    if receiving(w, p, line, now, id)?.is_none() {
+        // 同一份坏回执只计一次，其他订阅者也能读到处理结果。
+        let previous = w
+            .query_row(
+                "SELECT json_extract(c.body,'$.retry') FROM checkpoints c
                 JOIN run_steps r ON r.task=c.task AND r.order_key=c.order_key
                 WHERE c.id=?1 AND r.id=?2 AND r.state IN ('ready','parked')",
-                    params![format!("format/{id}/{step}"), step],
-                    |r| r.get::<_, bool>(0),
-                )
-                .optional()
-                .map_err(unreadable)?;
-            return Ok(match previous {
-                Some(true) => Delivery::AskAgain,
-                Some(false) => Delivery::Paused,
-                None => Delivery::Inactive,
-            });
-        }
+                params![format!("format/{id}/{step}"), step],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(unreadable)?;
+        return Ok(match previous {
+            Some(true) => Delivery::AskAgain,
+            Some(false) => Delivery::Paused,
+            None => Delivery::Inactive,
+        });
     }
     let Some(receipt) = guard::answer(w, id)? else {
         return Ok(Delivery::Inactive);
@@ -423,9 +428,21 @@ pub fn deliver_list(
         checked: cut.then_some(&checked),
     };
     let result = deliver(w, p, line, now, id, made, None)?;
-    if result == Delivery::Done && rejected > 0 {
+    if rejected > 0 && !matches!(result, Delivery::Inactive) {
         list_gaps(w, &step, &id.to_string(), rejected as i64)?;
-        return Ok(Delivery::DoneWithGaps { rejected });
+        if result == Delivery::Done {
+            return Ok(Delivery::DoneWithGaps { rejected });
+        }
+        if let Delivery::Relocate {
+            changed, missing, ..
+        } = result
+        {
+            return Ok(Delivery::Relocate {
+                changed,
+                missing,
+                rejected,
+            });
+        }
     }
     Ok(result)
 }
@@ -523,12 +540,70 @@ fn prefix(text: &str) -> Option<Vec<serde_json::Value>> {
     }
     Some(items)
 }
-fn unchanged(db: &Connection, p: &Piece, spans: &[Span]) -> Result<bool, ServiceError> {
+// 返回是否还要存材料。订阅者来得晚，轻门可能已经只交回剩余范围。
+fn receiving(
+    w: &mut Write<'_>,
+    p: &Piece,
+    line: &Through,
+    now: &Now,
+    id: AttemptId,
+) -> Result<Option<bool>, ServiceError> {
+    use ai7_protocol::work::status::Denial;
+    let step = step_id(p);
+    let waiting=w.query_row("SELECT EXISTS(SELECT 1 FROM subscriptions s JOIN attempts a ON a.send_key=s.send_key
+        JOIN run_steps r ON r.id=s.step JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
+        WHERE s.step=?1 AND s.delivery='waiting' AND a.id=?2 AND a.outcome IN ('completed','truncated')
+        AND r.state IN ('ready','running') AND json_extract(o.body,'$.grant')=json(?3)
+        AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id))",
+        params![step,id.to_string(),json(&p.order.grant)],|r|r.get::<_,bool>(0)).map_err(unreadable)?;
+    if !waiting {
+        return Ok(None);
+    }
+    match guard::look(w, p, line, now)? {
+        Answered::Collect { attempt } if attempt == id => Ok(Some(true)),
+        Answered::Reuse { artifact, .. } if artifact == id.to_string() => Ok(Some(false)),
+        Answered::Go(_) | Answered::Narrow { .. } | Answered::Covered { .. } => {
+            let saved = w
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM attempts a JOIN artifacts f ON f.id=a.id
+                WHERE a.id=?1 AND a.outcome='truncated' AND f.version=?2)",
+                    params![id.to_string(), p.order.grant.version.to_string()],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(unreadable)?;
+            Ok(saved.then_some(false))
+        }
+        Answered::Refused { refused, .. }
+            if matches!(
+                refused.denial,
+                Denial::GrantChanged | Denial::RolledBack | Denial::OutsideGrant
+            ) =>
+        {
+            withdraw(w, p)?;
+            // 已结束的根任务不再修改。合并后仍显示在途的步骤也必须关掉。
+            if change(w,"UPDATE run_steps SET state='cancelled',not_before=NULL,at=unixepoch()
+                WHERE id=?1 AND state IN ('ready','running','held') AND (task IN
+                (SELECT id FROM tasks WHERE state NOT IN ('running','waiting')) OR (task,order_key) IN
+                (SELECT task,key FROM work_orders WHERE state NOT IN ('running','waiting')))",[&step])?>0{
+                touch(w)?;
+            }else{park(w,&step,&refused.why.unwrap_or(GapWhy::Withdrawn{}),false)?;}
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn changed_paragraphs(
+    db: &Connection,
+    p: &Piece,
+    spans: &[Span],
+) -> Result<Vec<ParagraphId>, ServiceError> {
     let mut q = db
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM paragraphs WHERE id=?1 AND ai7_digest(text)=unhex(?2))",
         )
         .map_err(unreadable)?;
+    let mut changed = Vec::new();
     for para in paragraphs_in(Asked {
         paras: &p.draft,
         spans,
@@ -539,10 +614,19 @@ fn unchanged(db: &Connection, p: &Piece, spans: &[Span]) -> Result<bool, Service
             })
             .map_err(unreadable)?
         {
-            return Ok(false);
+            changed.push(para.id);
         }
     }
-    Ok(true)
+    Ok(changed)
+}
+
+fn note_changes(w: &Write<'_>, step: &str, changed: &[ParagraphId]) -> Result<(), ServiceError> {
+    if !changed.is_empty() {
+        change(w,"INSERT INTO checkpoints(id,task,order_key,kind,body)
+            SELECT lower(hex(randomblob(16))),task,order_key,'relocate',json_object('step',id,'paragraphs',json(?2))
+            FROM run_steps WHERE id=?1",params![step,json(&changed)])?;
+    }
+    Ok(())
 }
 
 /// made 由业务算子按 guard::asked 和落盘回执解析、核验。所有业务写入和收件标志一起提交。
@@ -556,39 +640,56 @@ pub fn deliver(
     stage: Option<CoverageStage>,
 ) -> Result<Delivery, ServiceError> {
     let step = step_id(p);
-    let waiting:bool=w.query_row("SELECT EXISTS(SELECT 1 FROM subscriptions s JOIN attempts a ON a.send_key=s.send_key
-        JOIN run_steps r ON r.id=s.step JOIN tasks t ON t.id=r.task
-        JOIN work_orders o ON o.task=t.id AND o.key=r.order_key
-        WHERE s.step=?1 AND s.delivery='waiting' AND a.id=?2 AND a.outcome IN ('completed','truncated')
-        AND r.state IN ('ready','running') AND t.state IN ('waiting','running')
-        AND o.state IN ('waiting','running') AND json_extract(o.body,'$.grant')=json(?3)
-        AND NOT EXISTS(SELECT 1 FROM attempts_replaced WHERE id=a.id))",
-        params![step,id.to_string(),json(&p.order.grant)],|r|r.get(0)).map_err(unreadable)?;
-    if !waiting {
+    let Some(save) = receiving(w, p, line, now, id)? else {
         return Ok(Delivery::Inactive);
-    }
-    let found = guard::look(w, p, line, now)?;
-    let save = match found {
-        Answered::Collect { attempt } if attempt == id => true,
-        Answered::Reuse { artifact, .. } if artifact == id.to_string() => false,
-        _ => return Ok(Delivery::Inactive),
     };
     let asked = guard::asked(w, id, p)?;
-    if asked.version != p.order.grant.version || !unchanged(w, p, &asked.spans)? {
+    if asked.version != p.order.grant.version {
+        withdraw(w, p)?;
+        park(w, &step, &GapWhy::DraftReplaced {}, false)?;
         return Ok(Delivery::Inactive);
     }
+    let changed = changed_paragraphs(w, p, &asked.spans)?;
+    note_changes(w, &step, &changed)?;
     let mut checked = Checked::default();
-    let spans = made.checked.unwrap_or(&asked.spans);
+    let previous: Option<String> = if save {
+        None
+    } else {
+        w.query_row(
+            "SELECT body FROM checkpoints WHERE id=?1",
+            [format!("cut/{id}")],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(unreadable)?
+    };
+    let prior: Option<Vec<Span>> = previous
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| broken())?;
+    let spans = prior.as_deref().or(made.checked).unwrap_or(&asked.spans);
     checked.add(&p.draft, spans).map_err(|_| broken())?;
     let left = checked.left(&p.draft, &p.spans).map_err(|_| broken())?;
     if save {
         guard::keep(w, id, p, &made)?;
+        if let Some(parts) = made.checked {
+            change(
+                w,
+                "INSERT INTO checkpoints(id,task,order_key,kind,body)
+                SELECT ?1,task,order_key,'truncated',?2 FROM run_steps WHERE id=?3",
+                params![format!("cut/{id}"), json(&parts), step],
+            )?;
+        }
     }
     if let Some(stage) = stage {
         for para in paragraphs_in(Asked {
             paras: &p.draft,
             spans: &asked.spans,
         }) {
+            if changed.contains(&para.id) {
+                continue;
+            }
             let spot = |offset| ai7_protocol::work::order::Spot {
                 paragraph: para.id,
                 offset,
@@ -628,7 +729,13 @@ pub fn deliver(
         AND send_key=(SELECT send_key FROM attempts WHERE id=?2)",params![step,id.to_string()])?;
     touch(w)?;
     listing::post(w, p.order.task)?;
-    Ok(if done {
+    Ok(if !changed.is_empty() {
+        Delivery::Relocate {
+            changed,
+            missing: left,
+            rejected: 0,
+        }
+    } else if done {
         Delivery::Done
     } else {
         Delivery::Missing(left)
@@ -642,20 +749,22 @@ pub(super) fn reuse(
     line: &Through,
     now: &Now,
     ids: &[String],
-) -> Result<bool, ServiceError> {
+) -> Result<Option<Vec<ParagraphId>>, ServiceError> {
     let found = match guard::look(w, p, line, now)? {
         Answered::Reuse { artifact, .. } => vec![artifact],
         Answered::Covered { artifacts } => artifacts,
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-    if ids != found || ids.is_empty() || !unchanged(w, p, &p.spans)? {
-        return Ok(false);
+    if ids != found || ids.is_empty() {
+        return Ok(None);
     }
     let step = step_id(p);
     if change(w,"UPDATE run_steps SET state='done',why=NULL,result=?2,at=unixepoch()
         WHERE id=?1 AND state='running' AND task IN (SELECT id FROM tasks WHERE state IN ('running','waiting'))
         AND (task,order_key) IN (SELECT task,key FROM work_orders WHERE state IN ('waiting','running'))",
-        params![step,ids[0]])?==0{return Ok(false)}
+        params![step,ids[0]])?==0{return Ok(None)}
+    let changed = changed_paragraphs(w, p, &p.spans)?;
+    note_changes(w, &step, &changed)?;
     if ids.len() > 1 {
         change(
             w,
@@ -680,5 +789,5 @@ pub(super) fn reuse(
         AND send_key IN (SELECT send_key FROM attempts WHERE id IN (SELECT value FROM json_each(?2)))",params![step,json(&ids)])?;
     touch(w)?;
     listing::post(w, p.order.task)?;
-    Ok(true)
+    Ok(Some(changed))
 }

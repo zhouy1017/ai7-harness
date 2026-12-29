@@ -34,6 +34,10 @@ use std::{
 pub enum Dispatch {
     /// 只处理本机结果，不触网。包括等待另一单、补投、复用、缩小范围。
     Local(Answered<()>),
+    Relocate {
+        result: Answered<()>,
+        changed: Vec<ai7_protocol::ids::ParagraphId>,
+    },
     Blocked(Blocked),
     Paused(GapWhy),
     Sent {
@@ -64,6 +68,14 @@ struct State {
     stopped: BTreeSet<String>,
     pending: BTreeMap<AttemptId, Pending>,
     lost: BTreeMap<AttemptId, String>,
+    // 只在本进程跳过刚被挡回的领取。重启后可重新探查，但不得凭它发请求。
+    deferred: BTreeMap<(String, String), Deferred>,
+}
+
+struct Deferred {
+    line: Through,
+    address: Option<ai7_model::http::ConfirmedAddress>,
+    binding: i64,
 }
 
 struct Pending {
@@ -256,7 +268,13 @@ impl<'a> Engine<'a> {
                     json_extract(a.route,'$.site'),json_extract(a.route,'$.pool'),json_extract(a.route,'$.route.model')
                 FROM run_steps r JOIN subscriptions s ON s.step=r.id AND s.delivery='waiting'
                 JOIN attempts a ON a.send_key=s.send_key
-                WHERE r.state='held' AND a.number=(SELECT max(number) FROM attempts WHERE send_key=s.send_key)").map_err(unreadable)?;
+                WHERE r.state='held' AND a.number=(SELECT max(x.number) FROM attempts x WHERE x.send_key=s.send_key)
+                UNION ALL
+                SELECT r.id,r.not_before,json_extract(c.body,'$.provider'),json_extract(c.body,'$.site'),
+                    json_extract(c.body,'$.pool'),json_extract(c.body,'$.model')
+                FROM run_steps r JOIN checkpoints c ON c.seq=(SELECT max(h.seq) FROM checkpoints h
+                    WHERE h.task=r.task AND h.kind='cooling' AND json_extract(h.body,'$.step')=r.id)
+                WHERE r.state='held' AND NOT EXISTS(SELECT 1 FROM subscriptions s WHERE s.step=r.id AND s.delivery='waiting')").map_err(unreadable)?;
             q.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -298,16 +316,46 @@ impl<'a> Engine<'a> {
                 counts.write(self.library, &lane)?;
             }
             let deadline = until.as_secs_f64().ceil() as i64;
-            if deadline > 0 && deadline != old {
+            if deadline != old {
                 updates.push((step, old, deadline));
             }
         }
+        let db = store.read()?;
+        let book = identity(&db)?;
+        let mut skip = Vec::new();
+        let mut clear = Vec::new();
+        for ((name, step), wait) in &state.deferred {
+            if name != &book {
+                continue;
+            }
+            let still=db.query_row("SELECT EXISTS(SELECT 1 FROM run_steps r WHERE r.id=?1 AND r.state='ready'
+                AND (SELECT coalesce(max(h.seq),0) FROM task_events h WHERE h.task=r.task AND h.kind='routes')=?2)",
+                params![step,wait.binding],|r|r.get::<_,bool>(0)).map_err(unreadable)?;
+            let blocked = if let Some(addr) = &wait.address {
+                !self.confirmed(&wait.line, addr)?
+            } else {
+                let lane = Lane::of(&wait.line).map_err(|_| broken())?;
+                lock(&self.gate.state)
+                    .lanes
+                    .iter()
+                    .any(|(l, here)| *l == lane && here.halted)
+            };
+            if still && blocked {
+                skip.push(step.clone());
+            } else {
+                clear.push((name.clone(), step.clone()));
+            }
+        }
+        for key in clear {
+            state.deferred.remove(&key);
+        }
+        drop(db);
         drop(state);
         store.run(move|w|{
             for (step,old,deadline) in &updates{
                 if change(w,"UPDATE run_steps SET not_before=?3 WHERE id=?1 AND state='held' AND not_before=?2",params![step,old,deadline])?>0{book::touch(w)?;}
             }
-            super::pick(w,now.as_secs() as i64)
+            super::tree::pick(w,now.as_secs() as i64,&skip)
         })
     }
 
@@ -483,7 +531,12 @@ impl<'a> Engine<'a> {
         if line.route.track != Channel::Direct {
             return pause(GapWhy::ToolsNotProvenOff {});
         }
-        let Some(binding) = self.bound(store, &p, &line, &sending.request)? else {
+        let consent = http.consent_digest();
+        let Some(binding) = self.bound(store, &p, &line, &consent)? else {
+            if super::tree::superseded(&*store.read()?, &p, &line)? {
+                book::release(store, step.clone(), None)?;
+                return Ok(Dispatch::Blocked(Blocked::WrongRoute));
+            }
             return pause(GapWhy::OutsideGrant {});
         };
         if !http.matches(&line) || sending.request != http.digest() || now.process != self.process {
@@ -505,11 +558,50 @@ impl<'a> Engine<'a> {
             return Ok(Dispatch::Blocked(Blocked::Halted));
         }
         // 先找本机结果。登记事务会再判一次；两次之间若结果失效，没拿名额绝不能出站。
-        let local = !matches!(
-            guard::look(&*store.read()?, &p, &line, &now)?,
+        let view = guard::look(&*store.read()?, &p, &line, &now)?;
+        // 一份半截结果入库后，轻门按剩余比例可能答 Go、Narrow 或 Covered。
+        // 该订阅还没收过，先补投，不能拿整窗再付一次。
+        if matches!(
+            view,
             Answered::Go(_)
-        );
+                | Answered::Narrow { .. }
+                | Answered::Covered { .. }
+                | Answered::Reuse { .. }
+        ) {
+            let pending: Option<String> = store
+                .read()?
+                .query_row(
+                    "SELECT a.id FROM subscriptions s
+                JOIN attempts a ON a.send_key=s.send_key JOIN artifacts f ON f.id=a.id
+                WHERE s.step=?1 AND s.delivery='waiting' AND a.outcome='truncated' AND f.version=?2
+                AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id)
+                ORDER BY a.seq DESC LIMIT 1",
+                    params![step, p.order.grant.version.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(unreadable)?;
+            if let Some(id) = pending {
+                return Ok(Dispatch::Local(Answered::Collect {
+                    attempt: ai7_store::parse(&id)?,
+                }));
+            }
+        }
+        let local = !matches!(view, Answered::Go(_));
+        let defer = |address| -> Result<(), ServiceError> {
+            let name = identity(&*store.read()?)?;
+            self.state.lock().expect("发送锁").deferred.insert(
+                (name, step.clone()),
+                Deferred {
+                    line: line.clone(),
+                    address,
+                    binding,
+                },
+            );
+            Ok(())
+        };
         if !local && !self.confirmed(&line, http.address())? {
+            defer(Some(http.address().clone()))?;
             book::release(store, step.clone(), None)?;
             return Ok(Dispatch::Blocked(Blocked::ConfirmAddress));
         }
@@ -521,13 +613,22 @@ impl<'a> Engine<'a> {
                 Err(Blocked::SameError) => return pause(GapWhy::SameError {}),
                 Err(reason @ Blocked::Cooling { until }) => {
                     let step = step.clone();
+                    let lane = json(
+                        &serde_json::json!({"step":step,"provider":line.route.provider,"site":line.site,"pool":line.pool,"model":line.route.model}),
+                    );
                     store.finish(move |w| {
+                    change(w,"INSERT INTO checkpoints(id,task,order_key,kind,body)
+                    SELECT lower(hex(randomblob(16))),task,order_key,'cooling',?2 FROM run_steps
+                    WHERE id=?1 AND state IN ('ready','running','held')",params![step,lane])?;
                     if change(w,"UPDATE run_steps SET state='held',not_before=?2 WHERE id=?1 AND state IN ('ready','running','held')",params![step,until.as_secs_f64().ceil() as i64])?>0{book::touch(w)?;}
                     Ok(())
                 })?;
                     return Ok(Dispatch::Blocked(reason));
                 }
                 Err(reason) => {
+                    if reason == Blocked::Halted {
+                        defer(None)?;
+                    }
                     book::release(store, step.clone(), None)?;
                     return Ok(Dispatch::Blocked(reason));
                 }
@@ -548,9 +649,15 @@ impl<'a> Engine<'a> {
         }
         let revocation = now.revocation;
         let response = guard::register(store, p.clone(), line.clone(), sending, now.clone())?;
-        let complete = |ids: Vec<String>| {
+        let complete = |ids: Vec<String>, result: Answered<()>| {
             let route = line.clone();
-            store.finish(move |w| book::reuse(w, &p, &route, &now, &ids))
+            Ok(
+                match store.finish(move |w| book::reuse(w, &p, &route, &now, &ids))? {
+                    Some(changed) if changed.is_empty() => Dispatch::Local(result),
+                    Some(changed) => Dispatch::Relocate { result, changed },
+                    None => Dispatch::Blocked(Blocked::Halted),
+                },
+            )
         };
         let permit = match response {
             Answered::Go(ticket) => ticket,
@@ -559,16 +666,13 @@ impl<'a> Engine<'a> {
                 return Ok(Dispatch::Local(Answered::Collect { attempt }));
             }
             Answered::Reuse { artifact, differs } => {
-                if !complete(vec![artifact.clone()])? {
-                    return Ok(Dispatch::Blocked(Blocked::Halted));
-                }
-                return Ok(Dispatch::Local(Answered::Reuse { artifact, differs }));
+                return complete(
+                    vec![artifact.clone()],
+                    Answered::Reuse { artifact, differs },
+                );
             }
             Answered::Covered { artifacts } => {
-                if !complete(artifacts.clone())? {
-                    return Ok(Dispatch::Blocked(Blocked::Halted));
-                }
-                return Ok(Dispatch::Local(Answered::Covered { artifacts }));
+                return complete(artifacts.clone(), Answered::Covered { artifacts });
             }
             Answered::Narrow { spans } => return Ok(Dispatch::Local(Answered::Narrow { spans })),
             Answered::Refused {
@@ -577,13 +681,15 @@ impl<'a> Engine<'a> {
             } => return pause(why.unwrap_or(GapWhy::OutsideGrant {})),
         };
         let Some(slot) = slot else {
-            let _ = permit.cancel(store);
+            let registered = permit.attempt();
+            permit.cancel(store).map_err(|_| broken())?;
+            book::release(store, step.clone(), Some(registered))?;
             return Ok(Dispatch::Blocked(Blocked::LaneFull));
         };
         let book = identity(&*store.read()?)?;
         let registered = permit.attempt();
         // 仅保存出站内容和地址的摘要，编辑同意重发时逐次核对。写不成就不出站。
-        let digest = http.digest();
+        let digest = consent;
         // 改线在初查与登记之间成功时，旧线路不能出站。登记后 change_routes 会拒绝改线。
         let saved=store.run(move |w| {
             let count=change(

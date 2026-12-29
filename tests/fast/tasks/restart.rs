@@ -287,7 +287,43 @@ fn changed_grant_or_text_cannot_receive() {
             _ => desk.sql("UPDATE tasks SET state='done',page='finished'"),
         }
         desk.receive(id, receipt(SendOutcome::Completed));
-        assert_eq!(deliver_to(&desk, &p, &line, id), Delivery::Inactive);
+        let delivered = deliver_to(&desk, &p, &line, id);
+        assert_eq!(
+            desk.count("SELECT count(*) FROM run_steps WHERE state IN ('running','ready','held')"),
+            0
+        );
+        if changed == 1 {
+            assert_eq!(
+                delivered,
+                Delivery::Relocate {
+                    changed: vec![p.draft[3].id],
+                    missing: vec![],
+                    rejected: 0
+                }
+            );
+            assert_eq!(desk.count("SELECT count(*) FROM attempts"), 1);
+            assert_eq!(
+                desk.count(&format!(
+                    "SELECT count(*) FROM artifacts WHERE version='{}'",
+                    p.order.grant.version
+                )),
+                1
+            );
+            assert_eq!(desk.count("SELECT count(*) FROM coverage"), 9);
+            assert_eq!(
+                desk.count(&format!(
+                    "SELECT count(*) FROM coverage WHERE unit='{}'",
+                    p.draft[3].id
+                )),
+                0
+            );
+            assert_eq!(
+                desk.count("SELECT count(*) FROM paragraphs WHERE text='合成替换段'"),
+                1
+            );
+            continue;
+        }
+        assert_eq!(delivered, Delivery::Inactive);
         assert_eq!(desk.count("SELECT count(*) FROM attempts"), 1);
         assert_eq!(desk.count("SELECT count(*) FROM artifacts"), 0);
         assert_eq!(desk.count("SELECT count(*) FROM coverage"), 0);

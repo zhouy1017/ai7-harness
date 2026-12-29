@@ -173,6 +173,7 @@ pub struct Prepared {
     endpoint: &'static Endpoint,
     model: String,
     sent_chars: u64,
+    cache_session: bool,
     timeouts: Timeouts,
     /// 拒单原话里万一回显了密钥，要抹掉。
     key: Secret,
@@ -365,6 +366,7 @@ fn build(request: Request, url: Url, plan: &Plan) -> Result<Prepared, NotSendabl
         endpoint: plan.endpoint,
         model: request.model,
         sent_chars: chars(&request.fixed) + chars(&request.text),
+        cache_session: plan.marker == Marker::Key,
         timeouts: request.timeouts,
         key: request.key,
     })
@@ -498,6 +500,30 @@ impl Prepared {
             .hash(bytes)
             .done()
             .into()
+    }
+
+    /// 编辑同意重发时只略去由本模块生成的随机缓存会话号。
+    /// 登记与出站核对仍使用完整的 digest。
+    pub fn consent_digest(&self) -> ai7_protocol::work::keys::Digest {
+        if !self.cache_session {
+            return self.digest();
+        }
+        let bytes = self
+            .request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .expect("已编码成 JSON");
+        let mut body: Value = serde_json::from_slice(bytes).expect("已编码成 JSON");
+        if let Some(obj) = body.as_object_mut()
+            && obj.remove("prompt_cache_key").is_some()
+        {
+            return ai7_store::digest::Digest::default()
+                .text(self.request.url().as_str())
+                .hash(&serde_json::to_vec(&body).expect("已编码成 JSON"))
+                .done()
+                .into();
+        }
+        self.digest()
     }
 
     pub fn address(&self) -> &ConfirmedAddress {

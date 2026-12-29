@@ -247,7 +247,7 @@ fn expand(w: &mut Write<'_>, orders: &[WorkOrder]) -> Result<(), ServiceError> {
             for key in &o.depends_on {
                 change(
                     w,
-                    "INSERT INTO step_needs(step,needs) SELECT ?1,id FROM run_steps WHERE task=?2 AND order_key=?3",
+                    "INSERT INTO step_needs(step,needs,required) SELECT ?1,id,0 FROM run_steps WHERE task=?2 AND order_key=?3",
                     params![id, task, key.0],
                 )?;
             }
@@ -281,16 +281,161 @@ pub fn reorder(w: &mut Write<'_>, task: TaskId, keys: &[OrderKey]) -> Result<boo
     Ok(true)
 }
 
+// 同一判定同时给领取、停放和任务页用。跨单依赖默认接受带缺口的回执。
+// 同单的输入依赖仍按 required 严格检查。
+const ELIGIBLE: &str = "NOT EXISTS(
+    SELECT 1 FROM step_needs n JOIN run_steps need ON need.id=n.needs
+    JOIN work_orders prior ON prior.task=need.task AND prior.key=need.order_key
+    WHERE n.step=s.id AND ((n.required=1 AND (need.state<>'done' OR prior.state='done_with_gaps'))
+    OR (n.required=0 AND need.state NOT IN ('done','parked','cancelled','unknown'))))
+    AND NOT EXISTS(SELECT 1 FROM json_each(o.body,'$.depends_on') dep WHERE NOT EXISTS(
+      SELECT 1 FROM work_orders other WHERE other.task=s.task AND other.key=dep.value
+      AND other.state IN ('done','done_with_gaps')))";
+
+/// 计划明确要求前单完整成功时，在领取前把对应的跨单边标为必需。
+pub fn require_complete(
+    w: &mut Write<'_>,
+    task: TaskId,
+    key: &OrderKey,
+    prior: &OrderKey,
+) -> Result<bool, ServiceError> {
+    let changed = change(
+        w,
+        "UPDATE step_needs SET required=1 WHERE step IN (
+        SELECT id FROM run_steps WHERE task=?1 AND order_key=?2 AND state='blocked')
+        AND needs IN (SELECT id FROM run_steps WHERE task=?1 AND order_key=?3)
+        AND ?2<>?3 AND required=0",
+        params![task.to_string(), key.0, prior.0],
+    )?;
+    if changed > 0 {
+        touch(w)?;
+        refresh(w, task, None)?;
+    }
+    Ok(changed > 0)
+}
+
+/// 领到后单时从前置工单原回执取缺口，不把前单的缺口抹成“没发现”。
+pub fn prior_gaps(
+    db: &Connection,
+    task: TaskId,
+    key: &OrderKey,
+) -> Result<Vec<ai7_protocol::work::order::Gap>, ServiceError> {
+    let mut q = db
+        .prepare(
+            "SELECT p.receipt FROM work_orders o JOIN json_each(o.body,'$.depends_on') dep
+        JOIN work_orders p ON p.task=o.task AND p.key=dep.value WHERE o.task=?1 AND o.key=?2
+        AND p.state='done_with_gaps' ORDER BY dep.key",
+        )
+        .map_err(unreadable)?;
+    let mut gaps = vec![];
+    for row in q
+        .query_map(params![task.to_string(), key.0], |r| r.get::<_, String>(0))
+        .map_err(unreadable)?
+    {
+        let receipt: ai7_protocol::work::order::Receipt =
+            serde_json::from_str(&row.map_err(unreadable)?).map_err(|_| broken())?;
+        gaps.extend_from_slice(receipt.ending.gaps());
+    }
+    Ok(gaps)
+}
+
+pub(super) fn refresh(
+    w: &mut Write<'_>,
+    task: TaskId,
+    finished: Option<(&str, &str)>,
+) -> Result<(), ServiceError> {
+    let id = task.to_string();
+    let current: String = w
+        .query_row("SELECT state FROM tasks WHERE id=?1", [&id], |r| r.get(0))
+        .map_err(unreadable)?;
+    if !matches!(current.as_str(), "waiting" | "running" | "interrupted") {
+        return Ok(());
+    }
+    let active = format!(
+        "SELECT 1 FROM run_steps s JOIN work_orders o ON o.task=s.task AND o.key=s.order_key
+      WHERE s.task=?1 AND o.state IN ('running','waiting','interrupted') AND
+      (s.state IN ('running','held') OR (s.state IN ('ready','blocked') AND {ELIGIBLE}))"
+    );
+    // 一单内仍有可领的 blocked 时不能连带中断。改线、补投或前单收尾后重算。
+    let opened = change(
+        w,
+        &format!(
+            "UPDATE work_orders SET state='running',why=NULL,at=unixepoch()
+        WHERE task=?1 AND state='interrupted' AND EXISTS({active} AND s.order_key=work_orders.key)"
+        ),
+        [&id],
+    )?;
+    let stopped=change(w,&format!("UPDATE work_orders SET state='interrupted',at=unixepoch(),
+        why=(SELECT r.why FROM run_steps r WHERE r.task=?1 AND r.order_key=work_orders.key
+            AND r.state IN ('unknown','parked') ORDER BY r.state='unknown' DESC,r.id LIMIT 1)
+        WHERE task=?1 AND state IN ('waiting','running') AND NOT EXISTS({active} AND s.order_key=work_orders.key)
+        AND EXISTS(SELECT 1 FROM run_steps r WHERE r.task=?1 AND r.order_key=work_orders.key AND r.state IN ('unknown','parked'))"),[&id])?;
+    if opened + stopped > 0 {
+        touch(w)?;
+    }
+    let (unfinished, gaps, can): (bool, bool, bool) = w
+        .query_row(
+            &format!(
+                "SELECT
+        count(*) FILTER(WHERE state NOT IN ('done','done_with_gaps'))>0,
+        count(*) FILTER(WHERE state='done_with_gaps')>0,EXISTS({active})
+        FROM work_orders WHERE task=?1"
+            ),
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(unreadable)?;
+    let mut why: Option<String> = None;
+    let (state, page) = if !unfinished {
+        (if gaps { "done_with_gaps" } else { "done" }, "finished")
+    } else if !can {
+        why=w.query_row("SELECT s.why FROM run_steps s JOIN work_orders o ON o.task=s.task AND o.key=s.order_key
+            WHERE s.task=?1 AND s.state IN ('unknown','parked') AND o.state='interrupted'
+            ORDER BY s.state='unknown' DESC,o.place,s.id LIMIT 1",[&id],|r|r.get(0)).optional().map_err(unreadable)?;
+        if why.is_none() {
+            why=w.query_row("SELECT json_extract(p.receipt,'$.ending.gaps[0].why') FROM step_needs n
+                JOIN run_steps s ON s.id=n.step JOIN run_steps x ON x.id=n.needs
+                JOIN work_orders p ON p.task=x.task AND p.key=x.order_key
+                WHERE s.task=?1 AND s.state='blocked' AND n.required=1 AND p.state='done_with_gaps' LIMIT 1",
+                [&id],|r|r.get(0)).optional().map_err(unreadable)?.flatten();
+        }
+        if why.is_some() {
+            ("interrupted", "needs_editor")
+        } else {
+            ("running", "running")
+        }
+    } else {
+        ("running", "running")
+    };
+    let updated = change(
+        w,
+        "UPDATE tasks SET state=?2,page=?3,why=?4 WHERE id=?1 AND (state<>?2 OR page<>?3 OR why IS NOT ?4)",
+        params![id, state, page, why],
+    )?;
+    if updated > 0 || finished.is_some() {
+        let mut detail = json!({"state":state});
+        if let Some((key, ending)) = finished {
+            detail["order"] = json!(key);
+            detail["ending"] = json!(ending);
+        }
+        event(w, task, "state", &json(&detail))?;
+    } else if opened + stopped > 0 {
+        listing::post(w, task)?;
+    }
+    Ok(())
+}
+
 /// 领取一步。依赖的单和步骤在同一事务里重看，跨机合并后不靠旧的 ready 标记。
-pub fn pick(w: &mut Write<'_>, now: i64) -> Result<Option<String>, ServiceError> {
-    let found=w.query_row("SELECT s.id,s.task FROM run_steps s JOIN work_orders o ON o.task=s.task AND o.key=s.order_key
+pub(super) fn pick(
+    w: &mut Write<'_>,
+    now: i64,
+    skip: &[String],
+) -> Result<Option<String>, ServiceError> {
+    let found=w.query_row(&format!("SELECT s.id,s.task FROM run_steps s JOIN work_orders o ON o.task=s.task AND o.key=s.order_key
         JOIN tasks t ON t.id=s.task WHERE t.state IN ('waiting','running') AND o.state IN ('waiting','running')
         AND (s.state IN ('ready','blocked') OR (s.state='held' AND s.not_before<=?1))
-        AND NOT EXISTS(SELECT 1 FROM step_needs n JOIN run_steps need ON need.id=n.needs
-            WHERE n.step=s.id AND need.state<>'done' AND (n.required=1 OR need.state NOT IN ('parked','cancelled','unknown')))
-        AND NOT EXISTS(SELECT 1 FROM json_each(o.body,'$.depends_on') dep WHERE NOT EXISTS(
-            SELECT 1 FROM work_orders other WHERE other.task=s.task AND other.key=dep.value AND other.state IN ('done','done_with_gaps')))
-        ORDER BY t.at,o.place,o.key,s.place,s.id LIMIT 1",[now],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(unreadable)?;
+        AND {ELIGIBLE} AND s.id NOT IN (SELECT value FROM json_each(?2))
+        ORDER BY t.at,o.place,o.key,s.place,s.id LIMIT 1"),params![now,json(&skip)],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional().map_err(unreadable)?;
     let Some((step, task)) = found else {
         return Ok(None);
     };
@@ -351,10 +496,15 @@ pub fn finish_order(
     let task = receipt.task.to_string();
     let key = &receipt.order.0;
     let body:Option<String>=w.query_row("SELECT o.body FROM work_orders o JOIN tasks t ON t.id=o.task
-        WHERE o.task=?1 AND o.key=?2 AND t.state IN ('running','waiting') AND o.state IN ('running','waiting')
-        AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.task=o.task AND s.order_key=o.key AND s.state<>'done')
+        WHERE o.task=?1 AND o.key=?2 AND t.state IN ('running','waiting','interrupted') AND o.state IN ('running','waiting','interrupted')
+        AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.task=o.task AND s.order_key=o.key AND s.state<>'done'
+            AND NOT (s.state IN ('parked','unknown') AND ?3='done_with_gaps' AND EXISTS(
+                SELECT 1 FROM json_each(?4) gap WHERE json_extract(gap.value,'$.step')=s.step
+                AND json_extract(gap.value,'$.why')=json(s.why)
+                AND NOT EXISTS(SELECT 1 FROM json_each(s.spans) span WHERE NOT EXISTS(
+                    SELECT 1 FROM json_each(gap.value,'$.spans') included WHERE included.value=span.value)))))
         AND (?3<>'done' OR NOT EXISTS(SELECT 1 FROM checkpoints c WHERE c.task=o.task AND c.order_key=o.key AND c.kind='list_gaps'))",
-        params![task,key,state], |r|r.get(0)).optional().map_err(unreadable)?;
+        params![task,key,state,json(&receipt.ending.gaps())], |r|r.get(0)).optional().map_err(unreadable)?;
     let Some(body) = body else { return Ok(false) };
     let o: WorkOrder = serde_json::from_str(&body).map_err(|_| broken())?;
     if o.task != receipt.task
@@ -372,19 +522,7 @@ pub fn finish_order(
         "UPDATE work_orders SET state=?3,receipt=?4,why=NULL,at=unixepoch() WHERE task=?1 AND key=?2",
         params![task, key, state, json(receipt)],
     )?;
-    let root:String=w.query_row("SELECT CASE WHEN sum(state NOT IN ('done','done_with_gaps'))>0 THEN 'running'
-        WHEN sum(state='done_with_gaps')>0 THEN 'done_with_gaps' ELSE 'done' END FROM work_orders WHERE task=?1",[&task],|r|r.get(0)).map_err(unreadable)?;
-    change(
-        w,
-        "UPDATE tasks SET state=?2,page=CASE WHEN ?2='running' THEN 'running' ELSE 'finished' END,why=NULL WHERE id=?1",
-        [&task, &root],
-    )?;
-    event(
-        w,
-        receipt.task,
-        "state",
-        &json(&json!({"state":root,"order":key,"ending":state})),
-    )?;
+    refresh(w, receipt.task, Some((key, state)))?;
     Ok(true)
 }
 
@@ -414,30 +552,30 @@ pub fn change_routes(
         return Ok(false);
     }
     let old:Option<String>=w.query_row("SELECT t.routes FROM tasks t WHERE t.id=?1 AND t.state IN ('waiting','running','interrupted')
-        AND NOT EXISTS(SELECT 1 FROM run_steps r WHERE r.task=t.id AND r.state='unknown')
+        AND EXISTS(SELECT 1 FROM run_steps r JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
+            WHERE r.task=t.id AND r.state NOT IN ('unknown','done','cancelled') AND o.state IN ('running','waiting','interrupted'))
         AND NOT EXISTS(SELECT 1 FROM run_steps r JOIN subscriptions s ON s.step=r.id JOIN attempts a ON a.send_key=s.send_key
-          WHERE r.task=t.id AND s.delivery='waiting' AND (a.stage IN ('registered','maybe_sent')
-          OR (a.outcome='unknown' AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id))))",
+          WHERE r.task=t.id AND s.delivery='waiting' AND a.stage IN ('registered','maybe_sent'))",
         [&id],|r|r.get(0)).optional().map_err(unreadable)?;
     let Some(old) = old else { return Ok(false) };
     let previous: Value = serde_json::from_str(&old).map_err(|_| broken())?;
-    let changed = change(
+    change(
         w,
         "UPDATE run_steps SET state='ready',why=NULL,not_before=NULL,at=unixepoch()
-        WHERE task=?1 AND (state='held' OR (state='parked' AND json_extract(why,'$.kind') IN
+        WHERE task=?1 AND order_key IN (SELECT key FROM work_orders WHERE task=?1 AND state IN ('running','waiting','interrupted')) AND (state='held' OR (state='parked' AND json_extract(why,'$.kind') IN
             ('outside_grant','refused','tools_not_proven_off','no_model')))",
         [&id],
     )?;
-    if changed > 0 {
-        change(w,"UPDATE work_orders SET state='running',why=NULL,at=unixepoch()
-            WHERE task=?1 AND state='interrupted' AND key IN (SELECT order_key FROM run_steps WHERE task=?1 AND state='ready')",[&id])?;
-    }
+
     change(w,"UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
         WHERE delivery='waiting' AND step IN (SELECT id FROM run_steps WHERE task=?1 AND state='ready')
         AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.send_key=subscriptions.send_key AND a.outcome IN ('completed','truncated') AND NOT EXISTS(SELECT 1 FROM artifacts f WHERE f.id=a.id))",[&id])?;
-    change(w,"UPDATE tasks SET routes=?2,state=CASE WHEN ?3>0 THEN 'running' ELSE state END,
-        page=CASE WHEN ?3>0 THEN 'running' ELSE page END,why=CASE WHEN ?3>0 THEN NULL ELSE why END WHERE id=?1",
-        params![id,json(&routes),changed as i64])?;
+    change(
+        w,
+        "UPDATE tasks SET routes=?2 WHERE id=?1",
+        params![id, json(&routes)],
+    )?;
+    refresh(w, task, None)?;
     event(
         w,
         task,
@@ -447,4 +585,39 @@ pub fn change_routes(
         ),
     )?;
     Ok(true)
+}
+
+/// 仅先前获准、当前已撤下的绑定算旧线。伪造线路仍按越权处理。
+pub(super) fn superseded(db: &Connection, p: &Piece, line: &Through) -> Result<bool, ServiceError> {
+    let mut q = db
+        .prepare(
+            "SELECT t.frozen,e.detail FROM tasks t JOIN task_events e ON e.task=t.id
+        WHERE t.id=?1 AND e.kind='routes' ORDER BY e.seq DESC",
+        )
+        .map_err(unreadable)?;
+    let rows = q
+        .query_map([p.order.task.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(unreadable)?;
+    let approved = |raw: &str| -> Result<bool, ServiceError> {
+        let v: Value = serde_json::from_str(raw).map_err(|_| broken())?;
+        Ok(v["lines"]
+            .as_array()
+            .is_some_and(|values| values.contains(&address(line))))
+    };
+    for (i, row) in rows.enumerate() {
+        let (frozen, change) = row.map_err(unreadable)?;
+        if i == 0 {
+            if approved(&change)? {
+                return Ok(false);
+            }
+            if approved(&frozen)? {
+                return Ok(true);
+            }
+        } else if approved(&change)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

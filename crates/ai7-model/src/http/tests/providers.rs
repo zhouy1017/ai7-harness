@@ -1113,3 +1113,18 @@ async fn dated_retry_after_uses_the_provider_clock_delay() {
         limited(Some(30))
     );
 }
+
+#[test]
+fn mistral_consent_ignores_only_session() {
+    let mut a = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    a.session_id = "one".into();
+    let a = prepare_for(a).unwrap();
+    let mut b = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    b.session_id = "two".into();
+    let b = prepare_for(b).unwrap();
+    assert_ne!(a.digest(), b.digest());
+    assert_eq!(a.consent_digest(), b.consent_digest());
+    let mut c = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    c.text.push('改');
+    assert_ne!(a.consent_digest(), prepare_for(c).unwrap().consent_digest());
+}
