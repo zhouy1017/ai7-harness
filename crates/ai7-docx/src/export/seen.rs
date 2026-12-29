@@ -37,8 +37,15 @@ const BRIGHT: [(&str, &str); 16] = [
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Cell {
     fill: Option<String>,
-    /// 表格样式写了隐藏。【待验】真 Word 怎么算没有量过，当藏着。
-    hides: bool,
+    table: Table,
+}
+
+/// 表格样式给格子里的字带来的隐藏，也是拿真 Word 量的：整张表写了隐藏的再翻一次，只管几行几列的条件里
+/// 写了的说不准，当藏着；整张表那个条件里写的不算；里面套着的表只看自己的样式。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Table {
+    flips: bool,
+    doubtful: bool,
 }
 
 /// 隐藏、粗体、斜体：几层样式合起来是同一个算法。
@@ -54,8 +61,8 @@ struct Layer {
     fill: Option<String>,
     /// 段落的底色。
     shade: Option<String>,
-    /// 表格样式里整张表的、头一行头一列这些的，哪一处写了隐藏。
-    hides: bool,
+    /// 表格样式里头一行、头一列这些条件，有没有写藏的、有没有写不藏的。
+    parts: (bool, bool),
     /// 照着照着绕成一圈，圈里有写了隐藏的：说不准，当藏着。
     ring: bool,
 }
@@ -77,12 +84,21 @@ impl Layer {
     }
 
     fn style(style: &El) -> Self {
-        let ghostly = |one: &El| Self::look(one.child("w:rPr")).turns[0] == Some(true);
-        let table = style.attr("w:type") == Some("table");
+        let mut parts = (false, false);
+        for one in style.kids.iter().filter(|one| one.name == "w:tblStylePr") {
+            // 这个条件写的是整张表，Word 不理。
+            if one.attr("w:type") != Some("wholeTable") {
+                match Self::look(one.child("w:rPr")).turns[0] {
+                    Some(true) => parts.0 = true,
+                    Some(false) => parts.1 = true,
+                    None => {}
+                }
+            }
+        }
         let shade = style.child("w:pPr").and_then(|one| one.child("w:shd"));
         Self {
             shade: colour(shade, "w:fill"),
-            hides: table && (ghostly(style) || style.kids.iter().any(ghostly)),
+            parts,
             ..Self::look(style.child("w:rPr"))
         }
     }
@@ -100,7 +116,7 @@ impl Layer {
             ink: self.ink.or_else(|| below.ink.clone()),
             fill: self.fill.or_else(|| below.fill.clone()),
             shade: self.shade.or_else(|| below.shade.clone()),
-            hides: self.hides || below.hides,
+            parts: (self.parts.0 || below.parts.0, self.parts.1 || below.parts.1),
             ring: self.ring || below.ring,
         }
     }
@@ -123,7 +139,41 @@ pub(super) struct Backdrop {
     /// 段落样式给字的格式。
     layer: Layer,
     around: Option<String>,
-    hides: bool,
+    table: Table,
+    /// 段落样式一路继承下来，是藏还是不藏。
+    hidden: bool,
+}
+
+/// 一段里的字藏不藏，除了字自己写的还看什么：段落样式算藏还是不藏，和所在的表格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Setting {
+    hidden: bool,
+    table: Table,
+}
+
+impl Backdrop {
+    pub(super) fn setting(&self) -> Setting {
+        Setting {
+            hidden: self.hidden,
+            table: self.table,
+        }
+    }
+}
+
+impl Setting {
+    /// 在算不准的表格里，段落样式又不一样：字上没有写明的，两处藏不藏可能不一样。
+    pub(super) fn parts(&self, other: &Self) -> bool {
+        self.table.doubtful && self.hidden != other.hidden
+    }
+}
+
+/// 一截字最后是什么样子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Look {
+    pub veil: Veil,
+    pub stress: Stress,
+    /// 在带隐藏的表格里藏着，字上却没有直接写明。
+    pub bare: bool,
 }
 
 /// 粗体、斜体：段落给的，和字自己定下来的（直接写的，文字样式和段落不一样的）。
@@ -153,6 +203,12 @@ fn on(one: &El) -> bool {
     !matches!(one.attr("w:val"), Some("0" | "false" | "off" | "none"))
 }
 
+/// 样式是不是这一类里默认的那个。没写不算，写了的和别的开关一样认。
+fn usual(style: &El) -> bool {
+    let value = style.attr("w:default");
+    value.is_some_and(|one| !matches!(one, "0" | "false" | "off" | "none"))
+}
+
 fn colour(one: Option<&El>, key: &str) -> Option<String> {
     let value = one?.attr(key)?.to_ascii_uppercase();
     (value != "AUTO").then_some(value)
@@ -180,7 +236,7 @@ impl<'a> Seen<'a> {
                 continue;
             };
             all_styles.insert(id, one);
-            if matches!(one.attr("w:default"), Some("1" | "true")) {
+            if usual(one) {
                 match one.attr("w:type") {
                     Some("paragraph") => out.plain = Some(id),
                     Some("table") => out.table = Some(id),
@@ -203,7 +259,7 @@ impl<'a> Seen<'a> {
     fn gather(&mut self, element: &'a El, around: &Cell, within: bool) {
         for one in &element.kids {
             match one.name.as_str() {
-                "w:p" if within || around.hides => {
+                "w:p" if within => {
                     self.cells.insert(one, around.clone());
                 }
                 "w:p" => {}
@@ -212,15 +268,11 @@ impl<'a> Seen<'a> {
                     let style = style.and_then(|one| one.child("w:tblStyle"));
                     let style = style.and_then(|one| one.attr("w:val")).or(self.table);
                     let style = style.and_then(|id| self.styles.get(id));
-                    let hides = around.hides || style.is_some_and(|one| one.hides);
-                    self.gather(
-                        one,
-                        &Cell {
-                            hides,
-                            ..around.clone()
-                        },
-                        within,
-                    );
+                    let cell = Cell {
+                        table: style.map(|one| self.table(one)).unwrap_or_default(),
+                        ..around.clone()
+                    };
+                    self.gather(one, &cell, within);
                 }
                 // 表里套的表，照外层那一格的底色。
                 "w:tc" if !within => {
@@ -236,6 +288,20 @@ impl<'a> Seen<'a> {
         }
     }
 
+    fn table(&self, style: &Layer) -> Table {
+        let whole = style.turns[0];
+        let written = whole.is_some() || style.parts != (false, false);
+        // 文档默认就藏着的，表格里再写怎么算没有量过。
+        let hidden = self.defaults.turns[0] == Some(true);
+        Table {
+            flips: whole == Some(true),
+            doubtful: style.parts.0
+                || style.parts.1 && whole == Some(true)
+                || written && hidden
+                || style.ring,
+        }
+    }
+
     pub(super) fn paragraph(&self, element: &El) -> Backdrop {
         let properties = element.child("w:pPr");
         let id = properties.and_then(|one| one.child("w:pStyle"));
@@ -248,7 +314,8 @@ impl<'a> Seen<'a> {
             around: colour(shade, "w:fill")
                 .or_else(|| layer.shade.clone())
                 .or_else(|| cell?.fill.clone()),
-            hides: layer.ring || cell.is_some_and(|one| one.hides),
+            table: cell.map(|one| one.table).unwrap_or_default(),
+            hidden: layer.turns[0].unwrap_or(self.defaults.turns[0] == Some(true)),
             layer,
         }
     }
@@ -257,8 +324,8 @@ impl<'a> Seen<'a> {
     ///
     /// 直接写在字上的说了算。没写的看两头：段落样式一路继承下来是藏还是不藏，文字样式一路继承下来
     /// 是藏还是不藏，没写的都用文档默认。文字样式的和文档默认一样，就照段落的；不一样，就和段落的相反。
-    /// 粗体、斜体也这样算。
-    pub(super) fn word(&self, back: &Backdrop, direct: Option<&El>) -> (Veil, Stress) {
+    /// 粗体、斜体也这样算。隐藏还要看表格样式，见 [`Table`]。
+    pub(super) fn word(&self, back: &Backdrop, direct: Option<&El>) -> Look {
         let id = direct.and_then(|one| one.child("w:rStyle"));
         let id = id.and_then(|one| one.attr("w:val"));
         let named = id.and_then(|id| self.styles.get(id));
@@ -275,22 +342,25 @@ impl<'a> Seen<'a> {
             ground: [bold.0, italic.0],
             own: [bold.1, italic.1],
         };
-        let doubtful = back.hides || named.is_some_and(|one| one.ring);
+        let ring = back.layer.ring || named.is_some_and(|one| one.ring);
+        let Table { flips, doubtful } = back.table;
         let hidden = match direct.turns[0] {
             Some(own) => own,
-            None => doubtful || hidden.1.unwrap_or(hidden.0),
+            None => ring || doubtful || hidden.1.unwrap_or(hidden.0) != flips,
         };
+        let bare = hidden && direct.turns[0].is_none() && (flips || doubtful);
+        let look = |veil| Look { veil, stress, bare };
         if hidden {
-            return (Some(HiddenWhy::Hidden), stress);
+            return look(Some(HiddenWhy::Hidden));
         }
         let all = direct.upon(named.unwrap_or(&Layer::default()));
         let all = all.upon(&back.layer).upon(&self.defaults);
         if all.size.is_some_and(|size| size < TINY) {
-            return (Some(HiddenWhy::TooSmall), stress);
+            return look(Some(HiddenWhy::TooSmall));
         }
         let ground = all.fill.as_deref().or(back.around.as_deref());
         let same = all.ink.as_deref() == Some(ground.unwrap_or(PAPER));
-        (same.then_some(HiddenWhy::SameColour), stress)
+        look(same.then_some(HiddenWhy::SameColour))
     }
 }
 
@@ -391,7 +461,7 @@ mod tests {
             let seen = Seen::new(Some(&sheet.root), std::iter::once(&body.root));
             let found = body.root.kids.iter().map(|one| {
                 let look = one.child("w:r").and_then(|run| run.child("w:rPr"));
-                match seen.word(&seen.paragraph(one), look).0 {
+                match seen.word(&seen.paragraph(one), look).veil {
                     Some(HiddenWhy::Hidden) => '1',
                     None => '0',
                     other => panic!("{other:?}"),

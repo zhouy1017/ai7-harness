@@ -9,13 +9,15 @@ use super::{
     write::unchecked,
     xml::{El, Part, Patches, attribute},
 };
-use crate::import::{Fix, Ground, Sight};
+use crate::import::{Fix, Ground, Sight, Stress, Want};
 
 /// 一行字落在哪里：文件里现在这一段，和接受修订以后会并到的那几段。连着几个段落标记都删掉了的，
 /// 只接受前面几处也能并过去，中间的每一段都算。
 pub(super) struct Grounds {
-    pub here: Ground,
-    pub later: Vec<Ground>,
+    here: Ground,
+    later: Vec<Ground>,
+    /// 收在原件哪一段的段落标记上。别的段来的字是并过来的。
+    own: Option<usize>,
     fixes: HashMap<Key, Option<Fix>>,
 }
 
@@ -24,14 +26,23 @@ type Key = (Option<usize>, u32, Which);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Which {
-    /// 原件里的，是不是删掉的。
-    Kept(bool),
+    Kept(Gone),
     /// 新写的，要什么样子。
     Fresh(Veil),
 }
 
+/// 原件里的字写成删掉的没有。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Gone {
+    No,
+    /// 和后面的段落标记是同一个人连着一起删的：退回、接受都是一起的。
+    Along,
+    /// 可以单独退回来：段落标记那一处接受了，它就到后一段去了。
+    Alone,
+}
+
 impl Grounds {
-    pub(super) fn new(here: Ground, all: &[Ground]) -> Self {
+    pub(super) fn new(here: Ground, all: &[Ground], own: Option<usize>) -> Self {
         let mut later: Vec<Ground> = Vec::new();
         for one in all {
             if *one != here && !later.contains(one) {
@@ -41,37 +52,97 @@ impl Grounds {
         Self {
             later,
             here,
+            own,
             fixes: HashMap::new(),
         }
     }
 
+    fn all(&self) -> impl Iterator<Item = &Ground> {
+        self.later.iter().chain([&self.here])
+    }
+
+    /// 原件第 `own` 段的字在这里是并过来的、换了样式的，或者接受以后还要并走。
+    fn moved(&self, sight: &Sight, own: u32) -> bool {
+        let same = || sight.ground(own as usize, None, true) == self.here;
+        self.own != Some(own as usize) || !self.later.is_empty() || !same()
+    }
+
+    /// 要藏着的字得在字上写明，哪怕算出来本来就藏着：表格样式带着隐藏，动过的字不靠它。
+    fn plainly(&self, sight: &Sight, own: u32) -> bool {
+        self.all().any(Ground::shaded) && self.moved(sight, own)
+    }
+
+    /// 这里的表格算不准，原件第 `own` 段的字又动过。新写的没有 `own`。
+    pub(super) fn doubtful(&self, sight: &Sight, own: Option<u32>) -> bool {
+        self.all().any(Ground::doubtful) && own.is_none_or(|own| self.moved(sight, own))
+    }
+
     /// 原件第 `own` 段的字写在这里，不用问就知道看着一样。
     pub(super) fn still(&self, sight: &Sight, own: u32) -> bool {
-        self.later.is_empty() && sight.ground(own as usize, None, true) == self.here
+        self.later.is_empty()
+            && sight.ground(own as usize, None, true) == self.here
+            && !self.plainly(sight, own)
     }
 
     /// 原件里的字，样子和原来一样。`own`：它原来那一段；还在原处的，拒绝以后也要对。`gone`：记成删掉的，
-    /// 接受以后没有了，不看那时候的样子；为那时候另写格式，拒绝以后反倒和原件不一样。
+    /// 全部接受以后就没有了，不看那时候的样子；能单独退回来的，只管藏着的到后一段去也藏着。
     pub(super) fn kept(
         &mut self,
         sight: &Sight,
         look: Option<&El>,
         own: (u32, bool),
-        gone: bool,
+        gone: Gone,
     ) -> Option<Fix> {
         let origin = sight.ground(own.0 as usize, None, true);
-        let later = if gone { &[][..] } else { &self.later };
-        if origin == self.here && later.is_empty() {
+        let later = if gone == Gone::Along {
+            &[][..]
+        } else {
+            &self.later
+        };
+        let plainly = match gone {
+            Gone::No => self.plainly(sight, own.0),
+            _ => !later.is_empty() && self.all().any(Ground::shaded),
+        };
+        if origin == self.here && later.is_empty() && !plainly {
             return None;
         }
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
         let key = (look.map(|one| one.start), own.0, Which::Kept(gone));
         let here = &self.here;
         let fix = self.fixes.entry(key).or_insert_with(|| {
-            let want = (sight.sees(&origin, &find), sight.stress(&origin, &find));
+            let want = Want {
+                veil: sight.sees(&origin, &find),
+                stress: sight.stress(&origin, &find),
+                plainly,
+            };
             let back = own.1.then_some(&origin);
-            let others: Vec<&Ground> = later.iter().chain(back).collect();
-            sight.fix(here, &others, &find, want)
+            let near: Vec<&Ground> = back.into_iter().collect();
+            let far: Vec<&Ground> = later.iter().chain(back).collect();
+            if gone != Gone::Alone {
+                return sight.fix(here, &far, &find, want);
+            }
+            let fix = sight.fix(
+                here,
+                &near,
+                &find,
+                Want {
+                    plainly: false,
+                    ..want
+                },
+            );
+            if want.veil.is_none() {
+                return fix;
+            }
+            // 粗体、斜体不跟着到后一段去。
+            let (bold, italic) = fix.map_or((None, None), |one| (one.bold, one.italic));
+            let stress = Stress::default();
+            let fix = sight.fix(here, &far, &find, Want { stress, ..want });
+            let fix = Fix {
+                bold,
+                italic,
+                ..fix.unwrap_or_default()
+            };
+            (fix != Fix::default()).then_some(fix)
         });
         fix.clone()
     }
@@ -86,11 +157,17 @@ impl Grounds {
     ) -> Option<Fix> {
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
         let key = (look.map(|one| one.start), own, Which::Fresh(want));
+        let plainly = self.all().any(Ground::shaded);
         let (here, later) = (&self.here, &self.later);
         let fix = self.fixes.entry(key).or_insert_with(|| {
             let origin = sight.ground(own as usize, None, true);
             let others: Vec<&Ground> = later.iter().collect();
-            sight.fix(here, &others, &find, (want, sight.stress(&origin, &find)))
+            let want = Want {
+                veil: want,
+                stress: sight.stress(&origin, &find),
+                plainly,
+            };
+            sight.fix(here, &others, &find, want)
         });
         fix.clone()
     }

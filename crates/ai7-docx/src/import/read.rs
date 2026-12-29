@@ -10,8 +10,8 @@ use super::{
     numbering::Numbering,
     package::{Package, Rel},
     sight::{PAPER, Sight, Spot, TINY},
-    styles::{Look, Props, Resolved, Styles},
-    xml::Element,
+    styles::{Look, Props, Resolved, Shade, Styles},
+    xml::{Element, switched},
 };
 use crate::model::{
     Anchor, Comment, Document, Finding, HiddenWhy, ImportHow as How, ImportWhat as What, Inline,
@@ -106,8 +106,8 @@ struct Walk {
     tables: u32,
     cell: Option<TableCell>,
     cell_fill: Option<String>,
-    /// 所在的表格，样式里写了隐藏。
-    veiled: bool,
+    /// 所在的表格带来的隐藏。
+    shade: Shade,
     fields: Vec<Field>,
     whole_fields: HashSet<usize>,
     /// 落在段落之间的范围起点，挂到下一段开头。
@@ -519,7 +519,7 @@ impl Reader {
             style: style.clone(),
             fill: direct.fill.clone(),
             cell: walk.cell_fill.clone(),
-            veiled: walk.veiled,
+            shade: walk.shade,
         };
         let mut context = Context {
             paragraph: resolved,
@@ -696,9 +696,9 @@ impl Reader {
             .and_then(|rpr| rpr.child("w:rStyle"))
             .and_then(Element::val);
         let ground = &context.paragraph;
-        let veiled = walk.veiled || ground.veiled;
         let look = Look::read(rpr);
-        let look = self.styles.word(&ground.look, veiled, style, &look);
+        let table = (ground.veiled, walk.shade);
+        let look = self.styles.word(&ground.look, table, style, &look);
         (style.map(str::to_string), look)
     }
 
@@ -959,8 +959,8 @@ impl Reader {
         gather(element, "w:tr", &mut rows);
         let style = element.child("w:tblPr");
         let style = style.and_then(|one| one.child("w:tblStyle"));
-        let around = walk.veiled;
-        walk.veiled |= self.styles.hides(style.and_then(Element::val));
+        let shade = self.styles.shade(style.and_then(Element::val));
+        let around = std::mem::replace(&mut walk.shade, shade);
         // 表里套的表，字算在外层那一格。
         if outer.is_some() {
             for row in rows {
@@ -968,7 +968,7 @@ impl Reader {
                     self.block(walk, row, revised)?;
                 }
             }
-            walk.veiled = around;
+            walk.shade = around;
             return Ok(());
         }
         self.find(What::Tables, How::Changed);
@@ -1072,7 +1072,7 @@ impl Reader {
         }
         walk.cell = None;
         walk.cell_fill = None;
-        walk.veiled = around;
+        walk.shade = around;
         Ok(())
     }
 
@@ -1167,7 +1167,7 @@ fn comments(
     let mut threads = HashMap::new();
     for one in extended.iter().flat_map(Element::elements) {
         if let Some(id) = one.attr("w15:paraId") {
-            let done = matches!(one.attr("w15:done"), Some("1" | "true"));
+            let done = switched(one.attr("w15:done"));
             threads.insert(id, (one.attr("w15:paraIdParent"), done));
         }
     }

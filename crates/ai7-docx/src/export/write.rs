@@ -3,7 +3,7 @@
 //! 外壳照一个栈开合：前后两片外壳一样就接着写，不一样就合上再开。整个没动的 `w:r` 抄原来的字节。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     ops::Range,
     rc::Rc,
@@ -14,9 +14,9 @@ use super::{
     check::Elements,
     compose::{Book, Place, Region},
     copies::Copies,
-    dress::{Grounds, dressed, inside, layered},
+    dress::{Gone, Grounds, dressed, inside, layered},
     flatten::{How, move_range, whole},
-    leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion},
+    leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion, mark_deleter},
     marks::Marks,
     plan::{Ed, Item, What},
     xml::{El, Part, attribute, escape, writable},
@@ -97,6 +97,8 @@ struct Line {
     section: Option<String>,
     /// 字落在什么样的段里。
     grounds: Option<Grounds>,
+    /// 从第几项起，删掉的字是和段落标记同一个人连着一起删的。
+    along: usize,
 }
 
 /// 拼好的一段。
@@ -175,6 +177,8 @@ pub(super) struct Writer<'w, 'a, 'x> {
     homes: HashMap<usize, usize>,
     /// 原件的哪一段会并到什么样的几段去，见 [`Self::following`]。
     joins: HashMap<usize, Rc<Vec<Ground>>>,
+    /// 在算不准的表格里动过、写成了藏着的字：原件的哪一段（新写的照它挨着的），几个。
+    pub doubts: BTreeMap<usize, usize>,
 }
 
 impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
@@ -210,6 +214,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             worded: HashSet::new(),
             homes,
             joins: HashMap::new(),
+            doubts: BTreeMap::new(),
         };
         if book.marked && book.strip.is_none() {
             out.know();
@@ -543,12 +548,29 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         line: &mut Line,
         tok: u32,
         run: u32,
-        (copy, gone): (bool, bool),
+        (copy, gone): (bool, Gone),
     ) -> Option<Fix> {
         let look = self.leaves.look(run);
         let own = self.leaves.toks[tok as usize].paragraph;
         let grounds = line.grounds.as_mut()?;
         grounds.kept(self.sight, look, (own, !copy), gone)
+    }
+
+    /// 算不准的表格里，这个格式的字动过、写成了藏着的，记下来说给编辑听。
+    fn doubt(
+        &mut self,
+        line: &Line,
+        look: Option<&El>,
+        (own, moved): (u32, bool),
+        fix: Option<&Fix>,
+        count: usize,
+    ) {
+        let written = look.is_some_and(|look| look.child("w:vanish").is_some());
+        let doubtful = |all: &Grounds| all.doubtful(self.sight, moved.then_some(own));
+        let hidden = fix.is_some_and(|fix| fix.vanish == Some(true));
+        if hidden && !written && line.grounds.as_ref().is_some_and(doubtful) {
+            *self.doubts.entry(own as usize).or_default() += count;
+        }
     }
 
     fn take_pen(&mut self, line: &mut Line, source: Source<'x>, pen: Pen) {
@@ -768,6 +790,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         for (&(to, mark), like) in lines.iter().zip(likes) {
             let mut line = Line {
                 grounds: grounds.next(),
+                along: self.along(items, from..to, mark, items[to].at.map(|at| at.0)),
                 ..Default::default()
             };
             self.fill(
@@ -788,7 +811,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let first = || self.book.units[region.units.start].paragraphs.start;
             let like = before.unwrap_or_else(first);
             let here = self.sight.ground(like, None, true);
-            line.grounds = Some(Grounds::new(here, &[]));
+            line.grounds = Some(Grounds::new(here, &[], Some(like)));
+            line.along = items.len();
             let rest = end..items.len();
             self.fill(
                 &mut line,
@@ -897,6 +921,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                     };
                     let grounds = line.grounds.as_mut();
                     pen.fix = grounds.and_then(|all| all.fresh(self.sight, look, own, item.veil));
+                    self.doubt(line, look, (own, false), pen.fix.as_ref(), 1);
                     self.take_pen(line, source, pen);
                     let written = match one {
                         '\r' => Err('\r'),
@@ -1033,7 +1058,25 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let run = &self.leaves.runs[leaf.run as usize];
         // 接受以后没有了的。
         let struck = item.ed == Ed::Deleted || item.sg.is_some_and(|sg| !sg.add);
-        let fix = self.carried(line, tok, leaf.run, (copy, struck));
+        let gone = match struck || leaf.deleted && fate == Fate::Kept {
+            false => Gone::No,
+            true if nth >= line.along => Gone::Along,
+            true => Gone::Alone,
+        };
+        let fix = self.carried(line, tok, leaf.run, (copy, gone));
+        if gone == Gone::No {
+            let toks = if leaf.text {
+                tok..tok + 1
+            } else {
+                leaf.toks.clone()
+            };
+            for one in toks {
+                let letter = matches!(self.leaves.toks[one as usize].kind, Kind::Char(_));
+                let look = self.leaves.run(one).and_then(|run| self.leaves.look(run));
+                let moved = (self.leaves.toks[one as usize].paragraph, true);
+                self.doubt(line, look, moved, fix.as_ref(), usize::from(letter));
+            }
+        }
         // 注音这类外壳里面的字另有格式，段落变了就一截截看。
         let own = one.paragraph;
         let grounds = line.grounds.as_ref();
@@ -1085,7 +1128,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             };
             let mut xml = whole(source.part, leaf.el, how)?;
             if odd && let Some(grounds) = &mut line.grounds {
-                let fix = |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy), struck);
+                let fix = |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy), gone);
                 xml = inside(source.part, leaf.el, xml, prefix, fix)?;
             }
             let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
@@ -1292,6 +1335,50 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         self.sight.ground(body, Some(style), cell)
     }
 
+    /// 一行里从第几项起，删掉的字和收尾的段落标记是同一个人连着一起删的：Word 当一处修订。
+    fn along(
+        &self,
+        items: &[Item],
+        range: Range<usize>,
+        mark: Mark,
+        current: Option<usize>,
+    ) -> usize {
+        let Mark::Own {
+            paragraph,
+            deleted,
+            bare,
+        } = mark
+        else {
+            return range.end;
+        };
+        let signer = |at: u32| {
+            let one = &self.marks.signers[at as usize];
+            [&*one.name, &*one.date]
+        };
+        let own = mark_deleter(self.elements[paragraph].0)
+            .filter(|_| self.keeps_mark(paragraph, bare, current).1);
+        let Some(who) = own.or_else(|| deleted.then(|| signer(0))) else {
+            return range.end;
+        };
+        let along = |item: &&Item| {
+            let What::Orig(tok) = item.what else {
+                return false;
+            };
+            let Some((_, leaf, _)) = self.leaf(item) else {
+                return false;
+            };
+            if self.leaves.toks[tok as usize].kind == Kind::Hidden {
+                return true;
+            }
+            let mine = self.leaves.deleter(leaf).or_else(|| match item.sg {
+                Some(sg) if !sg.add => Some(signer(sg.signer)),
+                _ => (item.ed == Ed::Deleted).then(|| signer(0)),
+            });
+            mine == Some(who)
+        };
+        range.end - items[range].iter().rev().take_while(along).count()
+    }
+
     /// 一处里的每一行落在什么样的段里，和段落标记记成删掉的，接受以后会并到的那几段。
     fn grounds(
         &mut self,
@@ -1316,13 +1403,17 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 }
                 Mark::New(_) => false,
             };
+            let own = match mark {
+                Mark::Own { paragraph, .. } => Some(paragraph),
+                Mark::New(_) => None,
+            };
             let mut all = match mark {
                 Mark::Own { paragraph, .. } if gone => after
                     .take()
                     .unwrap_or_else(|| self.following(paragraph).to_vec()),
                 _ => Vec::new(),
             };
-            out.push(Grounds::new(here.clone(), &all));
+            out.push(Grounds::new(here.clone(), &all, own));
             if !all.contains(&here) {
                 all.push(here);
             }

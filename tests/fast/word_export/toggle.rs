@@ -5,21 +5,14 @@ use ai7_docx::import::{
     HiddenWhy,
     RevisionChoice::{AsMarks, IntoText},
 };
-use ai7_protocol::{
-    ids::MarkId,
-    ops::{
-        manuscript::{Anchored, EditChange, Half, TextChange},
-        marks::{MarkKind, NewMark},
-    },
-    position::Position,
-};
+use ai7_protocol::ops::manuscript::{Anchored, EditChange, Half, TextChange};
 
 use super::{
     Book,
     library::stock,
-    make::{docx, para, plain},
+    make::{docx, para},
     reader::{View, dressed},
-    veils::{ALL, check, dress},
+    veils::{ALL, EDITS, check, dress},
 };
 
 /// 段落样式：N 是默认的，A 写了开，B 照 A 再开一次，B0 照 A 关掉，B2 照 A 没写，B3 照 B 再开一次。
@@ -186,66 +179,86 @@ fn words_keep_their_sight_whatever_styles_they_move_between() {
     }
 }
 
-/// 【待验】表格样式带的隐藏，真 Word 怎么算没有量过：当藏着，也列给编辑看。直接写明不藏的除外。
+/// 默认样式的开关，真 Word 里写 `on` 也算数，写 0、不写都不算；和写在字上的隐藏是同一套写法。
 #[test]
-fn words_a_table_style_may_hide_are_taken_as_hidden() {
-    let hide = "<w:rPr><w:vanish/></w:rPr>";
-    let shapes = [
-        hide.to_string(),
-        format!("<w:tblStylePr w:type=\"firstRow\">{hide}</w:tblStylePr>"),
-    ];
-    for shape in shapes {
-        let styles = format!(
-            "<w:style w:type=\"table\" w:styleId=\"Ghost\"><w:name w:val=\"鬼\"/>{shape}</w:style>\
-             <w:style w:type=\"table\" w:styleId=\"Child\"><w:name w:val=\"子\"/><w:basedOn w:val=\"Ghost\"/></w:style>"
+fn the_default_style_counts_however_its_switch_is_written() {
+    let styles = |kind: &str, value: Option<&str>| {
+        let value = value.map_or(String::new(), |one| format!(" w:default=\"{one}\""));
+        format!(
+            "<w:style w:type=\"{kind}\"{value} w:styleId=\"Usual\"><w:name w:val=\"平常\"/>\
+             <w:rPr><w:b/><w:vanish/></w:rPr></w:style>\
+             <w:style w:type=\"character\" w:styleId=\"Strong\"><w:name w:val=\"粗\"/>\
+             <w:rPr><w:b/></w:rPr></w:style>\
+             <w:style w:type=\"paragraph\" w:styleId=\"Open\"><w:name w:val=\"明\"/></w:style>"
+        )
+    };
+    let styled = |id: &str, mark: &str, inner: &str| {
+        let style = format!("<w:pStyle w:val=\"{id}\"/>");
+        para(&format!("<w:pPr>{style}{mark}</w:pPr>{inner}"))
+    };
+    let run = |text: &str| dress("", text);
+    let bold = dress(
+        "<w:rStyle w:val=\"Strong\"/><w:vanish w:val=\"0\"/>",
+        "粗字",
+    );
+    let gone = "<w:rPr><w:del w:id=\"1\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"/></w:rPr>";
+    let table = format!(
+        "<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+        styled("Open", "", &run("格里"))
+    );
+    for (value, counts) in [
+        (Some("on"), true),
+        (Some("true"), true),
+        (Some("1"), true),
+        (Some("0"), false),
+        (Some("false"), false),
+        (Some("off"), false),
+        (None, false),
+    ] {
+        // 段落的：“粗字”并到没写样式的“暗号”前面去，默认样式也是粗的，两层粗就不粗了。
+        let body = styled("Open", gone, &bold)
+            + &para(&dress("", "暗号"))
+            + &styled("Open", "", &run("末"));
+        let file = docx(&body, &[("styles", &styles("paragraph", value))]);
+        for choice in [IntoText, AsMarks] {
+            let book = Book::open(file.clone(), choice);
+            assert_eq!(hidden(&book), if counts { "暗号" } else { "" }, "{value:?}");
+            if choice == IntoText {
+                let built = check(&book, EDITS).unwrap();
+                let said: String = built.lost.iter().map(|one| &*one.body).collect();
+                assert_eq!(said.contains("2 个字的粗体、斜体会变"), counts, "{said}");
+                assert!(!said.contains("暗号"), "{said}");
+            }
+            for options in ALL {
+                let mut book = Book::open(file.clone(), choice);
+                let last = book.paragraphs.len() - 1;
+                book.change(last, 0, 0, "新");
+                check(&book, options).unwrap_or_else(|why| panic!("{value:?} {options:?}\n{why}"));
+            }
+        }
+        // 表格的：没写用哪个样式的表。
+        let body = styled("Open", "", &run("头")) + &table + &styled("Open", "", &run("末"));
+        let book = Book::open(
+            docx(&body, &[("styles", &styles("table", value))]),
+            IntoText,
         );
-        for id in ["Ghost", "Child"] {
-            let inner = dress("", "格里的字") + &dress("<w:vanish w:val=\"0\"/>", "明写的");
-            let table = format!(
-                "<w:tbl><w:tblPr><w:tblStyle w:val=\"{id}\"/></w:tblPr><w:tblGrid><w:gridCol/></w:tblGrid>\
-                 <w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>",
-                para(&inner),
-                para(&dress("", "又一段"))
-            );
-            let body = plain("头一段。") + &table + &plain("末一段。");
-            for choice in [IntoText, AsMarks] {
-                let book = Book::open(docx(&body, &[("styles", &styles)]), choice);
-                let hidden: Vec<Vec<_>> = book
-                    .paragraphs
-                    .iter()
-                    .map(|one| {
-                        let all = one.anchors.iter().filter_map(|one| match one.what {
-                            Anchored::Hidden { end, .. } => Some((one.at, end)),
-                            _ => None,
-                        });
-                        all.collect()
-                    })
-                    .collect();
-                assert_eq!(hidden, [vec![], vec![(0, 4)], vec![(0, 3)], vec![]]);
-                let library = stock(&book);
-                let desk = library.desk();
-                // 格子里的字现在不能直接改，只能提建议。
-                let now = desk.paragraphs();
-                for (at, start, end) in [(1, 2, 3), (1, 5, 6), (2, 0, 1)] {
-                    let new = NewMark {
-                        id: MarkId::random(),
-                        kind: MarkKind::Suggestion,
-                        position: Position {
-                            paragraph: now[at].id,
-                            start,
-                            end,
-                        },
-                        replacement: Some("换过".into()),
-                        body: None,
-                    };
-                    desk.add(vec![new], None);
-                }
-                let now = desk.book(&book, None);
-                for options in ALL {
-                    check(&now, options).unwrap_or_else(|why| panic!("{options:?}\n{why}"));
-                }
-                desk.close();
+        assert_eq!(hidden(&book), if counts { "格里" } else { "" }, "{value:?}");
+        for options in ALL {
+            check(&book, options).unwrap_or_else(|why| panic!("{value:?} {options:?}\n{why}"));
+        }
+    }
+}
+
+/// 稿面上标着藏的字。
+fn hidden(book: &Book) -> String {
+    let mut out = String::new();
+    for one in &book.paragraphs {
+        for anchor in &one.anchors {
+            if let Anchored::Hidden { end, .. } = anchor.what {
+                let all = one.text.chars().skip(anchor.at as usize);
+                out.extend(all.take((end - anchor.at) as usize));
             }
         }
     }
+    out
 }

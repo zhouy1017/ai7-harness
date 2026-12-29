@@ -618,7 +618,7 @@ fn one_letter_moved_by_hand_keeps_its_bold() {
 #[test]
 fn hidden_words_stay_hidden_however_the_book_was_edited() {
     // 弄坏了会红的几个。四百个种子的在扩展里。
-    play_all([4, 71, 358], false);
+    play_all([4, 71, 358, 614, 868], false);
 }
 
 #[test]

@@ -5,7 +5,8 @@
 use super::{
     HiddenWhy,
     read::hidden,
-    styles::{Look, Styles},
+    styles::{Look, Shade, Styles},
+    xml::on,
 };
 
 /// 没写底色的，纸是白的。
@@ -20,8 +21,8 @@ pub(super) struct Spot {
     /// 段落自己写的底色，和所在格子的底色。
     pub fill: Option<String>,
     pub cell: Option<String>,
-    /// 所在的表格，样式里写了隐藏。
-    pub veiled: bool,
+    /// 所在的表格带来的隐藏。
+    pub shade: Shade,
 }
 
 pub(crate) struct Sight {
@@ -35,7 +36,9 @@ pub(crate) struct Sight {
 pub(crate) struct Ground {
     look: Look,
     around: Option<String>,
+    /// 段落样式写坏了，当藏着。
     veiled: bool,
+    shade: Shade,
 }
 
 /// 字的格式里要另写的几样。
@@ -47,6 +50,15 @@ pub(crate) struct Fix {
     pub color: Option<String>,
     pub size: Option<u32>,
     pub fill: Option<String>,
+}
+
+/// 要一截字最后是什么样子。
+#[derive(Clone, Copy)]
+pub(crate) struct Want {
+    pub veil: Option<HiddenWhy>,
+    pub stress: Stress,
+    /// 要藏着的，算出来已经藏着也在字上写明。
+    pub plainly: bool,
 }
 
 /// 字自己带着的粗体、斜体：文字样式让它和段落的不一样，到哪里都还是这个样子。跟着段落走的，和直接写在
@@ -74,6 +86,16 @@ fn small(look: &Look) -> bool {
 }
 
 impl Ground {
+    /// 在带隐藏的表格里。
+    pub(crate) fn shaded(&self) -> bool {
+        self.shade.any()
+    }
+
+    /// 在算不准的表格里：只管几行几列的条件里写了隐藏。
+    pub(crate) fn doubtful(&self) -> bool {
+        self.shade.doubtful
+    }
+
     fn under(&self, look: &Look) -> String {
         let fill = look.fill.clone().or_else(|| self.around.clone());
         fill.unwrap_or_else(|| PAPER.into())
@@ -114,7 +136,8 @@ impl Sight {
         Ground {
             look: resolved.look,
             around: around.or_else(|| spot.cell.clone().filter(|_| cell)),
-            veiled: resolved.veiled || spot.veiled && cell,
+            veiled: resolved.veiled,
+            shade: if cell { spot.shade } else { Shade::default() },
         }
     }
 
@@ -122,7 +145,7 @@ impl Sight {
         let style = find("w:rStyle", "w:val").flatten();
         let direct = Look::gather(find);
         self.styles
-            .word(&ground.look, ground.veiled, style, &direct)
+            .word(&ground.look, (ground.veiled, ground.shade), style, &direct)
     }
 
     /// 这样格式的字放在这里，藏不藏、怎么藏的。
@@ -143,14 +166,18 @@ impl Sight {
         }
     }
 
-    /// 要这样格式的字放在 `here` 照 `want` 的样子藏着（或者看得见），照 `stress` 粗着、斜着，另写哪几样。
+    /// 要这样格式的字放在 `here` 照 `want` 的样子藏着（或者看得见）、粗着、斜着，另写哪几样。
     /// `others`：接受、拒绝修订以后它会到那样的段里去，到那时也要是这个样子。不用另写的没有。
     pub(crate) fn fix(
         &self,
         here: &Ground,
         others: &[&Ground],
         find: Find<'_, '_>,
-        (want, stress): (Option<HiddenWhy>, Stress),
+        Want {
+            veil: want,
+            stress,
+            plainly,
+        }: Want,
     ) -> Option<Fix> {
         let look = self.look(here, find);
         let mut fix = Fix::default();
@@ -200,7 +227,14 @@ impl Sight {
             let elsewhere = |other: &&Ground| other.under(&self.look(other, find)) != ground;
             let fill = others.iter().any(elsewhere).then(|| ground.clone());
             let color = now.color.unwrap_or_else(|| clear(&ground).into());
-            fix.vanish = Some(want == Some(HiddenWhy::Hidden));
+            // 哪里也不藏着的，不多写一个“不隐藏”：头一行、头一列的条件里带隐藏的表格，多写了它，Word 导成
+            // PDF 反而没有字。
+            let veiled = |ground: &&Ground| self.look(ground, find).vanish == Some(true);
+            if want == Some(HiddenWhy::Hidden) {
+                fix.vanish = Some(true);
+            } else if others.iter().chain([&here]).any(veiled) {
+                fix.vanish = Some(false);
+            }
             if !settled(&fix) {
                 fix.size = Some(now.size.unwrap_or(21));
             }
@@ -210,6 +244,10 @@ impl Sight {
             if !settled(&fix) {
                 fix.fill = fill;
             }
+        }
+        let written = find("w:vanish", "w:val").map(on) == Some(true);
+        if plainly && want == Some(HiddenWhy::Hidden) && !written {
+            fix.vanish = Some(true);
         }
         (fix != Fix::default()).then_some(fix)
     }

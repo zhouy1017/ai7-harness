@@ -26,7 +26,7 @@ use super::{
     Book,
     dice::Dice,
     library::{Desk, stock},
-    make::{docx, para, run},
+    make::{docx, para, run, zipped},
     reader::{self, Node, View},
     veils::{SHOWN, check, in_turn},
 };
@@ -339,6 +339,10 @@ pub fn bare(text: &str) -> &str {
 
 /// 文件里的各条批注，和圈着哪几个字（全部接受以后的）。
 pub fn threads(bytes: &[u8]) -> Vec<(Thread, String)> {
+    covering(bytes, View::Accept)
+}
+
+fn covering(bytes: &[u8], view: View) -> Vec<(Thread, String)> {
     let files = reader::unzip(bytes);
     let Some(part) = files.get("word/comments.xml") else {
         return Vec::new();
@@ -358,7 +362,7 @@ pub fn threads(bytes: &[u8]) -> Vec<(Thread, String)> {
     }
     let mut covered: HashMap<String, String> = HashMap::new();
     let mut open: Vec<String> = Vec::new();
-    for line in reader::lines(&reader::parse(&files[BODY]), View::Accept) {
+    for line in reader::lines(&reader::parse(&files[BODY]), view) {
         let mut things = line.things.iter().peekable();
         for at in 0..=line.text.len() {
             while let Some((_, thing)) = things.next_if(|one| one.0 == at) {
@@ -567,6 +571,9 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
     };
     let (beside, adrift): (Vec<_>, Vec<_>) = unsure.into_iter().partition(settled);
     let before = threads(&book.original);
+    // 除掉作者插的字，本来就只停在一个点上的。
+    let points = covering(&book.original, View::Reject).into_iter();
+    let points: Vec<_> = points.filter(|one| one.1.is_empty()).collect();
     for mark in sure.into_iter().chain(beside).chain(adrift) {
         let replies = mark.replies.iter();
         let replies = replies.map(|one| (one.author.clone(), one.body.clone()));
@@ -669,12 +676,15 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
                 .flat_map(|one| one.replacement.iter().flat_map(|one| one.chars())),
         );
         // 原件里这一条本来就圈着的字也算：它跨过几段删掉的字的，稿子里只落在头一段。
-        let mine = before.iter().filter(|two| {
+        let itself = |two: &&(Thread, String)| {
             let body = two.0.body == one.body || bare(&two.0.body) == one.body;
             mark.imported.is_some() && two.0.who == one.who && body
-        });
+        };
+        let mine = before.iter().filter(itself);
         let mine: Vec<String> = mine.map(|two| two.1.clone()).collect();
         spare.extend(mine.iter().flat_map(|one| one.chars()));
+        // 圈着的字还在、位置也明确的，不能一个字也没圈着；原件里这一条本来就停在一个点上的除外。
+        let point = mine.iter().any(String::is_empty) || points.iter().any(|two| itself(&two));
         // 位置待确认的，圈着哪里稿子里说不准，字也核不了。
         let placed = parts.iter().all(|one| one.placed);
         let loose = near || mark.imported.is_some();
@@ -694,6 +704,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
         let circle = Circle {
             words: words.clone(),
             near,
+            empty: !placed || sure.is_empty() || point,
             placed,
             sure,
             spare,
@@ -751,6 +762,8 @@ struct Circle {
     words: String,
     /// 旁边有建议，或者位置待确认。
     near: bool,
+    /// 一个字也没圈着的算不算对。
+    empty: bool,
     placed: bool,
     /// 建议没有碰到的字，都要圈着。
     sure: String,
@@ -766,9 +779,14 @@ impl Circle {
             let more = || without(covered, &self.sure);
             !self.placed || within(&self.sure, covered) && made_of(&more(), &self.spare)
         };
-        covered == self.words
-            || self.lone.iter().any(|one| one.contains(covered))
-            || self.near && (covered.is_empty() || letters())
+        match covered.is_empty() {
+            true => self.words.is_empty() || self.empty && (self.near || !self.lone.is_empty()),
+            false => {
+                covered == self.words
+                    || self.lone.iter().any(|one| one.contains(covered))
+                    || self.near && letters()
+            }
+        }
     }
 }
 
@@ -866,4 +884,31 @@ pub fn play(seed: u64) -> Result<(), String> {
         bytes = built.bytes;
     }
     Ok(())
+}
+
+/// 核范围的这一段自己也要拦得住：旁边有建议的批注，起点挪到终点、一个字也圈不着的，不算带出去了。
+#[test]
+fn a_comment_that_lost_its_words_is_caught() {
+    let mut book = Book::open(docx(&para(&run("海上有灯塔，灯塔下有船。")), &[]), IntoText);
+    book.comment(0, "海上有", "哪一片海？");
+    book.suggest(0, "灯塔，", "塔，").source = MarkSource::Editor;
+    let mut built = book.build(SHOWN).unwrap();
+    carried(&book, &built).unwrap();
+    let mut parts = reader::unzip(&built.bytes);
+    let body = String::from_utf8(parts[BODY].clone()).unwrap();
+    let (at, end) = (
+        body.find("<w:commentRangeStart").unwrap(),
+        body.find("<w:commentRangeEnd").unwrap(),
+    );
+    let close = at + body[at..].find("/>").unwrap() + 2;
+    let moved = [
+        &body[..at],
+        &body[close..end],
+        &body[at..close],
+        &body[end..],
+    ]
+    .concat();
+    parts.insert(BODY.into(), moved.into_bytes());
+    built.bytes = zipped(&parts);
+    assert!(carried(&book, &built).is_err());
 }

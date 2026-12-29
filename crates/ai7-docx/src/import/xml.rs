@@ -48,6 +48,11 @@ pub(super) fn on(value: Option<&str>) -> bool {
     !matches!(value, Some("0" | "false" | "off" | "none"))
 }
 
+/// 开关是一个属性的，如默认样式的 `w:default`：没写这个属性就是关着，写了的和上面一样认。
+pub(super) fn switched(value: Option<&str>) -> bool {
+    value.is_some() && on(value)
+}
+
 #[derive(Debug)]
 pub(super) struct Element {
     pub name: String,

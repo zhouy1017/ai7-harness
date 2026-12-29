@@ -1991,7 +1991,8 @@ impl<'i, 'a> Overlay<'i, 'a> {
     fn suggest(&mut self, one: &Suggested<'_>, signs: &Signs) -> Option<(usize, usize)> {
         let (paragraph, start, end) = (one.paragraph, one.start, one.end);
         let own = one.replacement.chars().zip(one.veils.iter().copied());
-        let mut words: Vec<(char, Veil)> = own.collect();
+        let mut words: Vec<(char, Veil, Option<u32>)> =
+            own.map(|(letter, veil)| (letter, veil, None)).collect();
         // 建议没盖到的后一半，还在原来的地方：夹在中间的注号后面。
         let mut rest = Vec::new();
         let mut grown = (0, 0);
@@ -2002,11 +2003,12 @@ impl<'i, 'a> Overlay<'i, 'a> {
             false => stop,
         };
         // 注音这类拆不开的只盖到一半：整个换掉，没盖到的字补回去。
-        let letters = |range: std::ops::Range<usize>| -> Vec<(char, Veil)> {
+        let letters = |range: std::ops::Range<usize>| -> Vec<(char, Veil, Option<u32>)> {
             let each = self.items[range].iter().filter_map(|item| {
-                let tok = self.leaves.toks[token(item)? as usize];
+                let at = token(item)?;
+                let tok = self.leaves.toks[at as usize];
                 match tok.kind {
-                    Kind::Char(one) => Some((one, tok.veil)),
+                    Kind::Char(one) => Some((one, tok.veil, Some(at))),
                     _ => None,
                 }
             });
@@ -2067,9 +2069,9 @@ impl<'i, 'a> Overlay<'i, 'a> {
         let own = grown.0..words.len();
         let mut nth = 0;
         for (words, place) in [(words, place), (rest, (last + 1, WORDS))] {
-            for (letter, veil) in words {
+            for (letter, veil, from) in words {
                 let mut item = Item::new(What::New(letter), Ed::Kept);
-                item.veil = veil;
+                (item.veil, item.from) = (veil, from);
                 item.sg = Some(signs.added(own.contains(&nth).then(|| nth - grown.0)));
                 nth += 1;
                 self.insert(place.0, place.1, item);

@@ -56,6 +56,8 @@ pub(super) struct Item {
     pub veil: Veil,
     /// 新写的字是从原件的哪个 run 搬来的，格式照它的。认不出的没有。
     pub look: Option<u32>,
+    /// 那里的哪一个字。作者插的、稿件里没有的字没有。
+    pub from: Option<u32>,
 }
 
 impl Item {
@@ -67,6 +69,7 @@ impl Item {
             at: None,
             veil: None,
             look: None,
+            from: None,
         }
     }
 }

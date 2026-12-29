@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     Built, ExportFailed, Failed, Lost, Request,
-    check::{self, Later, Origins, Stream},
+    check::{self, Origins, Stream},
     claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
@@ -285,6 +285,8 @@ fn build_with(
         let old = old.ok_or_else(|| Failed::broken("原来的那条注找不到了"))?;
         patches[part].push((old.end..old.end, writer.note(nth, old, fresh)?));
     }
+    let doubts = std::mem::take(&mut writer.doubts).into_iter();
+    let doubts: Vec<Lost> = doubts.map(|one| doubtful(&book, one)).collect();
     drop(leaves);
     keep_containers(&located, &sources, &mut rewritten);
     let mut owned: [HashSet<usize>; 3] = Default::default();
@@ -370,9 +372,10 @@ fn build_with(
     // 原件自己就写错了层的，照抄过去不算我们的。
     let nested = nested(&texts);
     let mut told = None;
+    marks.lost.extend(doubts);
     if let Some(loose) = loose.filter(|_| untouched) {
         marks.lost.extend(loose.lost);
-        told = accepted.as_ref().map(|one| &*one.later);
+        told = accepted.as_ref();
     }
     let digests = verify(&bytes, &book, &marks, (&before, &origins), (nested, told))?;
     go_on(cancelled)?;
@@ -455,16 +458,46 @@ fn origins_of<'s>(
     });
     let mut letters: Vec<Vec<Option<usize>>> = letters.collect();
     for item in regions.iter().flat_map(|region| &region.items) {
-        if let (What::Orig(tok) | What::Copy(tok), Some((current, at))) = (&item.what, item.at)
-            && matches!(leaves.toks[*tok as usize].kind, Kind::Char(_))
+        // 认出了是从哪里搬来的新字也算。
+        let tok = match item.what {
+            What::Orig(tok) | What::Copy(tok) => Some(tok),
+            What::New(_) => item.from,
+            _ => None,
+        };
+        if let (Some(tok), Some((current, at))) = (tok, item.at)
+            && matches!(leaves.toks[tok as usize].kind, Kind::Char(_))
         {
             // 切成两段的中间那个软回车不在哪一段里。
             if let Some(one) = letters[current].get_mut(at) {
-                *one = Some(nth[*tok as usize]);
+                *one = Some(nth[tok as usize]);
             }
         }
     }
-    Origins { stream, letters }
+    // 建议换上的字，照先后。
+    let mut added: HashMap<u32, Vec<Option<usize>>> = HashMap::new();
+    for item in regions.iter().flat_map(|region| &region.items) {
+        if let (What::New(_), Some(sg)) = (&item.what, item.sg.filter(|sg| sg.add)) {
+            let from = item.from.map(|tok| nth[tok as usize]);
+            added.entry(sg.mark).or_default().push(from);
+        }
+    }
+    Origins {
+        stream,
+        letters,
+        added,
+    }
+}
+
+/// 在算不准的表格里动过、写成了藏着的字，说给编辑听。不摘那几个字。
+fn doubtful(book: &Book<'_>, (paragraph, count): (usize, usize)) -> Lost {
+    Lost {
+        author: String::new(),
+        body: format!(
+            "原件第 {} 段在表格里，表格的样式只让其中几行、几列的字藏着：这里动过的 {count} 个字原来藏不藏\
+             说不准，已经都写成藏着。交出去以前请对着原件看一眼。",
+            book.doc.paragraphs[paragraph].number + 1
+        ),
+    }
 }
 
 /// 作者自己删了段落标记、前后两段样式又不同：接受以后并到后面去，有的字就变了样子。
@@ -486,6 +519,7 @@ impl Loose {
                 ("原来看得见的", "会看不见"),
                 ("原来藏着的", "会换一种样子藏着"),
                 ("", "的粗体、斜体会变"),
+                ("原来藏着的", "可能会露出来"),
             ];
             let turns = one.counts.iter().zip(how).filter(|one| *one.0 > 0);
             let turns: Vec<String> = turns
@@ -499,12 +533,25 @@ impl Loose {
                 ),
                 false => format!("“{}”前面", one.after),
             };
+            let mut said = String::new();
+            if !turns.is_empty() {
+                said = format!("接受这处修订以后，{}。", turns.join("，"));
+            }
+            let loose = one.loose.iter().zip(["就会露出来", "说不定会露出来"]);
+            let loose = loose.filter(|one| *one.0 > 0);
+            let loose: Vec<String> = loose
+                .map(|(count, how)| format!("原来藏着的 {count} 个字{how}"))
+                .collect();
+            if !loose.is_empty() {
+                said += &format!(
+                    "前面还有另外删掉的字：先退回那处删除，再接受这处修订以后，{}。",
+                    loose.join("，")
+                );
+            }
             Lost {
                 author: String::new(),
                 body: format!(
-                    "{place}有一处作者删掉的段落标记：接受这处修订以后，{}。\
-                     这一份照原件没有改，交出去以前请看一眼。",
-                    turns.join("，")
+                    "{place}有一处作者删掉的段落标记：{said}这一份照原件没有改，交出去以前请看一眼。"
                 ),
             }
         });
@@ -842,7 +889,7 @@ fn verify(
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: (&Stream, &Origins<'_>),
-    (was_nested, told): (bool, Option<&[Later]>),
+    (was_nested, told): (bool, Option<&Stream>),
 ) -> Result<HashMap<String, Vec<u8>>, Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
@@ -916,6 +963,14 @@ mod tests {
             zip.write_all(content.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    fn body_of(bytes: &[u8]) -> String {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut body = String::new();
+        let mut file = zip.by_name("word/document.xml").unwrap();
+        file.read_to_string(&mut body).unwrap();
+        body
     }
 
     /// 正文里的一处换成别的，别的部件不动。
@@ -1331,6 +1386,40 @@ mod tests {
                     "{old}"
                 );
             }
+        }
+    }
+
+    /// 剪了又贴、认得出是从哪里搬来的字，粗体丢了也不交：编辑贴的，和建议换上的。
+    #[test]
+    fn a_moved_word_that_lost_its_bold_is_never_handed_over() {
+        let styles =
+            "<w:style w:type=\"character\" w:styleId=\"Strong\"><w:rPr><w:b/></w:rPr></w:style>";
+        let strong = "<w:rStyle w:val=\"Strong\"/>";
+        let body = line("Open", "", strong, "潮水涨了") + &line("Open", "", "", "灯塔还亮着。");
+        for suggested in [false, true] {
+            let mut book = open_with(styled(styles, &body), IntoText);
+            book.paragraphs[0].text = "船。".into();
+            match suggested {
+                false => book.paragraphs[1].text = "灯塔潮水涨了还亮着。".into(),
+                true => {
+                    let mut one = comment(book.paragraphs[1].id, 0, 2, "");
+                    one.kind = MarkKind::Suggestion;
+                    (one.body, one.replacement) = (None, Some("潮水涨了".into()));
+                    book.marks.push(one);
+                }
+            }
+            let one = blocked(book.broken(SHOWN, |built| {
+                let body = body_of(&built.bytes);
+                let at = body.rfind("潮水涨了").unwrap();
+                let run = body[..at].rfind("<w:rPr>").unwrap();
+                let old = body[run..at].to_string() + "潮水涨了";
+                assert!(old.contains(strong), "{old}");
+                (old.clone(), old.replace(strong, ""))
+            }));
+            assert_eq!(
+                (one.why, one.paragraph),
+                (BlockedWhy::Text, Some(book.paragraphs[1].id))
+            );
         }
     }
 

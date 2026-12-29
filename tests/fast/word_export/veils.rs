@@ -28,7 +28,7 @@ use super::{
     dice::{Dice, rounds},
     library::{Desk, stock},
     make::{docx, para},
-    reader::{self, Dressed, View, dressed, framed},
+    reader::{self, Dressed, View, dressed, framed, merged},
 };
 
 pub const EDITS: ExportOptions = ExportOptions {
@@ -71,6 +71,15 @@ pub const STYLES: &str = "\
     <w:style w:type=\"character\" w:styleId=\"Veiled\"><w:name w:val=\"藏字\"/><w:rPr><w:vanish/></w:rPr></w:style>\
     <w:style w:type=\"character\" w:styleId=\"Strong\"><w:name w:val=\"粗字\"/><w:rPr><w:b/></w:rPr></w:style>\
     <w:style w:type=\"table\" w:styleId=\"Ghost\"><w:name w:val=\"藏表\"/><w:rPr><w:vanish/></w:rPr></w:style>";
+
+/// 另外几种表格样式：照着藏表的、照着它又写了不藏的、只在头一行写隐藏的、写在整张表那个条件里的（Word 不理）、
+/// 整张表藏着而头一行不藏的。
+const TABLES: &str = "\
+    <w:style w:type=\"table\" w:styleId=\"Child\"><w:basedOn w:val=\"Ghost\"/></w:style>\
+    <w:style w:type=\"table\" w:styleId=\"Cleared\"><w:basedOn w:val=\"Ghost\"/><w:rPr><w:vanish w:val=\"0\"/></w:rPr></w:style>\
+    <w:style w:type=\"table\" w:styleId=\"Head\"><w:tblStylePr w:type=\"firstRow\"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>\
+    <w:style w:type=\"table\" w:styleId=\"Whole\"><w:tblStylePr w:type=\"wholeTable\"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>\
+    <w:style w:type=\"table\" w:styleId=\"Bare\"><w:basedOn w:val=\"Ghost\"/><w:tblStylePr w:type=\"firstRow\"><w:rPr><w:vanish w:val=\"0\"/></w:rPr></w:tblStylePr></w:style>";
 
 fn sight(why: HiddenWhy) -> char {
     match why {
@@ -258,6 +267,49 @@ fn counted(built: &Built, how: &str) -> usize {
     count
 }
 
+/// 提醒里的几种说法，见 [`turned`]。
+const TURNS: [&str; 6] = [
+    "个字会露出来",
+    "个字会看不见",
+    "个字会换一种样子藏着",
+    "个字就会露出来",
+    "个字可能会露出来",
+    "个字说不定会露出来",
+];
+
+/// 段落标记删掉了的，前面几个字会变样：藏着的露出来、看得见的看不见、换一种藏法，只接受前面几处才变的也算；
+/// 另外删掉的、单独退回来才露的；在算不准的表格里、说不定会露的，没删的和另外删掉的分开数。
+pub fn turned(docx: &[u8]) -> [usize; 6] {
+    let mut out = [0; 6];
+    // 换行没有样子，图和注号也不是字。
+    let all = merged(docx).into_iter();
+    for one in all.filter(|one| !['\n', '\u{fffc}'].contains(&one.own.letter)) {
+        let own = one.own.sight;
+        let any = |test: &dyn Fn(char) -> bool| {
+            let mut later = one.later.iter().map(|one| one.sight);
+            later.any(|now| now != own && test(now))
+        };
+        let shows = own != '见' && any(&|now| now == '见');
+        let doubt =
+            one.own.loose.is_some() && one.later.iter().any(|two| two.loose != one.own.loose);
+        let all = match one.cut {
+            true => [false, false, false, shows, false, doubt && !shows],
+            false => [
+                shows,
+                own == '见' && any(&|_| true),
+                own != '见' && any(&|now| now != '见'),
+                false,
+                doubt,
+                false,
+            ],
+        };
+        all.iter()
+            .zip(&mut out)
+            .for_each(|one| *one.1 += usize::from(*one.0));
+    }
+    out
+}
+
 /// 导一份，逐字核藏不藏；记修订的，全部拒绝以后每个字和原件里一模一样，格式也算。
 pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let built = book.build(options).map_err(|why| format!("{why:?}"))?;
@@ -285,8 +337,7 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let found = found.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
     let mut found = flat(found.collect());
     if told {
-        // 几个字怎么变的，提醒里都要算到；算到了的，照它在自己那一段里的样子比。连着删掉几个段落标记的，
-        // 只接受前面几处会变的也说，所以说的可以多。
+        // 接受以后会变样的，照它在自己那一段里的样子比；几个字怎么变，下面另数。
         let stay = dressed(&book.original, View::Stay);
         let mut stay = flat(
             stay.iter()
@@ -295,25 +346,16 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
         )
         .concat()
         .into_iter();
-        let mut turned = [0; 3];
         for one in found.iter_mut().flatten() {
-            let own = stay.next().filter(|own| own.0 == one.0).unwrap();
-            match (own.1, one.1) {
-                (own, now) if own == now => {}
-                (_, '见') => turned[0] += 1,
-                ('见', _) => turned[1] += 1,
-                _ => turned[2] += 1,
-            }
-            *one = own;
+            *one = stay.next().filter(|own| own.0 == one.0).unwrap();
         }
-        for (count, how) in turned
-            .into_iter()
-            .zip(["露出来", "看不见", "换一种样子藏着"])
-        {
-            let said = counted(&built, how);
-            if said < count {
-                return Err(format!("{count} 个字会{how}，只说了 {said} 个"));
-            }
+    }
+    // 改过文件的，怎么接受、先退回哪一处都不变样；照抄的，几个字会怎么变要一个不差地说出来。
+    let turned = turned(&built.bytes);
+    for (count, how) in turned.into_iter().zip(TURNS) {
+        let said = counted(&built, how);
+        if said != count {
+            return Err(format!("{count} {how}，说了 {said} 个"));
         }
     }
     if let Some(wanted) = wanted(book, options, &built).map(flat)
@@ -502,6 +544,7 @@ impl Maker<'_> {
             "w:id=\"{}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"",
             self.id()
         )
+        .replace("甲", ["甲", "甲", "乙"][self.dice.under(3)])
     }
 
     fn words(&mut self) -> String {
@@ -581,8 +624,15 @@ impl Maker<'_> {
         format!("<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>")
     }
 
-    fn table(&mut self) -> String {
-        let style = ["", "", "<w:tblStyle w:val=\"Ghost\"/>"][self.dice.under(3)];
+    /// `inner`：套在别的表格里的，里面的段不带作者的修订，也不再往里套。
+    fn table(&mut self, inner: bool) -> String {
+        let styles = [
+            "", "", "Ghost", "Ghost", "Child", "Cleared", "Head", "Head", "Whole", "Bare",
+        ];
+        let style = match styles[self.dice.under(styles.len())] {
+            "" => String::new(),
+            id => format!("<w:tblStyle w:val=\"{id}\"/>"),
+        };
         let mut out = format!(
             "<w:tbl><w:tblPr>{style}</w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>"
         );
@@ -594,7 +644,11 @@ impl Maker<'_> {
                     "<w:tc><w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/></w:tcPr>"
                 );
                 for _ in 0..1 + self.dice.under(2) {
-                    out += &self.line(false);
+                    out += &self.line(inner);
+                }
+                // 表格后面总要有一段。前面那段的段落标记删掉了也并不过去，所以隔一段。
+                if !inner && self.dice.under(6) == 0 {
+                    out += &(para("") + &self.table(true) + &para(""));
                 }
                 out += "</w:tc>";
             }
@@ -616,13 +670,20 @@ fn original(dice: &mut Dice, unique: bool) -> Vec<u8> {
     let mut body = String::new();
     for _ in 0..3 + maker.dice.under(4) {
         body += &match maker.dice.under(8) {
-            0 => maker.table(),
+            0 | 1 => maker.table(false),
             _ => maker.line(false),
         };
     }
     // Word 要求末尾有一段。
     body += &para("");
-    let mut parts = vec![("styles", STYLES)];
+    // 没写样式的段落、表格用哪一个：多半没有默认的，有的写着，开关几种写法都有。
+    let usual = ["1", "true", "on", "0"][maker.dice.under(4)];
+    let kind = ["", "", "", "Unseen", "Ghost"][maker.dice.under(5)];
+    let styles = (STYLES.to_string() + TABLES).replace(
+        &format!("w:styleId=\"{kind}\""),
+        &format!("w:default=\"{usual}\" w:styleId=\"{kind}\""),
+    );
+    let mut parts = vec![("styles", &*styles)];
     for (name, inner) in [("comments", &maker.comments), ("footnotes", &maker.notes)] {
         if !inner.is_empty() {
             parts.push((name, inner));

@@ -28,6 +28,8 @@ const SKIP: usize = 32;
 struct Old {
     letter: char,
     run: u32,
+    /// 第几个记号。稿件里没有的没有。
+    tok: Option<u32>,
     paragraph: u32,
     /// 原处没有了，还没被认走。
     free: bool,
@@ -94,6 +96,7 @@ pub(super) fn claim(
         let item = &mut regions[one.place.0].items[one.place.1];
         if let (What::New(_), Some(from)) = (&item.what, one.from) {
             item.look = Some(claim.old[from].run);
+            item.from = claim.old[from].tok;
         }
     }
 }
@@ -117,6 +120,7 @@ impl<'b, 'a> Claim<'b, 'a> {
                 old.push(Old {
                     letter,
                     run,
+                    tok: matches!(one.kind, Kind::Char(_)).then_some(tok),
                     paragraph: one.paragraph,
                     free,
                 });
@@ -151,7 +155,11 @@ impl<'b, 'a> Claim<'b, 'a> {
                     .map(|laid| book.base.paragraphs[laid].from[0] as u32)
                     .or(near);
                 let (letter, from) = match item.what {
-                    What::New(letter) => (letter, None),
+                    // 拆开重写的，本来就知道是哪一个。
+                    What::New(letter) => {
+                        let from = item.from.and_then(|tok| at_of.get(&tok));
+                        (letter, from.copied())
+                    }
                     // 到了段末，后面的挨着后面的。
                     What::Break(_) => {
                         near = None;

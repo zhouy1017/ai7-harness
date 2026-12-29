@@ -131,6 +131,18 @@ pub(super) fn is_deletion(name: &str) -> bool {
     matches!(name, "w:del" | "w:moveFrom")
 }
 
+/// 一处修订的署名和时间。都一样又连着的，Word 当一处，退回、接受都是一起的。
+fn signed(element: &El) -> [&str; 2] {
+    ["w:author", "w:date"].map(|key| element.attr(key).unwrap_or_default())
+}
+
+/// 删掉这一段的段落标记的是谁、什么时候。
+pub(super) fn mark_deleter(element: &El) -> Option<[&str; 2]> {
+    let mark = element.child("w:pPr").and_then(|one| one.child("w:rPr"))?;
+    let found = mark.kids.iter().find(|one| is_deletion(&one.name));
+    found.map(signed)
+}
+
 /// 批注的起、止、引用。
 pub(super) fn comment_mark(name: &str) -> bool {
     matches!(
@@ -248,6 +260,19 @@ impl<'a> Leaves<'a> {
             let leaf = self.leaves.get(self.toks[tok as usize].leaf as usize)?;
             (leaf.run != NONE).then_some(leaf.run)
         })
+    }
+
+    /// 删掉这一片的是谁、什么时候，见 [`signed`]。没有删的没有。
+    pub(super) fn deleter(&self, leaf: &Leaf<'_>) -> Option<[&'a str; 2]> {
+        let mut at = leaf.within;
+        while at != NONE {
+            let wrap = &self.wraps[at as usize];
+            if is_deletion(&wrap.el.name) {
+                return Some(signed(wrap.el));
+            }
+            at = wrap.parent;
+        }
+        None
     }
 
     /// 第几个 run 写的格式。

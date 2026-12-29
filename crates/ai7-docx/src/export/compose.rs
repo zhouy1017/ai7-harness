@@ -140,7 +140,7 @@ pub(super) struct Book<'a> {
     pub settled: HashSet<usize>,
     /// 现稿和原件稿件里，各段的字藏不藏。
     pub veils: Veils,
-    known_veils: Veils,
+    pub known_veils: Veils,
     /// 要另写一条的注，和现稿的哪几段是它们的注文。
     pub renewed: Vec<Renewed>,
     pub noted: HashMap<usize, usize>,
@@ -1725,10 +1725,9 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                         (_, Kind::Char(one)) => {
                             items[nth].what = What::New(one);
                             items[nth].ed = Ed::Inserted;
-                            let tok = &self.leaves.toks[tok as usize];
-                            let run = self.leaves.leaves[tok.leaf as usize].run;
-                            items[nth].veil = tok.veil;
-                            items[nth].look = Some(run).filter(|&run| run != super::leaves::NONE);
+                            items[nth].veil = self.leaves.toks[tok as usize].veil;
+                            items[nth].from = Some(tok);
+                            items[nth].look = self.leaves.run(tok);
                         }
                         // 里面有图或者注号：再抄一份会连字带来，写不对。
                         _ => {

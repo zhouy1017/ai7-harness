@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::xml::{Element, on};
+use super::xml::{Element, on, switched};
 use crate::model::Style;
 
 /// 一处格式里和“看不看得见”、粗斜体、排章节有关的几样。没写的不盖掉上一层。
@@ -124,8 +124,25 @@ struct Entry {
     based_on: Option<String>,
     props: Props,
     look: Look,
-    /// 是表格样式，里面哪一处写了隐藏：整张表的，或者头一行、头一列这些的。
-    hides: bool,
+    /// 是表格样式，只管头一行、头一列这些的条件里，有没有写隐藏、有没有写不隐藏。整张表的那个条件里写的，
+    /// Word 不理。
+    parts: [bool; 2],
+}
+
+/// 表格样式带给格子里的字的隐藏。直接写在字上的盖过它。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Shade {
+    /// 整张表写了隐藏：和段落样式、文字样式一样算一层，单数层藏、双数层显示。
+    pub hides: bool,
+    /// 只管几行几列的条件里写了隐藏，或者样式写坏了：说不准哪几个字藏着，都当藏着。
+    pub doubtful: bool,
+}
+
+impl Shade {
+    /// 和隐藏没关系的表格，什么也不用多写。
+    pub(super) fn any(self) -> bool {
+        self.hides || self.doubtful
+    }
 }
 
 #[derive(Default)]
@@ -151,8 +168,8 @@ pub(super) struct Resolved {
     /// 链上有没有叫这类名字的。
     pub toc: bool,
     pub title: bool,
-    /// 是表格样式，链上哪一处写了隐藏。
-    hides: bool,
+    /// 是表格样式，见 [`Entry::parts`]，链上哪一处写了都算。
+    parts: [bool; 2],
     /// 样式写坏了，一个照着一个绕成一圈，圈里有写了隐藏的：说不准，当藏着。
     pub veiled: bool,
 }
@@ -174,7 +191,7 @@ impl Resolved {
         }
         self.toc |= name.starts_with("toc") || name.starts_with("目录");
         self.title = name == "title" || name == "标题";
-        self.hides |= entry.hides;
+        self.parts = [0, 1].map(|at| self.parts[at] || entry.parts[at]);
         self
     }
 }
@@ -195,18 +212,18 @@ impl Styles {
                 continue;
             };
             let inline = style.attr("w:type") == Some("character");
-            let table = style.attr("w:type") == Some("table");
-            if matches!(style.attr("w:default"), Some("1" | "true")) {
+            if switched(style.attr("w:default")) {
                 match style.attr("w:type") {
                     Some("paragraph") => styles.plain = Some(id.to_string()),
                     Some("table") => styles.table = Some(id.to_string()),
                     _ => {}
                 }
             }
-            let hides = |one: &Element| {
-                let look = Look::read(one.child("w:rPr"));
-                look.vanish == Some(true)
-            };
+            let parts = style.elements().filter(|one| {
+                one.name == "w:tblStylePr" && one.attr("w:type") != Some("wholeTable")
+            });
+            let parts = parts.filter_map(|one| Look::read(one.child("w:rPr")).vanish);
+            let parts: Vec<bool> = parts.collect();
             let name = style.child("w:name").and_then(Element::val).unwrap_or(id);
             let entry = Entry {
                 name: name.to_string(),
@@ -216,7 +233,7 @@ impl Styles {
                     .map(str::to_string),
                 props: Props::read(style.child("w:pPr")),
                 look: Look::read(style.child("w:rPr")),
-                hides: table && (hides(style) || style.elements().any(hides)),
+                parts: [true, false].map(|one| parts.contains(&one)),
             };
             order.push((id.to_string(), inline));
             styles.entries.insert(id.to_string(), entry);
@@ -288,16 +305,19 @@ impl Styles {
         found
     }
 
-    /// 一截字的格式：段落的 `ground` 上面加文字样式，再加直接写在字上的。`veiled`：在带隐藏的表格里。
+    /// 一截字的格式：段落的 `ground` 上面加文字样式，再加直接写在字上的。`veiled`：段落的样式写坏了，当
+    /// 藏着；`table`：所在的表格带来的隐藏。
     ///
     /// 隐藏、粗体、斜体照真 Word 量出来的算：文字样式一路继承到底，没写的用文档默认；结果和文档默认
     /// 一样，照段落的，不一样，照段落的反过来。直接写在字上的最后算，写什么就是什么。
     ///
-    /// 【待验】表格样式带的隐藏，真 Word 怎么算没有量过：当藏着，列给编辑看。
+    /// 表格样式带的隐藏也在真 Word 里量过：整张表的和上面几层同样算，写了隐藏就再反过来一次；照
+    /// `w:basedOn` 继承，下层写“不隐藏”盖得掉。没写样式的表用默认的那个；套在里面的表只看自己的。只写在
+    /// 头一行、头一列条件里的只管那一行一列、盖过整张表的：不逐格去算，整张表当藏着。
     pub(super) fn word(
         &self,
         ground: &Look,
-        veiled: bool,
+        (veiled, table): (bool, Shade),
         style: Option<&str>,
         direct: &Look,
     ) -> Look {
@@ -311,19 +331,28 @@ impl Styles {
             let on = |look: &Look| which(look) == Some(true);
             on(ground) != named.is_some_and(|named| named != on(&self.look))
         };
-        let veiled = veiled || named.is_some_and(|one| one.veiled);
-        look.vanish = Some(veiled || turned(|one| one.vanish));
+        let veiled = veiled || table.doubtful || named.is_some_and(|one| one.veiled);
+        look.vanish = Some(veiled || turned(|one| one.vanish) != table.hides);
         look.bold = Some(turned(|one| one.bold));
         look.italic = Some(turned(|one| one.italic));
         look.under(direct);
         look
     }
 
-    /// 这样的表格里，字会不会给表格样式藏起来。
-    pub(super) fn hides(&self, table: Option<&str>) -> bool {
+    /// 用这个样式的表格，给里面的字带来什么样的隐藏。没写的用默认的那个。
+    pub(super) fn shade(&self, table: Option<&str>) -> Shade {
         let found = table.or(self.table.as_deref());
-        found
-            .and_then(|id| self.settled.get(id))
-            .is_some_and(|one| one.hides)
+        let Some(found) = found.and_then(|id| self.settled.get(id)) else {
+            return Shade::default();
+        };
+        let hides = found.look.vanish == Some(true);
+        let [hidden, shown] = found.parts;
+        // 文档默认就藏着的，表格再写什么怎么算没有量过。
+        let usual = self.look.vanish == Some(true);
+        let written = found.look.vanish.is_some() || hidden || shown;
+        Shade {
+            hides,
+            doubtful: hidden || shown && hides || usual && written || found.veiled,
+        }
     }
 }
