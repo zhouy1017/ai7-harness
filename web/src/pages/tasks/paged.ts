@@ -25,6 +25,8 @@ export const pageOf = (group: TaskGroup) =>
 export function usePaged(group: TaskGroup): {
   list: Listing | undefined;
   error: ServiceError | undefined;
+  /** 后面哪一页没读成的，从那里再读；头一页没读成的是空的，照平常那样重读。 */
+  again: (() => void) | undefined;
   loadMore: () => void;
 } {
   const { client } = useApp();
@@ -32,6 +34,7 @@ export function usePaged(group: TaskGroup): {
   const op = pageOf(group);
   const { value, error } = useRead(op);
   const [pages, setPages] = useState(1);
+  const [tries, setTries] = useState(0);
   const [read, setRead] = useState<{ list?: Listing; error?: ServiceError }>(
     {},
   );
@@ -65,10 +68,11 @@ export function usePaged(group: TaskGroup): {
     return () => {
       current = false;
     };
-  }, [value, pages, shown]);
+  }, [value, pages, shown, tries]);
   return {
     list: read.list,
     error: error ?? read.error,
+    again: !error && read.error ? () => setTries((now) => now + 1) : undefined,
     loadMore: () => setPages((now) => now + 1),
   };
 }

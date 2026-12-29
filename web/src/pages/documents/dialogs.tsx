@@ -12,8 +12,8 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import type { Wanted, Written } from "./desk";
-import { WantedFields } from "./wanted";
+import type { Filling, Written } from "./desk";
+import { unsureWords, WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
 
@@ -56,22 +56,24 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest) {
     params: { manuscript, request },
   } as const;
   const { value, error } = useRead(op);
-  const [agreed, setAgreed] = useState(false);
+  const attempts: AttemptId[] =
+    value?.unknown.map(({ attempt }) => attempt) ?? [];
+  // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
+  const asked = JSON.stringify([request, attempts]);
+  const [agreedTo, setAgreedTo] = useState<string>();
+  const agreed = agreedTo === asked;
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
-  const ready = !!value && !short && (value.unknown.length === 0 || agreed);
-  const resend: AttemptId[] = agreed
-    ? (value?.unknown.map(({ attempt }) => attempt) ?? [])
-    : [];
+  const ready = !!value && !short && (attempts.length === 0 || agreed);
   return {
     ready,
-    resend,
+    resend: attempts,
     node: (
       <Seen
         preview={value}
         short={short}
         agreed={agreed}
-        onAgree={setAgreed}
+        onAgree={(yes) => setAgreedTo(yes ? asked : undefined)}
         failed={error && <ReadFailed op={op} error={error} />}
       />
     ),
@@ -117,7 +119,9 @@ function Seen({
             checked={agreed}
             onChange={(event) => onAgree(event.currentTarget.checked)}
           />
-          这件事以前发出去过，不知道对方收到没有。再发一次可能重复收费，我同意重发。
+          这件事以前发出去过 {preview.unknown.length}{" "}
+          次，不知道对方收到没有。再发可能重复收费，我同意重发这{" "}
+          {preview.unknown.length} 次。
         </label>
       )}
     </>
@@ -166,24 +170,26 @@ export function ConfirmRevise({
   );
 }
 
+/** “新建”。填的放在桌上（`desk.ts`），这一页拆掉再装、切走再回来都还在。 */
 export function NewDocument({
   manuscript,
-  first,
+  filling,
+  unsure,
+  onChange,
   onClose,
   onLeave,
   onStart,
 }: {
   manuscript: ManuscriptId;
-  /** 上回没有开始写的，照着再摆出来。 */
-  first: Written | undefined;
+  filling: Filling;
+  /** 叫写过这一种，有没有开始还没查清。 */
+  unsure: boolean;
+  onChange: (filling: Filling) => void;
   onClose: () => void;
-  onLeave: (written: Written) => void;
+  onLeave: () => void;
   onStart: (written: Written, resend: AttemptId[]) => void;
 }) {
-  const [wanted, setWanted] = useState<Wanted>(
-    first?.wanted ?? { what: "press", audience: null, channel: "external" },
-  );
-  const [asked, setAsked] = useState(first?.asked ?? "");
+  const { wanted, asked, again } = filling;
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
   const check = useCheck(manuscript, {
@@ -194,23 +200,28 @@ export function NewDocument({
     asked: null,
   });
   return (
-    <Dialog
-      label="新建文档"
-      onClose={onClose}
-      onLeave={() => onLeave({ wanted, asked })}
-    >
-      {first && <p>上回没有开始写，填的都还在。</p>}
-      <WantedFields name="new" value={wanted} onChange={setWanted} />
+    <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
+      {again && <p>上回没有开始写，填的都还在。</p>}
+      <WantedFields
+        name="new"
+        value={wanted}
+        onChange={(wanted) => onChange({ ...filling, wanted })}
+      />
       <label>
         要求
         <textarea
+          // 填过的又摆出来，光标到这里，接着写。
+          autofocus={again || !!asked}
           rows={2}
           value={asked}
           placeholder="可以不写。比如：短一点"
-          onInput={(event) => setAsked(event.currentTarget.value)}
+          onInput={(event) =>
+            onChange({ ...filling, asked: event.currentTarget.value })
+          }
         />
       </label>
       {check.node}
+      {unsure && <p role="status">{unsureWords(wanted.what)}</p>}
       <footer>
         <button type="button" onClick={onClose}>
           取消
@@ -218,11 +229,8 @@ export function NewDocument({
         <button
           type="button"
           class="primary"
-          disabled={!check.ready}
-          onClick={() => {
-            onClose();
-            onStart({ wanted, asked: asked.trim() }, check.resend);
-          }}
+          disabled={!check.ready || unsure}
+          onClick={() => onStart({ wanted, asked: asked.trim() }, check.resend)}
         >
           开始写
         </button>

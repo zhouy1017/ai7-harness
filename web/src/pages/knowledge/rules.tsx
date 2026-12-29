@@ -1,53 +1,55 @@
 // 本书规则：加、改、停用、删除。
 
-import { useState } from "preact/hooks";
 import type { BookRule } from "../../generated/BookRule";
+import type { BookSummary } from "../../generated/BookSummary";
 import type { Cursor } from "../../generated/Cursor";
-import type { DataVersion } from "../../generated/DataVersion";
-import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { RuleCondition } from "../../generated/RuleCondition";
-import type { RuleId } from "../../generated/RuleId";
 import type { RuleKind } from "../../generated/RuleKind";
+import { useApp, useKept } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
-import { randomId } from "../../transport/id";
-import { useKept, useSame, useWrite } from "./write";
+import { Store, useStore } from "../../shell/store";
+import type { Seen } from "../library/sheet";
+import {
+  type BookDesk,
+  knowledgeDesk,
+  type RuleForm,
+  type RuleText,
+  ruleText,
+} from "./desk";
 import { CONDITIONS, KINDS } from "./words";
 
-export function Rules({ manuscript }: { manuscript: ManuscriptId }) {
-  const [adding, setAdding] = useState(false);
+type At = Omit<Seen<unknown>, "value">;
+const NONE = new Store<RuleForm["form"]["draft"]["value"]>(undefined);
+
+export function Rules({ book }: { book: BookSummary }) {
+  const desk = knowledgeDesk(useApp()).book(book);
   return (
     <section class="ai7-set" aria-label="本书规则">
       <h2>本书规则</h2>
       <p>只管这一本书。</p>
-      <RulePage
-        manuscript={manuscript}
-        after={null}
-        adding={adding}
-        close={() => setAdding(false)}
-      />
-      {!adding && (
-        <button type="button" onClick={() => setAdding(true)}>
-          加一条规则
-        </button>
-      )}
+      <RulePage desk={desk} after={null} nth={1} before={[]} />
     </section>
   );
 }
 
 function RulePage({
-  manuscript,
+  desk,
   after,
-  adding,
-  close,
+  nth,
+  before,
 }: {
-  manuscript: ManuscriptId;
+  desk: BookDesk;
   after: Cursor | null;
-  adding: boolean;
-  close: () => void;
+  /** 第几页，和前面几页的。 */
+  nth: number;
+  before: readonly BookRule[];
 }) {
-  const op = { name: "rules.book", params: { manuscript, after } } as const;
-  const { value, version, error } = useKept(op);
-  const [more, setMore] = useState(false);
+  const op = desk.rulesPage(after);
+  const { value, version, epoch, error } = useKept(op);
+  const pages = useStore(desk.pages);
+  const at = { version, epoch };
+  const listed = value ? [...before, ...value.items] : before;
+  const last = !!value && (!value.next || pages <= nth);
   return (
     <>
       {error && <ReadFailed op={op} error={error} />}
@@ -62,48 +64,66 @@ function RulePage({
           )}
           <ul class="ai7-rows">
             {value.items.map((rule) => (
-              <Row
-                key={rule.id}
-                manuscript={manuscript}
-                rule={rule}
-                version={version!}
-              />
+              <Row key={rule.id} desk={desk} rule={rule} at={at} />
             ))}
           </ul>
           {value.next &&
-            (more ? (
+            (pages > nth ? (
               <RulePage
-                manuscript={manuscript}
+                desk={desk}
                 after={value.next}
-                adding={false}
-                close={close}
+                nth={nth + 1}
+                before={listed}
               />
             ) : (
-              <button type="button" onClick={() => setMore(true)}>
+              <button type="button" onClick={() => desk.pages.set(nth + 1)}>
                 显示更多
               </button>
             ))}
-          {adding && (
-            <Edit manuscript={manuscript} version={version!} close={close} />
-          )}
         </>
+      )}
+      {(last || !value) && <Loose desk={desk} listed={listed} at={at} />}
+    </>
+  );
+}
+
+/** 清单下面的：正改着、清单里已经没有的，和正要加的那一条。 */
+function Loose({
+  desk,
+  listed,
+  at,
+}: {
+  desk: BookDesk;
+  listed: readonly BookRule[];
+  at: At;
+}) {
+  const adding = useStore(desk.adding);
+  const draft = useStore(adding?.form.draft ?? NONE);
+  return (
+    <>
+      {desk.strays(listed).map((one) => (
+        <Edit key={one.id} one={one} title="改这条规则" />
+      ))}
+      {adding && <Edit key={adding.id} one={adding} title="新的规则" />}
+      {!draft && (
+        <button type="button" onClick={() => desk.add(at)}>
+          加一条规则
+        </button>
       )}
     </>
   );
 }
 
-function Row({
-  manuscript,
-  rule,
-  version,
-}: {
-  manuscript: ManuscriptId;
-  rule: BookRule;
-  version: DataVersion;
-}) {
-  const { write, busy } = useWrite();
-  const [mode, setMode] = useState<"edit" | "remove">();
+function Row({ desk, rule, at }: { desk: BookDesk; rule: BookRule; at: At }) {
+  const app = useApp();
+  const ready = useStore(app.link).state === "ready";
+  const busy = useStore(desk.busy) || !ready;
+  useStore(desk.adding);
+  const one = desk.rule(rule.id);
+  const removing = useStore(one.removing);
   const { kind, text, avoid, note, topic, scope, applies_when } = rule;
+  // 刚加好又接着写的，那张表还摆在下面，不再开第二张。
+  const below = one === desk.adding.value;
   return (
     <li aria-label={`${KINDS[kind].name}：${text}`}>
       <div class="ai7-line">
@@ -112,26 +132,21 @@ function Row({
           {!!avoid.length && `（不用：${avoid.join("、")}）`}
           {!rule.enabled && " · 已停用"}
         </span>
-        <button type="button" onClick={() => setMode("edit")}>
+        <button
+          type="button"
+          disabled={below}
+          onClick={() => one.form.open({ ...at, value: ruleText(rule) })}
+        >
           改
         </button>
         <button
           type="button"
           disabled={busy}
-          onClick={() =>
-            void write({
-              name: "rules.save",
-              params: {
-                manuscript,
-                base: version,
-                rules: [{ ...rule, enabled: !rule.enabled }],
-              },
-            })
-          }
+          onClick={() => void desk.toggle(rule, at)}
         >
           {rule.enabled ? "停用" : "启用"}
         </button>
-        <button type="button" onClick={() => setMode("remove")}>
+        <button type="button" onClick={() => one.removing.set(true)}>
           删除
         </button>
       </div>
@@ -145,119 +160,53 @@ function Row({
           .filter(Boolean)
           .join(" · ")}
       </p>
-      {mode === "edit" && (
-        <Edit
-          manuscript={manuscript}
-          rule={rule}
-          version={version}
-          close={() => setMode(undefined)}
-        />
-      )}
-      {mode === "remove" && (
+      {removing && (
         <div class="ai7-panel">
           <p>删掉这一条？以后的任务不再照它办。</p>
           <button
             type="button"
             disabled={busy}
-            onClick={() =>
-              void write({
-                name: "rules.remove",
-                params: { manuscript, base: version, rules: [rule.id] },
-              })
-            }
+            onClick={() => void desk.remove(rule, at)}
           >
             确认删除
           </button>
-          <button type="button" onClick={() => setMode(undefined)}>
+          <button type="button" onClick={() => desk.keep(rule)}>
             取消
           </button>
         </div>
       )}
+      {!below && <Edit one={one} title="改这条规则" there={rule} />}
     </li>
   );
 }
 
-/** 一条规则存着的样子，和字段的先后无关。 */
-const stamp = (rule: BookRule | undefined) =>
-  rule && JSON.stringify(Object.entries(rule).sort());
-
 function Edit({
-  manuscript,
-  rule,
-  version,
-  close,
+  one: { form },
+  title,
+  there,
 }: {
-  manuscript: ManuscriptId;
-  rule?: BookRule;
-  version: DataVersion;
-  close: () => void;
+  one: RuleForm;
+  title: string;
+  /** 清单里现在的样子。 */
+  there?: BookRule;
 }) {
-  const { write, busy } = useWrite();
-  // 打开时的样子和版本。
-  const [from, setFrom] = useState(() => stamp(rule));
-  const [base, setBase] = useState<DataVersion | undefined>(version);
-  const [id] = useState(() => rule?.id ?? randomId<RuleId>());
-  const [draft, setDraft] = useState(() => ({
-    kind: rule?.kind ?? ("preference" as RuleKind),
-    text: rule?.text ?? "",
-    avoid: rule?.avoid.join("\n") ?? "",
-    note: rule?.note ?? "",
-    topic: rule?.topic ?? "",
-    scope: rule?.scope ?? "",
-    applies_when: rule?.applies_when ?? ("" as RuleCondition | ""),
-    enabled: rule?.enabled ?? true,
-  }));
-  const put = (change: Partial<typeof draft>) =>
-    setDraft({ ...draft, ...change });
-  const same = useSame(draft);
-  const kind = KINDS[draft.kind];
-  const moved = !!rule && stamp(rule) !== from;
-
-  function save(event: Event): void {
-    event.preventDefault();
-    if (!draft.text.trim()) return;
-    const next: BookRule = {
-      id,
-      kind: draft.kind,
-      text: draft.text.trim(),
-      avoid: kind.avoid
-        ? draft.avoid
-            .split("\n")
-            .map((one) => one.trim())
-            .filter(Boolean)
-        : [],
-      note: draft.note.trim() || null,
-      topic: draft.topic.trim() || null,
-      scope: draft.scope.trim() || null,
-      applies_when: draft.applies_when || null,
-      enabled: draft.enabled,
-    };
-    const unchanged = same();
-    void write(
-      {
-        name: "rules.save",
-        params: {
-          manuscript,
-          // 加新的、这一条在别处没动过的，按最新的交。
-          base: moved ? (base ?? version) : version,
-          rules: [next],
-        },
-      },
-      () => {
-        if (unchanged()) return close();
-        // 交出去以后又写过的，表单不关：刚存的是自己这一份，下回改同一条。
-        setFrom(stamp(next));
-        setBase(undefined);
-      },
-      () => setBase(undefined),
-    );
-  }
+  const app = useApp();
+  const ready = useStore(app.link).state === "ready";
+  const draft = useStore(form.draft);
+  const said = useStore(form.said);
+  const busy = useStore(form.busy) || !ready;
+  if (!draft) return null;
+  const { typed } = draft;
+  const put = (change: Partial<RuleText>) =>
+    form.change(change, { value: typed });
+  const kind = KINDS[typed.kind];
+  const moved = !!there && form.moved(ruleText(there)).length > 0;
 
   const field = (key: "text" | "note" | "topic" | "scope", label: string) => (
     <label>
       {label}
       <input
-        value={draft[key]}
+        value={typed[key]}
         onInput={(event) => put({ [key]: event.currentTarget.value })}
       />
     </label>
@@ -266,18 +215,21 @@ function Edit({
   return (
     <form
       class="ai7-panel"
-      aria-label={rule ? "改这条规则" : "新的规则"}
-      onSubmit={save}
+      aria-label={title}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (typed.text.trim()) void form.save();
+      }}
     >
-      {moved && (
+      {moved && !said && (
         <p class="ai7-attention">
-          这条规则在别处改过，上面是现在的样子。保存会用你这里写的换掉它。
+          这条规则在别处改过，上面是现在的样子。保存以前会先和你写的对一遍。
         </p>
       )}
       <label>
         种类
         <select
-          value={draft.kind}
+          value={typed.kind}
           onChange={(event) =>
             put({ kind: event.currentTarget.value as RuleKind })
           }
@@ -295,7 +247,7 @@ function Edit({
           不用的写法（一行一个）
           <textarea
             rows={3}
-            value={draft.avoid}
+            value={typed.avoid}
             onInput={(event) => put({ avoid: event.currentTarget.value })}
           />
         </label>
@@ -306,7 +258,7 @@ function Edit({
       <label>
         什么情况下才用
         <select
-          value={draft.applies_when}
+          value={typed.applies_when}
           onChange={(event) =>
             put({
               applies_when: event.currentTarget.value as RuleCondition | "",
@@ -321,14 +273,19 @@ function Edit({
           ))}
         </select>
       </label>
+      {said && (
+        <p class="ai7-attention" role="alert">
+          {said}
+        </p>
+      )}
       <button
         type="submit"
         class="primary"
-        disabled={busy || !draft.text.trim()}
+        disabled={busy || !typed.text.trim()}
       >
         保存规则
       </button>
-      <button type="button" onClick={close}>
+      <button type="button" onClick={form.giveUp}>
         取消
       </button>
     </form>
