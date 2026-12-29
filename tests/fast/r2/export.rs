@@ -10,6 +10,7 @@ use std::{
 use ai7_docx::{
     export::{ExportOptions, Reply, build},
     import::RevisionChoice::{self, AsMarks, IntoText},
+    model::PARSER,
 };
 use ai7_manuscript::exports::Entry;
 use ai7_protocol::{
@@ -869,10 +870,16 @@ async fn a_book_that_cannot_go_back_to_its_original_says_why() {
             }),
             ExportFailed::OldReading,
         ),
-        // 别的一版读法读出来的。
+        // 别的一版读法读出来的：没有记过是第几版的，和上一版的。
         (
             stock_with(&book, None, |round| {
                 round.info.source.as_mut().unwrap().parser = None;
+            }),
+            ExportFailed::OldReading,
+        ),
+        (
+            stock_with(&book, None, |round| {
+                round.info.source.as_mut().unwrap().parser = Some(PARSER - 1);
             }),
             ExportFailed::OldReading,
         ),
