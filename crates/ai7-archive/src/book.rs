@@ -875,6 +875,11 @@ pub fn decide(write: &Write<'_>, now: i64, link: &NewLink) -> Result<String, Ser
 
 /// 撤掉一条。撤掉以后的人物表和从没有过它一样。
 pub fn revoke(write: &Write<'_>, now: i64, link: &str) -> Result<(), ServiceError> {
+    revoke_link(write, now, link).map(drop)
+}
+
+/// 更正的撤销行要引用同一事务写下的这条撤销，不能取最后一条来猜。
+pub(crate) fn revoke_link(write: &Write<'_>, now: i64, link: &str) -> Result<String, ServiceError> {
     let at = link_time(write, now)?;
     let id = new_id(write)?;
     let done = write
@@ -885,7 +890,7 @@ pub fn revoke(write: &Write<'_>, now: i64, link: &str) -> Result<(), ServiceErro
             params![id, link, at],
         )
         .map_err(not_written)?;
-    if done == 1 { Ok(()) } else { Err(invalid()) }
+    if done == 1 { Ok(id) } else { Err(invalid()) }
 }
 
 /// 全部决定，按说的先后：`at`，同一刻看 `seq`。`seq` 只是抄进这个库的先后，合并进来的行排在后面，不能单凭

@@ -238,6 +238,7 @@ impl Lexicon {
     /// - 名称、数字：改掉或加进的字里有它，或者改动落在它中间。同一段别处有，不算。
     /// - 否定词：同一句改前改后的个数不同，或者个数相同但否定的对象换了（“甲不去，乙去”改成“甲去，乙不去”），
     ///   都算，列出这一句前后全部的否定词；整句新写或删掉的不算，只动标点和空白的不算。
+    ///   句号换过写法的（“。”和“.”互换），照旧稿、照新稿的写法各比一遍，有一遍报就算。
     /// - “不管”“没收”这类有歧义的词不计个数；改动只加进、删掉或换掉其中的否定字，其余的字原样都在时算
     ///   （“管孩子”改成“不管孩子”），列出这个词。整个词一起加进或删掉的不算。
     pub fn touched(&self, old: &str, new: &str) -> Vec<Touch> {
@@ -273,7 +274,13 @@ impl Lexicon {
                 }
             }
         }
-        self.negation_touches(old, new, &mut touches);
+        match restyled_stops(old, new, &edits) {
+            None => self.negation_touches(old, new, &mut touches),
+            Some([old_as_new, new_as_old]) => {
+                self.negation_touches(old, &new_as_old, &mut touches);
+                self.negation_touches(&old_as_new, new, &mut touches);
+            }
+        }
         touches.sort_unstable();
         touches.dedup();
         touches
@@ -548,6 +555,65 @@ fn ambiguous(word: &str) -> bool {
     AMBIGUOUS_ALONE.contains(&word) || EXEMPT.find_iter(word).any(within)
 }
 
+/// 改稿时把“。”换成“.”“．”，或者反过来换了的：旧稿照新稿的写法、新稿照旧稿的写法各一份，位置和原文一样。
+/// 没换过的是 `None`。
+///
+/// [`sentences`] 在“。”上断、在点上不断，换了写法就一边断开、一边连成一长句，前后会配错。两稿写法一致了再比，结果就是
+/// 不换写法时本来的结果。两种写法各比一遍：编号“12.没有”照“。”断会碎成两句，长句照点连起来又可能分不清否定了谁。
+fn restyled_stops(old: &str, new: &str, edits: &[crate::diff::Edit]) -> Option<[String; 2]> {
+    const FULL: u16 = '。' as u16;
+    let dot = |unit: u16| unit == '.' as u16 || unit == '．' as u16;
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let (olds, news) = (units(old), units(new));
+    let stop = |units: &[u16], range: TextRange| {
+        let part = &units[range.start as usize..range.end as usize];
+        part.iter().any(|&unit| unit == FULL || dot(unit))
+    };
+    // 改动没碰到这几种标点，就没有换过写法，不必再比一遍。
+    if !edits
+        .iter()
+        .any(|edit| stop(&olds, edit.old) || stop(&news, edit.new))
+    {
+        return None;
+    }
+    // 三种写法的 UTF-16 长度一样，换过以后位置不变。
+    let plain = |text: &str| text.replace(['。', '．'], ".");
+    let (mut old_as_new, mut new_as_old) = (olds.clone(), news.clone());
+    let mut swaps = Vec::new();
+    let (mut old_at, mut new_at) = (0, 0);
+    let edits = diff(&plain(old), &plain(new));
+    let kept = edits
+        .iter()
+        .map(|edit| [edit.old.start, edit.old.end, edit.new.end].map(|at| at as usize))
+        .chain([[olds.len(), olds.len(), news.len()]]);
+    for [kept_to, old_next, new_next] in kept {
+        for (one, other) in (old_at..kept_to).zip(new_at..) {
+            if olds[one] != news[other] && (olds[one] == FULL || news[other] == FULL) {
+                (old_as_new[one], new_as_old[other]) = (news[other], olds[one]);
+                swaps.push((olds[one], news[other]));
+            }
+        }
+        (old_at, new_at) = (old_next, new_next);
+    }
+    swaps.sort_unstable();
+    swaps.dedup();
+    // 删掉和新加的句子也跟着换，不然新加的一句会和旁边的连成一句。半角、全角的点混着用的，算同一种。
+    let same = |one: u16, other: u16| one == other || dot(one) && dot(other);
+    for edit in &edits {
+        for at in edit.old.start as usize..edit.old.end as usize {
+            if let Some(swap) = swaps.iter().find(|swap| same(swap.0, olds[at])) {
+                old_as_new[at] = swap.1;
+            }
+        }
+        for at in edit.new.start as usize..edit.new.end as usize {
+            if let Some(swap) = swaps.iter().find(|swap| same(swap.1, news[at])) {
+                new_as_old[at] = swap.0;
+            }
+        }
+    }
+    (!swaps.is_empty()).then(|| [old_as_new, new_as_old].map(|one| String::from_utf16_lossy(&one)))
+}
+
 /// 一段文字和它的分句。
 struct Sentences<'a> {
     text: &'a str,
@@ -616,15 +682,20 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
         while start > 0 && within(start - 1, ORDINALS) {
             start -= 1;
         }
-        // 开头的小数点，再是正负号。
+        // 开头的小数点，再是正负号。汉字数字前的点多半是上一句的句号，前面还有正负号的才是小数点：“-.五”。
         for table in [".．", "-－−+＋负負"] {
             let Some(sign) = start.checked_sub(1).filter(|&sign| within(sign, table)) else {
                 continue;
             };
+            let mark = half_width(chars[sign].1);
             let before = sign.checked_sub(1).map(|before| chars[before].1);
-            let joins = before.is_some_and(|c| {
-                half_width(c).is_ascii_alphanumeric() || half_width(c) == half_width(chars[sign].1)
-            });
+            let signed = before.is_some_and(|c| "-－−+＋".contains(c))
+                || sign > 0 && within(sign - 1, "负負") && starts_word(sign - 1);
+            if mark == '.' && !arabic(chars[start].1) && !signed {
+                continue;
+            }
+            let joins = before
+                .is_some_and(|c| half_width(c).is_ascii_alphanumeric() || half_width(c) == mark);
             // “胜负三比一”的“负”和前面的字是一个词。
             let inside_word = "负負".contains(chars[sign].1) && !starts_word(sign);
             if last_end != Some(sign) && !joins && !inside_word {

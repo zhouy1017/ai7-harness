@@ -1909,7 +1909,8 @@
         "tools/desktop-driver/suite_r2.py",
         "tools/desktop-driver/remote.py",
         "tools/perf/budgets.json",
-        "tools/perf/budgets.py"
+        "tools/perf/budgets.py",
+        "web/tests/framework/framework.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/srs/quality.md#§NFR-PERF-04",
@@ -1946,22 +1947,43 @@
     },
     {
       "id": "T-235",
-      "title": "标记栏用例等编辑器读到选区再打字",
+      "title": "标记栏和审阅页两处抢跑的用例",
       "phase": "r2_manuscript",
       "execution_mode": "parallel_worktree",
       "model_tier": "T2_STANDARD",
       "depends_on": [
-        "T-449"
+        "T-449",
+        "T-421"
       ],
       "allowed_write_paths": [
-        "web/tests/channel/marks.spec.ts"
+        "web/tests/channel/marks.spec.ts",
+        "web/tests/review/review.spec.ts"
       ],
       "read_only_refs": [
         "governance/assumptions.md#~206. 托管"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/channel/marks.spec.ts",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/channel/marks.spec.ts tests/review/review.spec.ts",
       "card_path": "tasks/cards/T-235.md",
-      "status": "in_progress"
+      "status": "done"
+    },
+    {
+      "id": "T-236",
+      "title": "提取文字的计时用例放宽预算",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-526"
+      ],
+      "allowed_write_paths": [
+        "crates/ai7-library/src/extract/tests.rs"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~213. T-444"
+      ],
+      "acceptance_cmd": "cargo test --locked -p ai7-library --lib",
+      "card_path": "tasks/cards/T-236.md",
+      "status": "done"
     },
     {
       "id": "T-209",
@@ -2208,7 +2230,7 @@
         "docs/0.9/research/02-map-extraction.md#§解析和坏条目隔离",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model && cargo test --locked -p ai7-replay && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast -- tasks:: quota:: http_track:: cli_track:: && bash scripts/check_deps.sh",
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model && cargo test --locked -p ai7-replay && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast tasks:: -- quota:: http_track:: cli_track:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-402.md",
       "status": "in_progress"
     },
@@ -2580,7 +2602,9 @@
         "assets/skills/report.editorial.md",
         "crates/ai7-documents/src/calc/**",
         "tests/fast/score/**",
-        "tests/fast/skills/mod.rs"
+        "tests/fast/skills/mod.rs",
+        "crates/ai7-documents/src/check/quotes.rs",
+        "crates/ai7-documents/src/check/mod.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -2594,7 +2618,7 @@
         "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast -- documents:: score:: skills::",
+      "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast documents:: -- score:: skills::",
       "card_path": "tasks/cards/T-415.md",
       "status": "in_progress"
     },
@@ -3017,7 +3041,8 @@
         "T-421",
         "T-422",
         "T-424",
-        "T-500"
+        "T-500",
+        "T-235"
       ],
       "allowed_write_paths": [
         "web/src/shell/**",
@@ -3030,6 +3055,7 @@
         "web/src/pages/settings/**",
         "web/src/pages/versions/**",
         "web/src/pages/library/**",
+        "web/src/pages/import/unsaved.ts",
         "web/tests/shell/**",
         "web/tests/tasks/**",
         "web/tests/review/**",
@@ -3189,7 +3215,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-archive && cargo test --locked -p ai7-tests --test fast archive:: && cargo test --locked -p ai7-tests --test fast builtin_skills::",
       "card_path": "tasks/cards/T-444.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-445",
@@ -3213,7 +3239,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-445.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-438",
@@ -3577,7 +3603,8 @@
         "T-500",
         "T-501",
         "T-526",
-        "T-527"
+        "T-527",
+        "T-236"
       ],
       "allowed_write_paths": [
         "crates/ai7-library/**",

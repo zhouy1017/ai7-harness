@@ -17,9 +17,13 @@ mod ask;
 mod assess;
 mod book;
 mod compare;
+mod corrections;
+mod format;
 mod merge;
 mod names;
+mod normalize;
 mod people;
+mod reconciliation;
 mod refresh;
 mod table;
 mod tuning;
@@ -39,8 +43,14 @@ pub use crate::{
         conflict_review, decide, entries, names, review_conflict, revoke, save,
     },
     compare::counted_change,
+    corrections::{
+        ArchiveRequest, chapter_request, correct, corrections, reconciliation_request,
+        undo_correction,
+    },
     merge::{resolve, resolve_with},
     names::lexicon,
+    normalize::ExtractionReceipt,
+    reconciliation::{Reconciliation, Reference, reconciliation},
     refresh::{
         ChapterView, Due, Freshness, Now, aliases, changed_inputs, chapter_list_input, due,
         for_model, person_digest, unplaced,

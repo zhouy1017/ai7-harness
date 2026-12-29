@@ -1,6 +1,8 @@
 //! 本书档案的存取、归并的账和改稿以后的处理。书里的字全是自拟的。
 
 mod book;
+mod corrections;
+mod extraction;
 mod merging;
 mod rechecked;
 mod refresh;
