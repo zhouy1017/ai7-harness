@@ -165,15 +165,29 @@ async function select(
           left -= length;
         }
       };
-      getSelection()!.setBaseAndExtent(
-        ...point(from, start),
-        ...point(to, end),
-      );
+      const [anchor, anchorAt] = point(from, start);
+      const [head, headAt] = point(to, end);
+      const now = getSelection()!;
+      // 本来就在那里，浏览器不会再说一遍。
+      if (
+        now.anchorNode === anchor &&
+        now.anchorOffset === anchorAt &&
+        now.focusNode === head &&
+        now.focusOffset === headAt
+      )
+        return;
+      // 编辑器要等浏览器说选区变了才知道，最多再拖 50 毫秒去读。它还拿着旧光标时打字，插在哪里会认错。
+      return new Promise<void>((done) => {
+        document.addEventListener(
+          "selectionchange",
+          () => setTimeout(done, 100),
+          { once: true },
+        );
+        now.setBaseAndExtent(anchor, anchorAt, head, headAt);
+      });
     },
     [from, start, to, end] as const,
   );
-  // 编辑器要等浏览器说选区变了才知道。
-  await page.waitForTimeout(100);
 }
 
 /** 光标放到这一段第 `at` 个字前面，打几个字。 */
