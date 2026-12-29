@@ -95,3 +95,7 @@
 2026-12-30，`web/tests/channel/marks.spec.ts` 回音断在路上的一条在全部网页里红过一次，`editor.spec.ts:213` 早先偶发红的也是这条路。加压跑 65 遍，每遍都原样补交了，最慢 5.0 秒，正好过了 5 秒的等待，时间多半花在服务重启上。等待放到 20 秒，断言没动。
 
 2026-12-30，留给真窗口检查（T-434 第七轮）：补查框另勾的那一句；换库以后钮先灰再亮的样子；继续框里“和刚才点的不一样了”那一句；恢复回来的任务点继续的那个框。
+
+2026-12-30，还没有卡管（T-434 第八轮监督员提出）：新建、改文档的确认框只写明走哪个模型和通道，不能当场改选，交出去的线路总是空的（`web/src/pages/documents/actions.ts` 的 `routes: []`）。FR-TSK-002、FR-SET-006 要求能当场跨轨改选。T-434 的卡只写了审阅。R3 写下一阶段的卡时指定归谁，协议里 `StartTask.routes` 已经有地方带。
+
+2026-12-30，`channel::lifecycle::a_slow_read_is_stopped_alone` 和 `returned_calc::volume::a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing` 在本机快集和三份网页同时跑时各超时一次（后一条 1.49 秒，上限 1 秒）。单独各 5 遍全过，后一条 0.30 到 0.41 秒。上限没动。
