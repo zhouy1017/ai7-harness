@@ -98,4 +98,6 @@
 
 2026-12-30，还没有卡管（T-434 第八轮监督员提出）：新建、改文档的确认框只写明走哪个模型和通道，不能当场改选，交出去的线路总是空的（`web/src/pages/documents/actions.ts` 的 `routes: []`）。FR-TSK-002、FR-SET-006 要求能当场跨轨改选。T-434 的卡只写了审阅。R3 写下一阶段的卡时指定归谁，协议里 `StartTask.routes` 已经有地方带。
 
-2026-12-30，`channel::lifecycle::a_slow_read_is_stopped_alone` 和 `returned_calc::volume::a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing` 在本机快集和三份网页同时跑时各超时一次（后一条 1.49 秒，上限 1 秒）。单独各 5 遍全过，后一条 0.30 到 0.41 秒。上限没动。
+2026-12-30，`channel::lifecycle::a_slow_read_is_stopped_alone` 和 `returned_calc::volume::a_hundred_thousand_paragraphs_take_under_a_second_besides_pairing` 在本机快集和三份网页同时跑时各超时一次（后一条 1.49 秒，上限 1 秒）。单独各 5 遍全过，后一条 0.30 到 0.41 秒。上限没动。第二回后一条又超（1.46 秒），`web/tests/framework/framework.spec.ts:275` 的比值也到 1.91，上限 1.5；单独各 5 遍全过。以后本机先跑网页，再单独跑快集。
+
+2026-12-30，T-429 要对着真服务验（T-434 第九轮复核，假服务实测）：审阅那一笔带着重发刚交出去，任务页的重发框正开着，清单还没变时，钮还能把同样几次再交一遍。页面不另拦，由服务拒同一次外发的第二次重发。另一样要看的是，备选线路里会不会同时有账号、模型相同而思考强度不同的两条，选单现在只认头一条。
