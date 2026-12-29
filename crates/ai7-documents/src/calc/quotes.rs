@@ -16,6 +16,57 @@ pub struct Filled {
     pub dropped: u32,
     /// 占位以外带引号、在原文里核不上的话。
     pub unverified: Vec<String>,
+    /// 短引号也可能是概念名，交给编辑看一眼。
+    pub review: Vec<String>,
+    /// 原答复的字节位置，填完占位后不能再用词面反查。
+    pub(crate) review_at: Vec<usize>,
+    pub(crate) dropped_at: Option<usize>,
+    pub(crate) unverified_at: Option<usize>,
+    pub(crate) needs_placeholder: bool,
+    /// 保留左右引号，以便只跳过核实过的原话，不跳过同样措辞的正文。
+    pub(crate) verified_literals: Vec<String>,
+}
+
+/// 【初值】不超过这个字数、又不是引出一句话的短引号，可以是概念名。
+const CONCEPT_LENGTH: usize = 8;
+// 只看引号两侧的标点和句式，不按上下文里的词猜说话意图。
+fn concept(before: &str, said: &str, after: &str) -> bool {
+    if said.contains(['，', ',', '。', '！', '!', '？', '?', '…', '；', ';'])
+        || said.char_indices().any(|(i, c)| {
+            c == '.'
+                && !(said[..i].ends_with(|c: char| c.is_ascii_digit())
+                    && said[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        })
+    {
+        return false;
+    }
+    let verbs = ['说', '道', '问', '答', '喊'];
+    let prefix = before.trim_end_matches(|c| closing(c).is_some()).trim_end();
+    if prefix
+        .strip_suffix(['：', ':', '，', ','])
+        .is_some_and(|s| s.trim_end().ends_with(verbs))
+    {
+        return false;
+    }
+    let tail = after
+        .trim_start_matches(|c| closes_only(c) || closing(c).is_some())
+        .trim_start();
+    if let Some(s) = tail.strip_prefix(['，', ',']) {
+        let s = s.trim_start();
+        let end = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+        let (speaker, rest) = s.split_at(end);
+        if speaker
+            .strip_suffix(verbs)
+            .is_some_and(|name| !name.is_empty())
+            && (rest.trim().is_empty()
+                || rest
+                    .trim_start()
+                    .starts_with(['。', '！', '？', '!', '?', '.', '…']))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// 原话在核对稿里的记号。用私用区的字，模型写的里面先去掉。
@@ -136,15 +187,21 @@ fn of_id(one: char) -> bool {
     one.is_ascii_hexdigit() || one == '-'
 }
 
-/// 半截段号至少这么长才认，再短的可能是正文里的数。
-const HALF_ID: usize = 8;
+/// 半截段号要有 UUID 末尾那一组十六进制字，再短的可能是正文里的数。
+fn id_tail(text: &str) -> bool {
+    let mut parts = text.rsplit('-');
+    parts
+        .next()
+        .is_some_and(|last| last.len() == 12 && last.bytes().all(|one| one.is_ascii_hexdigit()))
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|one| one.is_ascii_hexdigit()))
+}
 
 /// `before` 是不是以段号或 quote 的残留收尾：半截段号够长，quote 至少剩三个字母。
 fn trails(before: &str) -> bool {
     let before = before.trim_end_matches(' ');
     let word = |one: char| one.is_ascii_alphanumeric() || one == '-';
     let tail = before[before.trim_end_matches(word).len()..].to_ascii_lowercase();
-    tail.len() >= HALF_ID && tail.chars().all(of_id) || tail.len() >= 3 && "quote".contains(&tail)
+    id_tail(&tail) || tail.len() >= 3 && "quote".contains(&tail)
 }
 
 /// 同一小句里最后一个 `:sN` 或 `:sN-sM` 到哪里为止。
@@ -167,7 +224,11 @@ fn unbraced(text: &str, before: &str) -> bool {
     says_quote(text)
         && text[5..].trim_start().starts_with([':', '：'])
         && (!before.ends_with(|one: char| one.is_ascii_alphabetic())
-            || leading(text[5..].trim_start_matches(colon), of_id) >= HALF_ID
+            || {
+                let tail = text[5..].trim_start_matches(colon);
+                // 已有 quote 前缀时，段号从第一组开始就可能被截断。
+                leading(tail, of_id) >= 8
+            }
             || last_span(text).is_some())
 }
 
@@ -204,6 +265,26 @@ fn placeholder(text: &str, before: &str, follows: bool) -> Option<usize> {
     let lone = || broken_span(text).filter(|&end| follows || trails(before) || closed(end));
     if let Some(length) = numbered(text).or_else(lone) {
         return Some(length + braces_after(&text[length..]));
+    }
+    // 末组也被截断时，至少要有两道连字符和句号标记。孤立日期不算。
+    if text.starts_with(of_id) && !before.ends_with(of_id) {
+        let at = leading(text, of_id);
+        let id = &text[..at];
+        let date = id.len() == 10
+            && id.as_bytes()[4] == b'-'
+            && id.as_bytes()[7] == b'-'
+            && id
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit());
+        if !date
+            && id.matches('-').count() >= 2
+            && id.rsplit('-').next().is_some_and(|last| last.len() < 12)
+            && id.split('-').all(|group| !group.is_empty())
+            && let Some(n) = broken_span(&text[at..])
+        {
+            return Some(at + n + braces_after(&text[at + n..]));
+        }
     }
     let (open, braces) = run(text, opens);
     if open > 0 {
@@ -430,6 +511,30 @@ fn quoted_spans(text: &str) -> Vec<&str> {
 
 /// 把 `draft` 里的占位换成 `source` 里的原话，对不上的和写坏的拿掉，再核一遍剩下带引号的话。
 pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, Policy::Legacy)
+}
+
+/// 模型交稿时只许用占位。旧稿核对仍可用 fill 检查已写出的直接引文。
+pub(crate) fn placeholders(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, Policy::Model)
+}
+
+pub(crate) fn assembled(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, Policy::Assembled)
+}
+
+enum Policy {
+    Legacy,
+    Model,
+    Assembled,
+}
+
+fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy) -> Filled {
+    let mut original = Vec::new();
+    let mut dropped_at = None;
+    let mut unverified_at = None;
+    let mut needs_placeholder = false;
+    let mut review_at = Vec::new();
     let draft = draft.replace(MARK, "");
     let mut text = String::new();
     // 和 `text` 一样，只是原话处换成记号。
@@ -448,9 +553,11 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
         let Some(length) = placeholder(rest, before, follows) else {
             text.push(one);
             marked.push(one);
+            original.resize(marked.len(), at);
             at += one.len_utf8();
             continue;
         };
+        let token_start = at;
         let token = &rest[..length];
         at += length;
         passed = at;
@@ -459,15 +566,18 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
             Some(found) => {
                 text.push_str(&found.quote);
                 marked.push(MARK);
+                original.resize(marked.len(), token_start);
                 quotes.push(found);
                 last = Some((token, text.len()));
             }
             None => {
                 dropped += 1;
+                dropped_at.get_or_insert(token_start);
                 // 原来包着它的那对引号一起走。看核对稿：末尾是记号的，前面是填进去的原话，不许动。
                 if let Some(close) = wrapper(&marked, &draft[at..]) {
                     text.pop();
                     marked.pop();
+                    original.truncate(marked.len());
                     at += close.len_utf8();
                 }
             }
@@ -475,6 +585,8 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
     }
 
     let mut unverified = Vec::new();
+    let mut verified_literals = Vec::new();
+    let mut review = Vec::new();
     for span in quoted_spans(&marked) {
         if !span.contains(char::is_alphanumeric) {
             continue;
@@ -492,7 +604,29 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
-        if !known {
+        if known
+            && !matches!(policy, Policy::Legacy)
+            && let Some(open) = marked[..start].chars().next_back()
+            && let Some(close) = marked[start + span.len()..].chars().next()
+            && closing(open).is_some_and(|ends| ends.contains(&close))
+        {
+            verified_literals.push(format!("{open}{said}{close}"));
+        }
+        if !matches!(policy, Policy::Legacy) && said.chars().count() <= CONCEPT_LENGTH {
+            if known {
+                continue;
+            }
+            if concept(&marked[..start], &said, &marked[start + span.len()..]) {
+                review_at.push(original[start]);
+                review.push(said);
+                continue;
+            }
+        }
+        if matches!(policy, Policy::Model) || !known {
+            if unverified_at.is_none() {
+                needs_placeholder = known;
+            }
+            unverified_at.get_or_insert(original[start]);
             unverified.push(said);
         }
     }
@@ -501,5 +635,11 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
         quotes,
         dropped,
         unverified,
+        review,
+        review_at,
+        dropped_at,
+        unverified_at,
+        needs_placeholder,
+        verified_literals,
     }
 }

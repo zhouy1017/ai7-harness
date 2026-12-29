@@ -1,6 +1,6 @@
 //! 要问模型的三件事：读一章、这几个是不是同一个人、旧结论照改动怎么办；和收到应答以后认什么。
 //!
-//! 这里只组请求内容、核应答、落库，不发请求。应答里认不出的、核不过的条目丢掉，不猜。
+//! 这里只组请求内容、核应答、落库，不发请求。事实的规范值核不过仍留原话。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -24,10 +24,36 @@ use crate::{
     Reveal, Table, Thread,
     book::{NewLink, decide, rows},
     compare::folded,
+    format::{FORMAT, complete},
     names::normal_name,
+    normalize::{Anchors, ExtractionReceipt},
 };
 
 // ---- 读一章 ----
+
+#[cfg(test)]
+#[test]
+fn never_store_model_supplied_normalized_strings() {
+    let chapter = Chapter {
+        id: ChapterId::random(),
+        level: 1,
+        paragraphs: vec![Paragraph {
+            id: ParagraphId::random(),
+            text: "三天后他死了。",
+        }],
+    };
+    let answer = json!({"facts": [{
+        "subject":"他","attr":"生死","value":"死了","normalized":"死了",
+        "time":{"text":"三天后","from":"+3天@99","to":"+3天@99"},
+        "p":1,"quote":"三天后他死了"
+    }]});
+    let parsed = read_chapter_answer(&chapter, &answer.to_string()).unwrap();
+    let fact = &parsed.facts[0];
+    assert_eq!(fact.value, "死了");
+    assert_eq!(fact.normalized, None);
+    assert_eq!(fact.time.text.as_deref(), Some("三天后"));
+    assert_eq!((&fact.time.from, &fact.time.to), (&None, &None));
+}
 
 /// 带段号的一段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,12 +65,17 @@ pub struct Numbered {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChapterQuestion {
+    pub instructions: &'static str,
+    pub schema: &'static Value,
     pub paragraphs: Vec<Numbered>,
 }
 
+/// 固定格式和编号正文。组书库请求用 [`crate::chapter_request`]，带上编辑的有效更正。
 pub fn chapter_question(chapter: &Chapter) -> ChapterQuestion {
     let numbered = (1..).zip(&chapter.paragraphs);
     ChapterQuestion {
+        instructions: &FORMAT.0,
+        schema: &FORMAT.1,
         paragraphs: numbered
             .map(|(p, one)| Numbered {
                 p,
@@ -71,6 +102,7 @@ pub fn chapter_inputs(chapter: &Chapter) -> Vec<Input> {
 /// 一章的应答核过以后。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
+    pub receipt: ExtractionReceipt,
     /// 章条目的正文部分：概要、口语豁免线索、可引用段落的位置。
     pub body: Value,
     /// 评估笔记：每条是哪一项、正例还是反例、在哪里。不带对错的结论。
@@ -92,62 +124,18 @@ struct Spot {
 }
 
 #[derive(Deserialize)]
-struct TimeSaid {
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    from: Option<String>,
-    #[serde(default)]
-    to: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct PersonSaid {
     key: String,
     names: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct FactSaid {
-    #[serde(default)]
-    who: Option<String>,
-    subject: String,
-    attr: String,
-    value: String,
-    #[serde(default)]
-    normalized: Option<String>,
-    #[serde(default)]
-    voice: Option<String>,
-    #[serde(default)]
-    said_by: Option<String>,
-    #[serde(default)]
-    age_basis: Option<String>,
-    #[serde(default)]
-    time: Option<TimeSaid>,
-    #[serde(flatten)]
-    spot: Spot,
-}
-
-#[derive(Deserialize)]
-struct EventSaid {
-    gist: String,
-    #[serde(default)]
-    who: Vec<String>,
-    #[serde(default)]
-    place: Option<String>,
-    #[serde(default)]
-    time: Option<TimeSaid>,
-    #[serde(flatten)]
-    spot: Spot,
-}
-
-#[derive(Deserialize)]
 struct ThreadSaid {
     gist: String,
     #[serde(default)]
-    open: Option<Spot>,
+    open: Option<Value>,
     #[serde(default)]
-    close: Option<Spot>,
+    close: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -181,16 +169,18 @@ fn each<T: DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
         .collect()
 }
 
-fn known(text: Option<String>) -> Option<String> {
-    text.filter(|one| !one.trim().is_empty() && one != "不明")
+fn known(text: &Value) -> Option<String> {
+    text.as_str()
+        .filter(|one| !one.trim().is_empty() && *one != "不明")
+        .map(str::to_owned)
 }
 
-fn book_time(time: Option<TimeSaid>) -> BookTime {
-    time.map_or_else(BookTime::default, |time| BookTime {
-        text: known(time.text),
-        from: known(time.from),
-        to: known(time.to),
-    })
+fn endpoint(value: Option<Value>) -> Result<Option<Spot>, ()> {
+    match value {
+        None => Ok(None),
+        Some(v) if v["p"] == -1 && v["quote"] == "" => Ok(None),
+        Some(v) => serde_json::from_value(v).map(Some).map_err(|_| ()),
+    }
 }
 
 /// 在本章里指一处。
@@ -200,6 +190,36 @@ struct Spots<'c, 't> {
 }
 
 impl Spots<'_, '_> {
+    /// 段号写错类型时保留原话，不把字符串硬转成段号。能定位的仍须核对引文。
+    fn row(
+        &mut self,
+        raw: &Value,
+        field: &str,
+        receipt: &mut ExtractionReceipt,
+    ) -> Option<(String, Option<Place>)> {
+        let text = match &raw[field] {
+            Value::String(s) if !s.trim().is_empty() => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => {
+                receipt.count(true);
+                return None;
+            }
+        };
+        let Ok(spot) = Spot::deserialize(raw) else {
+            return Some((text, None));
+        };
+        if spot.p == 0 || spot.quote.trim().is_empty() {
+            return Some((text, None));
+        }
+        match self.quoted(&spot) {
+            Ok(at) => Some((text, at)),
+            Err(()) => {
+                receipt.count(true);
+                None
+            }
+        }
+    }
+
     fn paragraph(&self, p: u32) -> Option<&Paragraph<'_>> {
         self.chapter.paragraphs.get((p as usize).checked_sub(1)?)
     }
@@ -246,14 +266,28 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
     };
 
     let mut numbers = HashMap::new();
+    let mut used = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for key in answer["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["key"].as_str())
+    {
+        if !used.insert(key) {
+            repeated.insert(key);
+        }
+    }
     let mut people = Vec::new();
     for one in each::<PersonSaid>(&answer, "people") {
         let names: Vec<String> = one.names.into_iter().filter(|n| !n.is_empty()).collect();
-        if names.is_empty() || numbers.contains_key(&one.key) {
+        if names.is_empty() || one.key.trim().is_empty() {
             continue;
         }
         let number = people.len() as u32 + 1;
-        numbers.insert(one.key, number);
+        if !repeated.contains(one.key.as_str()) {
+            numbers.insert(one.key, number);
+        }
         people.push(NewPerson { number, names });
     }
     let key = |who: &str| {
@@ -263,31 +297,40 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
         })
     };
 
+    // 先记原数组序号，不让未定位、格式坏的条目挤掉后面的号。允许向后指。
+    let mut anchors = Anchors::default();
+    let mut receipt = ExtractionReceipt {
+        incomplete: !complete(&answer),
+        ..Default::default()
+    };
     let mut facts = Vec::new();
-    for one in each::<FactSaid>(&answer, "facts") {
-        let Ok(at) = spots.quoted(&one.spot) else {
+    let mut fact_indices = Vec::new();
+    for (index, raw) in answer["facts"].as_array().into_iter().flatten().enumerate() {
+        let Some((value, at)) = spots.row(raw, "value", &mut receipt) else {
             continue;
         };
+        anchors.add('f', index, at.as_ref());
+        fact_indices.push(index);
         facts.push(Fact {
-            mention: one.who.as_deref().and_then(key).unwrap_or(MentionKey {
+            mention: raw["who"].as_str().and_then(key).unwrap_or(MentionKey {
                 chapter: chapter.id,
                 number: 0,
             }),
-            subject: one.subject,
-            attribute: Attribute::from_name(&one.attr),
-            value: one.value,
-            normalized: known(one.normalized),
-            time: book_time(one.time),
-            said_by: known(one.said_by),
+            subject: raw["subject"].as_str().unwrap_or_default().into(),
+            attribute: Attribute::from_name(raw["attr"].as_str().unwrap_or_default()),
+            value,
+            normalized: None,
+            time: BookTime::default(),
+            said_by: known(&raw["said_by"]),
             // 没说清的算不明，不当成叙述事实。
-            layer: match one.voice.as_deref() {
+            layer: match raw["voice"].as_str() {
                 Some("叙述") => Layer::Narration,
                 Some("人物口中" | "对白") => Layer::Dialogue,
                 Some("回忆") => Layer::Memory,
                 Some("梦或设想" | "梦或假设") => Layer::Dream,
                 _ => Layer::Unknown,
             },
-            age_basis: match one.age_basis.as_deref() {
+            age_basis: match raw["age_basis"].as_str() {
                 Some("周岁") => AgeBasis::Full,
                 Some("虚岁") => AgeBasis::Nominal,
                 _ => AgeBasis::Unknown,
@@ -296,22 +339,57 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
         });
     }
     let mut events = Vec::new();
-    for one in each::<EventSaid>(&answer, "events") {
-        let Ok(at) = spots.quoted(&one.spot) else {
+    let mut event_indices = Vec::new();
+    for (index, raw) in answer["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some((gist, at)) = spots.row(raw, "gist", &mut receipt) else {
             continue;
         };
+        anchors.add('e', index, at.as_ref());
+        event_indices.push(index);
         events.push(Event {
-            gist: one.gist,
-            who: one.who.iter().filter_map(|who| key(who)).collect(),
-            place: known(one.place),
-            time: book_time(one.time),
+            gist,
+            who: raw["who"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|who| key(who.as_str()?))
+                .collect(),
+            place: known(&raw["place"]),
+            time: BookTime::default(),
             at,
         });
     }
+    let unknown = |who: &Value| {
+        who.as_str()
+            .is_some_and(|s| !s.is_empty() && key(s).is_none())
+    };
+    for (f, i) in facts.iter_mut().zip(fact_indices) {
+        let raw = &answer["facts"][i];
+        (f.normalized, f.time) = anchors.read(
+            raw,
+            Some(f.attribute),
+            i,
+            unknown(&raw["who"]),
+            &mut receipt,
+        );
+    }
+    for (e, i) in events.iter_mut().zip(event_indices) {
+        let raw = &answer["events"][i];
+        let missing = raw["who"].as_array().is_some_and(|a| a.iter().any(unknown));
+        e.time = anchors.read(raw, None, i, missing, &mut receipt).1;
+    }
     let mut threads = Vec::new();
     for one in each::<ThreadSaid>(&answer, "threads") {
-        let opened = one.open.map(|spot| spots.quoted(&spot));
-        let closed = one.close.map(|spot| spots.quoted(&spot));
+        let (Ok(open), Ok(close)) = (endpoint(one.open), endpoint(one.close)) else {
+            continue;
+        };
+        let opened = open.map(|spot| spots.quoted(&spot));
+        let closed = close.map(|spot| spots.quoted(&spot));
         if matches!(opened, Some(Err(()))) || matches!(closed, Some(Err(()))) {
             continue;
         }
@@ -350,6 +428,7 @@ pub fn read_chapter_answer(chapter: &Chapter, answer: &str) -> Option<Parsed> {
         .collect();
     let summary = answer.get("summary").and_then(Value::as_str);
     Some(Parsed {
+        receipt,
         body: json!({
             "summary": summary.unwrap_or_default(),
             "style": style,

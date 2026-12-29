@@ -523,12 +523,11 @@ impl Record {
                 } else {
                     !one.good && !seen_before && near(&|_| true)
                 };
-                let note = Note::Unsure {
-                    item: item.key.clone(),
-                    number: one.number,
-                };
+                let noted = after.notes.iter().any(|note| matches!(
+                    note, Note::Unsure { item: key, number, .. } if *key == item.key && *number == one.number
+                ));
                 assert!(
-                    !doubtful || after.notes.contains(&note),
+                    !doubtful || noted,
                     "{} 第 {} 条\n{}\n{}\n{}\n{}\n推翻过的 {:?}",
                     item.key,
                     one.number,

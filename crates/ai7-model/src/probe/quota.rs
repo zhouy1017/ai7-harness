@@ -40,7 +40,7 @@ pub enum QuotaApi {
     DeepSeek,
     #[serde(rename = "moonshot-kimi-balance")]
     Moonshot,
-    #[serde(rename = "minimax-balance")]
+    #[serde(rename = "minimax-plan-usage")]
     MiniMax,
     #[serde(rename = "opencode-go-balance")]
     OpenCodeGo,

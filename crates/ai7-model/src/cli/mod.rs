@@ -48,9 +48,12 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
+use crate::send::{Arrived, Departure};
 use crate::send::{
-    Arrived, Departure, Lines, Outcome, Refusal, Timeouts, Tokens, UnknownReason, Watch, chars,
+    Lines, Outcome, Refusal, Returned, Timeouts, Tokens, UnknownReason, Watch, chars,
 };
+use ai7_runtime::guard::Departed;
 use tree::Tree;
 
 pub use ask::{NoAnswer, Surroundings};
@@ -272,12 +275,45 @@ fn is_model_name(model: &str) -> bool {
 
 impl Prepared {
     /// 启动客户端，等它退出。中途丢掉这个 future 会连同它起的进程一起杀掉，盘上停在“可能已出站”。
-    pub async fn run<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+    pub async fn run(self, departure: Departed) -> Returned {
         self.run_and_watch(departure).await.0
     }
 
+    pub async fn run_and_watch(self, departure: Departed) -> (Returned, Behaviour) {
+        let sent_chars = self.sent_chars;
+        let mut watch = Watch::start(self.timeouts);
+        let through = departure.through();
+        let (outcome, tokens, behaviour) = if through.route.track
+            == ai7_protocol::ops::settings::Track::OfficialClient
+            && through.route.model == self.model
+            && through.site == self.client.program_name()
+        {
+            self.launch(&mut watch).await
+        } else {
+            (
+                Outcome::unknown(UnknownReason::ClientNotStarted),
+                Tokens::default(),
+                Behaviour {
+                    tools_left_on: None,
+                    tools_used: Default::default(),
+                    compaction: Compaction::CannotTell,
+                },
+            )
+        };
+        (
+            Returned::new(departure, outcome, sent_chars, watch.elapsed(), tokens),
+            behaviour,
+        )
+    }
+
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn run_lab<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+        self.run_lab_and_watch(departure).await.0
+    }
+
     /// 同上，另外交回它自己做了什么。动用过工具的，结果已经作废，调用方再把这一条记进运行记录。
-    pub async fn run_and_watch<L>(
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn run_lab_and_watch<L>(
         self,
         departure: Departure<'_, L>,
     ) -> (Arrived<'_, L>, Behaviour) {

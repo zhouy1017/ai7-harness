@@ -20,6 +20,13 @@ pub(super) fn classify(
 ) -> Refusal {
     // 不是服务商那种应答的，比如半路代理回的网页，只看状态码说明不了什么。
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    if matches!(status, 400 | 402 | 429)
+        && body["error"]["code"] == "billing_not_active"
+        && rules(errors, Class::RateLimit)
+            .any(|r| r.equals.as_deref() == Some("rate_limit_exceeded"))
+    {
+        return Refusal::BalanceExhausted;
+    }
     let class = errors.order.iter().find(|class| {
         body.is_object() && rules(errors, **class).any(|rule| hit(rule, status, &body))
     });
@@ -27,7 +34,8 @@ pub(super) fn classify(
         Some(Class::Balance) => Refusal::BalanceExhausted,
         Some(Class::ContextTooLong) => Refusal::ContextTooLong,
         Some(Class::Window) => {
-            let told = regain_time(body["error"]["message"].as_str().unwrap_or(""));
+            let told = regain_time(body["error"]["message"].as_str().unwrap_or(""))
+                .or_else(|| opencode_reset(errors, &body));
             match Refusal::wait(retry_after, now) {
                 long @ Refusal::WindowExhausted { .. } if told.is_none() => long,
                 // 只说过几秒再来的不采信：额度没了，过几秒再发还是被拒。
@@ -117,6 +125,67 @@ fn regain_time(message: &str) -> Option<u64> {
     {
         return None;
     }
+    timestamp(year, month, day, hour, minute, 0)
+}
+
+fn opencode_reset(errors: &Errors, body: &Value) -> Option<u64> {
+    if !rules(errors, Class::Window).any(|r| r.equals.as_deref() == Some("GoUsageLimitError")) {
+        return None;
+    }
+    let reset = body
+        .pointer("/error/resetsAt")
+        .or_else(|| body.pointer("/error/resetAt"))
+        .or_else(|| body.get("resetsAt"))?;
+    if let Some(n) = reset.as_u64() {
+        return Some(if n > 1_000_000_000_000 {
+            n.div_ceil(1000)
+        } else {
+            n
+        });
+    }
+    let (date, time) = reset.as_str()?.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse().ok());
+    let mut t = time.split(':');
+    let h = t.next()?.parse().ok()?;
+    let m = t.next()?.parse().ok()?;
+    let (sec, frac) = t
+        .next()?
+        .split_once('.')
+        .unwrap_or_else(|| (time.rsplit(':').next().unwrap_or(""), ""));
+    let at = timestamp(d.next()??, d.next()??, d.next()??, h, m, sec.parse().ok()?)?;
+    if d.next().is_some() || t.next().is_some() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(at + u64::from(frac.bytes().any(|b| b != b'0')))
+}
+
+fn timestamp(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> Option<u64> {
+    if !(1970..3000).contains(&year)
+        || !(1..=12).contains(&month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=days[(month - 1) as usize]).contains(&day) {
+        return None;
+    }
     // 把 1、2 月算到上一年末尾，闰日就总在一年的最后。
     let (year, month) = if month > 2 {
         (year, month - 3)
@@ -126,5 +195,43 @@ fn regain_time(message: &str) -> Option<u64> {
     let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
     // 公元 0 年 3 月 1 日到 1970 年 1 月 1 日的天数。
     let days = days.checked_sub(719_468)?;
-    Some(((days * 24 + hour) * 60 + minute) * 60)
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
+/// HTTP 日期只作为共用冷却的下限，不能单凭一个日期认定网关明确未受理。
+pub(super) fn retry_after(headers: &reqwest::header::HeaderMap, now: u64) -> (Option<u64>, bool) {
+    let header = |name: &str| headers.get(name)?.to_str().ok().map(str::trim);
+    if let Some(ms) = header("retry-after-ms").and_then(|s| s.parse::<u64>().ok()) {
+        return (Some(ms.div_ceil(1000)), false);
+    }
+    let Some(s) = header("retry-after") else {
+        return (None, false);
+    };
+    if let Ok(n) = s.parse::<u64>() {
+        return (Some(n), false);
+    }
+    (http_date(s).and_then(|at| at.checked_sub(now)), true)
+}
+fn http_date(s: &str) -> Option<u64> {
+    let parts: Vec<_> = s.split_ascii_whitespace().collect();
+    let [week, d, m, y, t, "GMT"] = parts.as_slice() else {
+        return None;
+    };
+    if !week.ends_with(',') {
+        return None;
+    }
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = months.iter().position(|name| name == m)? as u64 + 1;
+    let mut time = t.split(':').map(|n| n.parse().ok());
+    let at = timestamp(
+        y.parse().ok()?,
+        month,
+        d.parse().ok()?,
+        time.next()??,
+        time.next()??,
+        time.next()??,
+    )?;
+    time.next().is_none().then_some(at)
 }

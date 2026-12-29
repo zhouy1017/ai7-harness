@@ -5,10 +5,14 @@ use std::{
     path::Path,
 };
 
-use ai7_text::{LinkKind, TextRange, pair, utf16_len};
+use ai7_archive::{Baselines, Chapter, Level, Paragraph, assess_chapters};
+use ai7_protocol::ids::{ChapterId, ParagraphId};
+use ai7_text::{KeywordKind, Lexicon, LinkKind, TextRange, pair, utf16_len};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
+
+use crate::word_export::reader::{View, paragraphs, parse};
 
 pub(crate) struct Change {
     pub paragraph: usize,
@@ -73,6 +77,85 @@ fn read(path: &Path, digest: &str) -> Vec<u8> {
     }
     assert!(actual == digest, "样本指纹不一致");
     content
+}
+
+#[test]
+fn changing_sentence_stops_in_public_books_does_not_upgrade_paragraphs() {
+    // 四本 T-425 样书，摘要来自 tools/admission/check.py 的 SAMPLES。
+    let samples = [
+        (
+            "wujingzi-rulin-waishi.docx",
+            "2d59edf22ecdb3dbcb7a62c0d7b56daadd066c3349dbeee78bf92f7d59074581",
+        ),
+        (
+            "liue-laocan-youji.docx",
+            "db25d1a9afe8d3672a789ae8d37a84bc1f8464b014d8621f2403795814cacb8f",
+        ),
+        (
+            "luxun-nahan.docx",
+            "13afe4783cd2c82f77c99582c62df0fcf13e3aa72ef562fe1d023bf11f1182d3",
+        ),
+        (
+            "luxun-zhaohua-xishi.docx",
+            "9d515a2245a158bbbcbdb8139e3877d5ee36437ce25a0924b92516c90f973cc7",
+        ),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("SampleBooks");
+    let lexicon = Lexicon::new([""; 0]);
+    let chapter = ChapterId::random();
+    let paragraph = ParagraphId::random();
+    let mut checked = 0;
+    let mut false_touches = [0, 0];
+    let mut false_upgrades = [0, 0];
+    for (file, digest) in samples {
+        let bytes = read(&dir.join(file), digest);
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = Vec::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_end(&mut xml)
+            .unwrap();
+        for old in paragraphs(&parse(&xml), View::Accept) {
+            if !old.contains('。') {
+                continue;
+            }
+            checked += 1;
+            for (style, new_stop) in [".", "．"].into_iter().enumerate() {
+                let new = old.replace('。', new_stop);
+                let hits = lexicon
+                    .touched(&old, &new)
+                    .iter()
+                    .any(|touch| touch.kind == KeywordKind::Number);
+                false_touches[style] += usize::from(hits);
+
+                // 每段单独判档，逐段数清误升次数。
+                let [before, after] = [old.as_str(), new.as_str()].map(|text| {
+                    [Chapter {
+                        id: chapter,
+                        level: 1,
+                        paragraphs: vec![Paragraph {
+                            id: paragraph,
+                            text,
+                        }],
+                    }]
+                });
+                let report = assess_chapters(
+                    &Baselines::all(&before),
+                    &after,
+                    &lexicon,
+                    &[],
+                    &Default::default(),
+                );
+                false_upgrades[style] += usize::from(report.chapters[0].level != Level::Untouched);
+            }
+        }
+    }
+    assert_eq!(checked, 2451);
+    assert_eq!(false_touches, [0, 0], "误碰数字的段数");
+    assert_eq!(false_upgrades, [0, 0], "误升的段数");
 }
 
 fn range(pair: &Value) -> TextRange {

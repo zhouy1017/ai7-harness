@@ -460,16 +460,18 @@ impl Engine {
             |why: String| Error::new("LAB_NOT_SENDABLE", why, "改通道配置；什么都还没发出去");
         let number = attempt.number;
         let request =
-            |format, endpoint: &str, key: Secret, model: &str, max, session| http::Request {
-                format,
-                endpoint: endpoint.to_owned(),
-                key,
-                model: model.to_owned(),
-                fixed: job.fixed.clone(),
-                text: job.text.clone(),
-                max_output_tokens: max,
-                timeouts: Timeouts::default(),
-                session,
+            |format, endpoint: http::ConfirmedAddress, key: Secret, model: &str, max, session| {
+                http::Request {
+                    format,
+                    endpoint,
+                    key,
+                    model: model.to_owned(),
+                    fixed: job.fixed.clone(),
+                    text: job.text.clone(),
+                    max_output_tokens: max,
+                    timeouts: Timeouts::default(),
+                    session,
+                }
             };
         // 发不了的在登记之前就要知道。
         let ready = match &self.channel {
@@ -493,7 +495,7 @@ impl Engine {
                     .map_err(|error| Error::new("LAB_NO_RECORDING", error.to_string(), "补录制"))?;
                 let unused = request(
                     Format::ChatCompletions,
-                    "",
+                    http::ConfirmedAddress::confirm("http://127.0.0.1").expect("回放占位地址"),
                     Secret::new(String::new()),
                     model,
                     8192,
@@ -509,9 +511,10 @@ impl Engine {
                 max_output_tokens,
                 ..
             } => Ready::Http(Box::new(
-                http::prepare(request(
+                http::prepare_lab(request(
                     *format,
-                    endpoint,
+                    http::ConfirmedAddress::confirm(endpoint.trim_end_matches("?alt=sse"))
+                        .map_err(|_| not_sendable("地址不能用".into()))?,
                     key.clone(),
                     model,
                     *max_output_tokens,
@@ -557,8 +560,8 @@ impl Engine {
                 .send(*unused, departure)
                 .await
                 .map_err(|error| Error::io("回放", &error))?,
-            Ready::Http(prepared) => prepared.send(departure).await,
-            Ready::Cli(prepared) => prepared.run(departure).await,
+            Ready::Http(prepared) => prepared.send_lab(departure).await,
+            Ready::Cli(prepared) => prepared.run_lab(departure).await,
         };
         match arrived.settle().await {
             Ok(settled) => {

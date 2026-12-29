@@ -34,7 +34,7 @@ impl Reader {
     }
 
     fn start(&mut self, message: &Value) -> Result<(), UnknownReason> {
-        if self.model.is_some() {
+        if !message.is_object() || self.model.is_some() {
             return Err(UnknownReason::Malformed);
         }
         let model = message["model"].as_str().unwrap_or_default();
@@ -48,6 +48,9 @@ impl Reader {
 
     fn open_block(&mut self, event: &Value) -> Result<(), UnknownReason> {
         let block = &event["content_block"];
+        if !block.is_object() {
+            return Err(UnknownReason::Malformed);
+        }
         // 服务商中途换了模型。
         if block["type"] == "fallback" {
             return Err(UnknownReason::WrongModel);
@@ -71,6 +74,9 @@ impl Reader {
     }
 
     fn delta(&mut self, delta: &Value) -> Result<(), UnknownReason> {
+        if !delta.is_object() {
+            return Err(UnknownReason::Malformed);
+        }
         match delta["type"].as_str() {
             Some("text_delta") => {
                 let text = delta["text"].as_str().ok_or(UnknownReason::Malformed)?;
