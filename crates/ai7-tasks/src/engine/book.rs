@@ -585,15 +585,15 @@ fn receiving(
         {
             // 发送轻门把整单暂停也归入 GrantChanged。仅给这条已订阅、
             // 已收妥的回执复核授权，不能据此领活、登记、复用别的结果或重发。
-            if refused.denial == Denial::GrantChanged
-                && now.revocation == p.order.grant.revocation
-                && let Ok(keys) = p.keys(line)
+            // 上面已按订阅核对原发送键，guard::asked 也会按原线路核对输入。
+            // 编辑现在选的模型只管下一次发送。
+            if refused.denial == Denial::GrantChanged && now.revocation == p.order.grant.revocation
             {
                 let paused = w.query_row(
                     "SELECT NOT EXISTS(SELECT 1 FROM artifacts f WHERE f.id=a.id)
                      FROM run_steps r JOIN tasks t ON t.id=r.task
                      JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
-                     JOIN attempts a ON a.id=?2 AND a.send_key=?3
+                     JOIN attempts a ON a.id=?2
                      WHERE r.id=?1 AND t.state='interrupted' AND o.state IN ('waiting','running','interrupted')
                      AND t.grant_epoch=json_extract(o.body,'$.grant.epoch')
                      AND json_extract(t.frozen,'$.scope')=json_extract(o.body,'$.grant.scope')
@@ -601,7 +601,7 @@ fn receiving(
                          json_extract(o.body,'$.grant.round'))=json_extract(o.body,'$.grant.round')
                      AND NOT EXISTS(SELECT 1 FROM failure_counts c WHERE c.what IN
                          ('unusable '||a.id,'forgiven '||a.id))",
-                    params![step,id.to_string(),ai7_runtime::gate::send_text(&keys.send)],
+                    params![step,id.to_string()],
                     |r|r.get::<_,bool>(0)
                 ).optional().map_err(unreadable)?;
                 if paused.is_some() {

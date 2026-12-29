@@ -629,7 +629,7 @@ pub fn finish_order(
     Ok(true)
 }
 
-/// 只在编辑确认这份新绑定后调用。换线不能代替对旧请求结果不明的单独确认。
+/// 编辑确认继续或换线。两者都不能代替对旧请求结果不明的单独确认。
 pub fn change_routes(
     w: &mut Write<'_>,
     task: TaskId,
@@ -655,28 +655,41 @@ pub fn change_routes(
         return Ok(false);
     }
     let bindings = lines.iter().map(address).collect::<Vec<_>>();
-    let old:Option<String>=w.query_row("SELECT t.routes FROM tasks t WHERE t.id=?1
-        AND (t.routes<>?2 OR coalesce((SELECT json_extract(h.detail,'$.lines') FROM task_events h
-            WHERE h.task=t.id AND h.kind='routes' ORDER BY h.seq DESC LIMIT 1),
-            json_extract(t.frozen,'$.lines'),'[]')<>?3)
+    let old:Option<(String,bool)>=w.query_row(
+        "SELECT t.routes, t.routes<>?2 OR coalesce(
+            (SELECT json_extract(h.detail,'$.lines') FROM task_events h
+             WHERE h.task=t.id AND h.kind='routes' ORDER BY h.seq DESC LIMIT 1),
+            json_extract(t.frozen,'$.lines'),'[]')<>?3
+        FROM tasks t WHERE t.id=?1
         AND t.state IN ('waiting','running','interrupted')
         AND EXISTS(SELECT 1 FROM run_steps r JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
             WHERE r.task=t.id AND r.state NOT IN ('unknown','done','cancelled') AND o.state IN ('running','waiting','interrupted'))
         AND NOT EXISTS(SELECT 1 FROM run_steps r JOIN subscriptions s ON s.step=r.id JOIN attempts a ON a.send_key=s.send_key
           WHERE r.task=t.id AND s.delivery='waiting' AND a.stage IN ('registered','maybe_sent'))",
-        params![id,json(&routes),json(&bindings)],|r|r.get(0)).optional().map_err(unreadable)?;
-    let Some(old) = old else { return Ok(false) };
-    let previous: Value = serde_json::from_str(&old).map_err(|_| broken())?;
-    // 由编辑确认的新线路重新计数。旧回执仍旧标成不可用，结果不明不在此列。
-    guard::try_again(w, task)?;
-    change(
+        params![id,json(&routes),json(&bindings)],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(unreadable)?;
+    let Some((old, changed)) = old else {
+        return Ok(false);
+    };
+    let woken = change(
         w,
         "UPDATE run_steps SET state='ready',why=NULL,not_before=NULL,at=unixepoch()
-        WHERE task=?1 AND order_key IN (SELECT key FROM work_orders WHERE task=?1 AND state IN ('running','waiting','interrupted')) AND (state='held' OR (state='parked' AND json_extract(why,'$.kind') IN
-            ('outside_grant','refused','tools_not_proven_off','no_model','same_error','bad_answer')))",
-        [&id],
+        WHERE task=?1 AND order_key IN (SELECT key FROM work_orders WHERE task=?1 AND state IN ('running','waiting','interrupted'))
+        AND (state='held' OR (state='parked' AND (
+            json_extract(why,'$.kind') IN ('outside_grant','refused','tools_not_proven_off','no_model')
+            OR (?2 AND json_extract(why,'$.kind') IN ('same_error','bad_answer')))))",
+        params![id,changed],
     )?;
-
+    // 原线路继续保留订阅和坏答次数。不能写 routes 事件，重问计数用它区分线路。
+    if !changed {
+        if woken > 0 {
+            touch(w)?;
+            refresh(w, task, None)?;
+            listing::post(w, task)?;
+        }
+        return Ok(true);
+    }
+    let previous: Value = serde_json::from_str(&old).map_err(|_| broken())?;
+    guard::try_again(w, task)?;
     change(w,"UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
         WHERE delivery='waiting' AND step IN (SELECT id FROM run_steps WHERE task=?1 AND state='ready')
         AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.send_key=subscriptions.send_key AND a.outcome IN ('completed','truncated') AND NOT EXISTS(SELECT 1 FROM artifacts f WHERE f.id=a.id))",[&id])?;

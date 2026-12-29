@@ -510,3 +510,156 @@ fn unchanged_route_does_not_reset_the_format_limit() {
     );
     assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
 }
+
+async fn resume_refusal(rate: bool) {
+    let d = Desk::new();
+    let l = through("m-1");
+    let clock = AtomicU64::new(1_000_000);
+    let tick = || Duration::from_secs(clock.load(Ordering::SeqCst));
+    let e = Engine::using_clock(d.machine.shelf().library(), d.process, &tick);
+    let p = start_one(&d, &e, &l, vec![]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let step = e.pick(&d.store()).unwrap().unwrap();
+    let refusals = if rate {
+        let limited = || {
+            fake_with_header(
+                429,
+                r#"{"error":{"code":"slow_down"}}"#,
+                "retry-after: 30\r\n",
+                &calls,
+            )
+        };
+        attempt(run(&e, &d, p.clone(), &l, limited()).await);
+        let deadline = d.count("SELECT not_before FROM run_steps WHERE state='held'");
+        clock.store(deadline as u64, Ordering::SeqCst);
+        assert_eq!(e.pick(&d.store()).unwrap(), Some(step.clone()));
+        assert!(matches!(
+            run(&e, &d, p.clone(), &l, limited()).await,
+            Dispatch::Sent {
+                next: Next::Suspend,
+                ..
+            }
+        ));
+        2
+    } else {
+        attempt(run(&e, &d, p.clone(), &l, fake(402, "{}", &calls)).await);
+        1
+    };
+    assert_eq!(d.count("SELECT count(*) FROM run_steps WHERE state='parked' AND json_extract(why,'$.kind')='refused'"),1);
+    assert!(e.pick(&d.store()).unwrap().is_none());
+    e.resume(&l).unwrap();
+    chain::change_line(&d, &p, &l);
+    assert_eq!(e.pick(&d.store()).unwrap(), Some(step));
+    let id = attempt(run(&e, &d, p.clone(), &l, fake(200, SUCCESS, &calls)).await);
+    assert_eq!(collect(&d, &p, &l, id), Delivery::Done);
+    assert!(close(&d, &p, None));
+    assert_eq!(calls.load(Ordering::SeqCst), refusals + 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts"),
+        refusals as i64 + 1
+    );
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 1);
+    assert_eq!(d.count("SELECT count(*) FROM tasks WHERE state='done'"), 1);
+}
+
+#[tokio::test]
+async fn same_line_after_top_up() {
+    resume_refusal(false).await;
+}
+
+#[tokio::test]
+async fn same_line_after_two_rate_limits() {
+    resume_refusal(true).await;
+}
+
+#[tokio::test]
+async fn same_line_keeps_unknown_and_format_limit() {
+    let d = Desk::new();
+    let l = through("m-1");
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let p = orders(&d, &e, &l);
+    let calls = Arc::new(AtomicUsize::new(0));
+    attempt(run(&e, &d, p[0].clone(), &l, fake(200, "data: {", &calls)).await);
+    chain::malformed(&d, &p[1], &l, &calls, Delivery::AskAgain).await;
+    chain::change_line(&d, &p[1], &l);
+    chain::malformed(&d, &p[1], &l, &calls, Delivery::Paused).await;
+    chain::change_line(&d, &p[1], &l);
+    assert!(e.pick(&d.store()).unwrap().is_none());
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='unknown' AND order_key='a'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM subscriptions WHERE delivery='waiting'"),
+        1
+    );
+    assert_eq!(d.count("SELECT count(*) FROM run_steps WHERE state='parked' AND json_extract(why,'$.kind')='bad_answer'"),1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM failure_counts WHERE what LIKE 'unusable %'"),
+        2
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 3);
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 0);
+}
+
+#[tokio::test]
+async fn restored_receipt_survives_model_change_on_either_side_of_resume() {
+    for resume_first in [true, false] {
+        let mut d = Desk::new();
+        let l = through("m-1");
+        let e = Engine::new(d.machine.shelf().library(), d.process);
+        let mut order = d.order();
+        order
+            .steps
+            .retain(|s| matches!(s.id.as_str(), "find" | "seam"));
+        order.steps[0].takes.clear();
+        order.steps[1].takes = vec!["find".into()];
+        let p = start_orders(&d, &e, &l, vec![order]).pop().unwrap();
+        let task = p.order.task;
+        let calls = Arc::new(AtomicUsize::new(0));
+        assert!(e.pick(&d.store()).unwrap().unwrap().contains("/find/"));
+        let id = attempt(run(&e, &d, p.clone(), &l, fake(200, SUCCESS, &calls)).await);
+        drop(e);
+        let book = crate::restore::book(0);
+        let pack = d.machine.backup(Scope::Book { book });
+        d.machine
+            .restore(&pack, BackupScope::Book { book })
+            .unwrap();
+        reset(&mut d);
+        let new = through("m-2");
+        chain::change_line(&d, &p, &new);
+        assert!(take(&d, 100).is_none());
+        let resume = |d: &Desk| assert!(d.write(move |w| engine::resume_restored(w, task)));
+        if resume_first {
+            resume(&d);
+        }
+        assert_eq!(
+            collect(&d, &p, &new, id),
+            Delivery::Done,
+            "resume_first={resume_first}"
+        );
+        assert_eq!(
+            d.count("SELECT count(*) FROM run_steps WHERE state='cancelled'"),
+            0
+        );
+        if !resume_first {
+            assert!(take(&d, 100).is_none());
+            assert_eq!(d.count("SELECT count(*) FROM tasks WHERE state='interrupted' AND json_extract(why,'$.kind')='restored'"),1);
+            resume(&d);
+        }
+        local(&d, &p, "seam");
+        assert!(close(&d, &p, None));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+        assert_eq!(
+            d.count("SELECT count(*) FROM artifacts WHERE model='m-1'"),
+            1
+        );
+        assert_eq!(
+            d.count("SELECT count(*) FROM subscriptions WHERE delivery='received'"),
+            1
+        );
+        assert_eq!(d.count("SELECT count(*) FROM tasks WHERE state='done'"), 1);
+    }
+}
