@@ -1920,7 +1920,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast manuscript:: && pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/keepalive && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test && python tools/perf/service.py self-test",
       "card_path": "tasks/cards/T-233.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-234",
@@ -2627,7 +2627,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents -p ai7-runtime -p ai7-skills && cargo test --locked -p ai7-tests --test fast documents:: -- score:: skills:: gate:: store::bypass::",
       "card_path": "tasks/cards/T-415.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-416",
