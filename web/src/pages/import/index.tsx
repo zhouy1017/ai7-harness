@@ -16,6 +16,9 @@ import { Preview } from "./preview";
 import { askAboutUnsaved } from "./unsaved";
 import { itemLine } from "./words";
 
+/** 手里这一份还在不在没问成，隔多久再问。 */
+const AGAIN_MS = 1000;
+
 type Step =
   | { at: "choose" }
   | { at: "reading"; import: ImportId }
@@ -65,10 +68,11 @@ export function ImportPage({
   )[0];
   /** 刷新前读的那一份还没读好，或者读好了、结果还没取到。 */
   const awaited = operations.some(
-    ({ operation: { kind, status }, late, result }) =>
+    ({ operation: { kind, status }, late, result, lost }) =>
       kind.name === "import.open" &&
       late &&
       !result &&
+      !lost &&
       (status.state !== "ended" || status.end.result === "succeeded"),
   );
   // 正看着的这一份导成了，接回它的回执。手里是另一份的，不去换掉：角上会说，等手里的办完再摆。
@@ -86,6 +90,51 @@ export function ImportPage({
       setStep({ at: "preview", preview: opened });
     }
   }, [finished?.id, opened?.import, step.at]);
+
+  // 刷新前确认的一份导成了，可回执已经取不到，不知道是不是手里这一份。去问服务：导成的那一份预览
+  // 当场就没了，还在的就是另一份。
+  const lost = operations.filter(
+    ({ operation: { kind, status }, lost }) =>
+      lost &&
+      kind.name === "import.confirm" &&
+      status.state === "ended" &&
+      status.end.result === "succeeded",
+  );
+  const held = step.at === "preview" ? step.preview.import : undefined;
+  const doubt =
+    held && lost.length > 0
+      ? [held, ...lost.map(({ operation }) => operation.id)].join(" ")
+      : undefined;
+  /** 问过了，手里这一份还在。 */
+  const [cleared, setCleared] = useState<string>();
+  useEffect(() => {
+    if (!held || !doubt || doubt === cleared) return;
+    let left = false;
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const look = async (): Promise<void> => {
+      try {
+        const params = { import: held, after: null };
+        await app.client.read({ name: "import.chapters", params });
+        if (!left) setCleared(doubt);
+      } catch (caught) {
+        if (left) return;
+        const { error } = toFailure(caught);
+        if (error.code === "NOT_FOUND" && error.reason.kind === "import") {
+          // 就是这一份，已经在书库里了，角上在说。
+          dropped.current.add(held);
+          forget(held);
+          setStep({ at: "choose" });
+        } else {
+          soon = setTimeout(() => void look(), AGAIN_MS);
+        }
+      }
+    };
+    void look();
+    return () => {
+      left = true;
+      clearTimeout(soon);
+    };
+  }, [doubt]);
 
   const done = (receipt: ImportReceipt): void => {
     const used = [String(receipt.round) as ImportId];
@@ -175,12 +224,16 @@ export function ImportPage({
         into={into}
         importing={
           !!finished ||
+          (!!doubt && doubt !== cleared) ||
           // 办成了、回执还没取到的也算：说不定就是这一份，这时不能再确认一次。
           operations.some(
-            ({ operation: { kind, status }, late, result }) =>
+            ({ operation: { kind, status }, late, result, lost }) =>
               kind.name === "import.confirm" &&
               (status.state !== "ended" ||
-                (late && !result && status.end.result === "succeeded")),
+                (late &&
+                  !result &&
+                  !lost &&
+                  status.end.result === "succeeded")),
           )
         }
         onOtherBook={

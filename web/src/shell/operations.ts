@@ -12,6 +12,8 @@ const SEEN = "ai7.seen-operations";
 export interface Shown extends OperationReport {
   /** 是页面刷新以前要的，回话没有人收了，由外框来说结果。办成的结果在 `result` 里。 */
   late: boolean;
+  /** 结束了，可服务只留最近几件的结果，这一件的已经不在了，再也取不到。 */
+  lost?: boolean;
   /** 最近一次有动静，`performance.now()`。 */
   movedAt: number;
 }
@@ -74,8 +76,23 @@ export class Operations {
         this.#owed.add(operation.id);
       }
     }
+    if (status) this.#lose(status.value.operations);
     if (status && status.value.data !== "preparing") this.judged.set(true);
     this.#askAgain();
+  }
+
+  /**
+   * 状态里已经没有了的，结果取不到了。只看刷新以前要的：它们比哪一次读状态都早，不在就是被挤掉了，
+   * 不是这一份状态太旧。
+   */
+  #lose(listed: OperationReport[]): void {
+    const still = new Set(listed.map(({ operation }) => operation.id));
+    const gone = ({ operation: { id, status }, late, result }: Shown) =>
+      late && !result && status.state === "ended" && !still.has(id);
+    if (!this.all.value.some((one) => gone(one) && !one.lost)) return;
+    this.all.set(
+      this.all.value.map((one) => (gone(one) ? { ...one, lost: true } : one)),
+    );
   }
 
   /** 还有结果没取到的，隔一会儿再读一次状态。只读，不会再办一遍。断开了就不读，那些都没有了。 */

@@ -824,6 +824,67 @@ for (const late of [false, true]) {
   });
 }
 
+for (const same of [true, false]) {
+  test(`正在导的时候刷新，导成了、回执已经被服务挤掉，导成的${same ? "就是这一份：说清已经在书库里，能另导一本" : "是另一份：这一份照样能确认"}`, async ({
+    page,
+  }) => {
+    await reloadWithPreview(page, true);
+    await expect(chapters(page)).toHaveCount(2);
+    const before = (await calls(page, "import.chapters")).length;
+    await page.evaluate((same) => {
+      const { fake } = window;
+      const there = {
+        items: [0, 2].map((paragraph) => ({
+          paragraph,
+          title: `第${paragraph}章`,
+          paragraphs: 2,
+          characters: 10,
+          styled: true,
+        })),
+        unreadable: [],
+        next: null,
+      };
+      fake.on("import.chapters", ({ import: id }) => {
+        if (same && id === "i-1") {
+          throw window.failure({
+            code: "NOT_FOUND",
+            reason: { kind: "import" },
+          });
+        }
+        return there;
+      });
+      // 头一次去问没问成，还得接着问，这时先不放开。
+      fake.timeouts.set("import.chapters", 1);
+      fake.hold("system.status");
+      fake.operation("op-2", {
+        status: { state: "ended", end: { result: "succeeded" } },
+      });
+      fake.evict("op-2");
+    }, same);
+    await expect(button(page, "正在导进来…")).toBeDisabled();
+    await page.evaluate(() => window.fake.release("system.status"));
+    await expect(page.getByText("稿件已经导进来了，在书库里。")).toBeVisible();
+    await expect
+      .poll(async () => (await calls(page, "import.chapters")).length)
+      .toBe(before + 1);
+    await expect(button(page, "正在导进来…")).toBeDisabled();
+    if (same) {
+      await expect(button(page, "选择文件")).toBeVisible();
+      await expect(page.getByText("刷新前.docx")).toHaveCount(0);
+      await expect(
+        page.getByText("稿件已经导进来了，在书库里。"),
+      ).toBeVisible();
+      await button(page, "选择文件").click();
+    }
+    await expect(button(page, "确认导入")).toBeEnabled();
+    await expect(button(page, "取消")).toBeEnabled();
+    expect(await calls(page, "import.confirm")).toHaveLength(0);
+    // 收掉角上那句，也不再锁上。
+    await button(page, "知道了").click();
+    await expect(button(page, "确认导入")).toBeEnabled();
+  });
+}
+
 test("正在导的时候刷新，导成的是另一份：这一份照样能改、能确认", async ({
   page,
 }) => {
