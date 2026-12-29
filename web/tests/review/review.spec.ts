@@ -202,6 +202,8 @@ test("五种范围里的所选章和只审改动照选的交", async ({ page }) 
   await box.getByRole("checkbox", { name: "三　信" }).check();
   await start.click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  // 对话框里有同名的按钮，等它收起再点页面上的。
+  await expect(box).toBeHidden();
   await button(page, "开始审阅").click();
   await box.getByRole("radio", { name: /只审改动/ }).check();
   await start.click();
