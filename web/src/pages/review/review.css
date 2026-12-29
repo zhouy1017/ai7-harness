@@ -162,3 +162,16 @@
 .ai7-review .ai7-stages dd {
   margin: 0 0 4px 9em;
 }
+
+.ai7-review .ai7-accept {
+  margin: 6px 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--boundary-soft);
+  border-radius: 8px;
+}
+
+/* 一章里机械类的能有几百条，自己滚，下面的按钮还看得见。 */
+.ai7-review .ai7-accept ul {
+  max-height: 40vh;
+  overflow: auto;
+}

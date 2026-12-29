@@ -22,7 +22,8 @@ import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
 import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
-import { TIERS, TRACKS, WORK } from "./words";
+import { idOf, nameOf, OnlyThisTime } from "./routes";
+import { TIERS, WORK } from "./words";
 
 interface Props {
   task: TaskSummary;
@@ -164,27 +165,6 @@ interface Choice {
 
 const same = (one: Route, other: Route) =>
   one.account === other.account && one.model === other.model;
-
-/** 哪一条线路。记的是它，不是清单里的第几个：清单重读以后会变长变短。 */
-const idOf = ({ account, model }: Route) => `${account} ${model}`;
-
-function nameOf(
-  route: Route,
-  settings: Settings | undefined,
-  providers: Providers | undefined,
-): string {
-  const account = settings?.accounts.find(({ id }) => id === route.account);
-  const provider = providers?.providers.find(({ id }) => id === route.provider);
-  const model = provider?.models.find(({ id }) => id === route.model);
-  return [
-    model?.name ?? route.model,
-    account?.name ?? (settings && "已移除的账号"),
-    provider?.site ? `${provider.name}${provider.site}` : provider?.name,
-    TRACKS[route.track],
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 /** 哪些账号配好了。没查完以前是空的。 */
 function useConfigured(settings: Settings | undefined) {
@@ -422,20 +402,12 @@ export function FillDialog({
             范围：《{task.book_title}》全书里没查到的{" "}
             {preview.review?.gaps ?? task.gaps} 处。
           </p>
-          <label>
-            用哪个模型{" "}
-            <select
-              value={picked ? idOf(picked) : ""}
-              onChange={(event) => setOther(event.currentTarget.value)}
-            >
-              <option value="">照设置</option>
-              {preview.others.map((route) => (
-                <option key={idOf(route)} value={idOf(route)}>
-                  只这一次改用 {name(route)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <OnlyThisTime
+            others={preview.others}
+            picked={picked}
+            name={name}
+            onPick={setOther}
+          />
           {preview.routes.length === 0 && <p>这一次不用模型。</p>}
           <ul class="ai7-lines" aria-label="这一次用的模型">
             {[...lines].map(([line, tiers]) => (

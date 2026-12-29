@@ -612,7 +612,7 @@ test("框里每换一样，要做多少就照换过的重算；开始时交的�
     const { schemes, current } = window.served.schemes;
     return schemes.find(({ id }) => id !== current)!.id;
   });
-  await box.getByRole("combobox").selectOption(scheme);
+  await box.getByRole("combobox", { name: /^审阅方案/ }).selectOption(scheme);
   await expect
     .poll(async () => (await last()).request)
     .toEqual({
@@ -941,7 +941,9 @@ test("选过的章、选过的方案后来没有了：不交看不见的", async
   });
   await button(page, "开始审阅").click();
   const box = dialog(page);
-  await box.getByRole("combobox").selectOption({ index: 0 });
+  await box
+    .getByRole("combobox", { name: /^审阅方案/ })
+    .selectOption({ index: 0 });
   await box.getByRole("radio", { name: /所选章/ }).check();
   await box.getByRole("checkbox", { name: "二　渡口" }).check();
   await box.getByRole("checkbox", { name: "三　信" }).check();
@@ -954,7 +956,9 @@ test("选过的章、选过的方案后来没有了：不交看不见的", async
     return served.schemes.current;
   });
   await expect(box.getByRole("checkbox", { name: "三　信" })).toHaveCount(0);
-  await expect(box.getByRole("combobox")).toHaveValue(current);
+  await expect(box.getByRole("combobox", { name: /^审阅方案/ })).toHaveValue(
+    current,
+  );
   await box.getByRole("button", { name: "开始审阅" }).click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
   expect((await sent(page, "tasks.start"))[0]!.params.request).toMatchObject({

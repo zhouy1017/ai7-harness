@@ -524,7 +524,8 @@ test("等手头的字存好时：点两下只交一次，范围和选项锁住",
   await expect(box).toContainText("正在存手头的字…");
   await expect(start).toBeDisabled();
   await expect(box.getByRole("radio", { name: /只审改动/ })).toBeDisabled();
-  await expect(box.getByRole("combobox")).toBeDisabled();
+  await expect(box.getByLabel("审阅方案")).toBeDisabled();
+  await expect(box.getByLabel("用哪个模型")).toBeDisabled();
   await expect(box.getByRole("checkbox", { name: /全部重读/ })).toBeDisabled();
   await start.click({ force: true });
   await saveNow(page);
@@ -1048,7 +1049,7 @@ test("选了另一个方案就用它；设为本书默认交的是它", async ({
   );
   await button(page, "开始审阅").click();
   const box = dialog(page);
-  await box.getByRole("combobox").selectOption(other.id);
+  await box.getByRole("combobox", { name: /^审阅方案/ }).selectOption(other.id);
   await box.getByRole("button", { name: "设为本书默认" }).click();
   await expect.poll(() => sent(page, "review.choose_scheme")).toHaveLength(1);
   expect((await sent(page, "review.choose_scheme"))[0]!.params.choice).toEqual({

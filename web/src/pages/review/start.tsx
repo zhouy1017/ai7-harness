@@ -8,17 +8,19 @@ import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
 import type { Reread } from "../../generated/Reread";
 import type { ReviewRange } from "../../generated/ReviewRange";
+import type { Route } from "../../generated/Route";
 import type { SchemeId } from "../../generated/SchemeId";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { WriteOp } from "../../generated/WriteOp";
 import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
-import { useApp } from "../../shell/context";
+import { useApp, useRead } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
+import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
 import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
@@ -66,6 +68,10 @@ export function StartBox(props: Props) {
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
   const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
+  const [other, setOther] = useState("");
+  const settings = useRead({ name: "settings.read" }).value;
+  const providers = useRead({ name: "settings.providers" }).value;
+  const name = (route: Route) => nameOf(route, settings, providers);
   const schemes = useGot({ name: "review.schemes", params: { book } });
   const choices = inHand(schemes)?.value;
   // 摆得出来的才交：选过的方案、勾过的章后来没有了，就不算选了。
@@ -111,6 +117,7 @@ export function StartBox(props: Props) {
   );
   const seen = preview.state === "sure" ? preview.value : undefined;
   const scope = seen?.review;
+  const only = seen?.others.find((route) => idOf(route) === other);
   // 头一次审没有旧结果，用不着问重不重读。重算的时候照上一次的，免得勾选框闪一下。
   const first = useRef(true);
   if (scope) first.current = scope.first;
@@ -138,7 +145,10 @@ export function StartBox(props: Props) {
         task: randomId(),
         manuscript,
         request: major ? { ...request, reread: big! } : request,
-        routes: [],
+        // 只管这一次，不改设置。
+        routes: only
+          ? seen!.routes.map(({ tier }) => ({ tier, route: only }))
+          : [],
         resend,
       },
     };
@@ -273,7 +283,19 @@ export function StartBox(props: Props) {
           )}
           <div class="ai7-scope">
             {request && <Say got={preview} of="preview" />}
-            {seen && <Seen preview={seen} range={range} />}
+            {seen && (
+              <Seen preview={seen} range={range} only={only} name={name}>
+                {seen.others.length > 0 && (
+                  <OnlyThisTime
+                    others={seen.others}
+                    picked={only}
+                    name={name}
+                    disabled={locked}
+                    onPick={setOther}
+                  />
+                )}
+              </Seen>
+            )}
           </div>
           {nothing && <p>没有要补的缺口。</p>}
           {major && (
@@ -360,9 +382,28 @@ export function StartBox(props: Props) {
 }
 
 /** 这一次要做多少、用什么、缺什么。 */
-function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
+function Seen({
+  preview,
+  range,
+  only,
+  name,
+  children,
+}: {
+  preview: TaskPreview;
+  range: Range;
+  /** 只这一次改用的那一个。 */
+  only: Route | undefined;
+  name: (route: Route) => string;
+  children: ComponentChildren;
+}) {
   const app = useApp();
-  const { review: scope, routes, missing } = preview;
+  const { review: scope } = preview;
+  const routes = preview.routes.map(({ tier, route }) => ({
+    tier,
+    route: only ?? route,
+  }));
+  // 缺什么是照设置里的模型说的，改用别的就不算数了。
+  const missing = only ? [] : preview.missing;
   const unset = routes.filter((one) => !one.route);
   return (
     <>
@@ -381,10 +422,11 @@ function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
           {scope.standard.set_by === "editor" ? "你定的" : "AI7 判断的"}）
         </p>
       )}
+      {children}
       <ul>
         {routes.map(({ tier, route }) => (
           <li key={tier}>
-            {TIERS[tier]}：{route ? route.model : "还没有配模型"}
+            {TIERS[tier]}：{route ? name(route) : "还没有配模型"}
           </li>
         ))}
       </ul>

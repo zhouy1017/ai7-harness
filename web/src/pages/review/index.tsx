@@ -5,7 +5,7 @@ import type { Session } from "../manuscript/session";
 import { useAct } from "./act";
 import { CoverageTab } from "./coverage";
 import { Head } from "./head";
-import { Overview } from "./overview";
+import { FRESH, type Looking, Overview } from "./overview";
 import { useGot, useList, useReviews } from "./reads";
 import { type Preset, StartBox } from "./start";
 import "./review.css";
@@ -36,6 +36,8 @@ export function Page({ session }: { session: Session }) {
   const act = useAct(book);
   const [tab, setTab] = useState<Tab>("overview");
   const [start, setStart] = useState<Preset>();
+  const [looking, setLooking] = useState<Looking>(FRESH);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
 
   const reviews = useReviews(book, manuscript);
   const brief = useGot({ name: "brief.read", params: { manuscript } });
@@ -98,7 +100,13 @@ export function Page({ session }: { session: Session }) {
         ))}
       </nav>
       {tab === "overview" ? (
-        <Overview session={session} findings={findings} chapters={chapters} />
+        <Overview
+          session={session}
+          findings={findings}
+          chapters={chapters}
+          looking={looking}
+          onLook={(part) => setLooking((now) => ({ ...now, ...part }))}
+        />
       ) : (
         <CoverageTab
           session={session}
@@ -106,6 +114,8 @@ export function Page({ session }: { session: Session }) {
           findings={findings}
           act={act}
           open={(preset) => setStart(preset)}
+          opened={opened}
+          onOpened={setOpened}
         />
       )}
     </div>

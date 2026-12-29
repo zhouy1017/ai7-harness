@@ -1,6 +1,5 @@
 // 覆盖与缺口：如实分列查了什么、没查什么，每处缺口带一个下一步。
 
-import { useState } from "preact/hooks";
 import type { CoverageGap } from "../../generated/CoverageGap";
 import type { Finding } from "../../generated/Finding";
 import type { FindingCounts } from "../../generated/FindingCounts";
@@ -32,9 +31,24 @@ interface Props {
   findings: Got<List<Finding>>;
   act: Act;
   open: (preset: Preset) => void;
+  /** 点开看着那一条的几处缺口。放在页面上，换到总览再回来还开着。 */
+  opened: ReadonlySet<string>;
+  onOpened: (opened: ReadonlySet<string>) => void;
 }
 
-export function CoverageTab({ session, chapters, findings, act, open }: Props) {
+/** 清单换了，点开着的还是那一处，不会挪到顶上来的另一处去。 */
+const keyOf = (gap: CoverageGap) =>
+  JSON.stringify([gap.stage, gap.state, gap.chapter, gap.finding, gap.spans]);
+
+export function CoverageTab({
+  session,
+  chapters,
+  findings,
+  act,
+  open,
+  opened,
+  onOpened,
+}: Props) {
   const app = useApp();
   const { manuscript, id: book } = useStore(session.book);
   const whole = useGot({ name: "coverage.book", params: { manuscript } });
@@ -53,20 +67,19 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
   const rest = items.filter((one) => one.state !== "changed");
   const row = (gap: CoverageGap) => (
     <Gap
-      // 清单换了，点开着的还是那一处，不会挪到顶上来的另一处去。
-      key={JSON.stringify([
-        gap.stage,
-        gap.state,
-        gap.chapter,
-        gap.finding,
-        gap.spans,
-      ])}
+      key={keyOf(gap)}
       gap={gap}
       title={whereOf(gap) ?? titles.of(gap.chapter)}
       session={session}
       findings={findings}
       act={act}
       open={open}
+      shown={opened.has(keyOf(gap))}
+      onShow={() => {
+        const next = new Set(opened);
+        if (!next.delete(keyOf(gap))) next.add(keyOf(gap));
+        onOpened(next);
+      }}
       place={async (to) => {
         const [span] = to.spans;
         if (span) await app.showPlace(book, positionOf(session, span));
@@ -112,6 +125,16 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
           {value && value.merged > 0 && <li>并掉的 {value.merged} 条</li>}
           {value && value.dropped > 0 && <li>舍弃的 {value.dropped} 条</li>}
         </ul>
+        {(inHand(counts)?.value.low ?? 0) > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              open({ range: "gaps", chapters: [], states: ["low"] })
+            }
+          >
+            一键补查没复核的低把握
+          </button>
+        )}
       </section>
       <Say got={gaps} of="gaps" />
       {(changed.length > 0 || unchecked > 0) && (
@@ -215,6 +238,8 @@ function Gap({
   findings,
   act,
   open,
+  shown,
+  onShow,
   place,
 }: {
   gap: CoverageGap;
@@ -223,11 +248,12 @@ function Gap({
   findings: Got<List<Finding>>;
   act: Act;
   open: (preset: Preset) => void;
+  shown: boolean;
+  onShow: () => void;
   place: (gap: CoverageGap) => Promise<void>;
 }) {
   const app = useApp();
   const { id: book, manuscript } = useStore(session.book);
-  const [shown, setShown] = useState(false);
   const why = gap.why && gapWords(gap.why);
   const finding =
     shown &&
@@ -251,7 +277,7 @@ function Gap({
     fill: () => fill(gap.state),
     fill_low: () => fill("low"),
     place: () => void place(gap),
-    see_finding: () => setShown(!shown),
+    see_finding: onShow,
     see_sends: () =>
       app.go({ page: "tasks", ...(gap.task && { task: gap.task }) }),
     set_up_model: () => app.go({ page: "settings" }),
