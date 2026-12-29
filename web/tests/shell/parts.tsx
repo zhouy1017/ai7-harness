@@ -13,10 +13,17 @@ declare global {
     app: App;
     fake: FakeService;
     pages: { MADE: typeof MADE; pagesIn: typeof pagesIn };
+    /** 哪几页被叫去补交了草稿，按先后。 */
+    resent: string[];
   }
 }
 
 window.pages = { MADE, pagesIn };
+window.resent = [];
+for (const name of ["documents", "library"]) {
+  const file = `../pages/${name}/index.tsx`;
+  MADE[file] = { ...MADE[file], resend: () => window.resent.push(name) };
+}
 window.fake = new FakeService([]);
 window.fake.on("tasks.page", () => {
   const page = window.fake.reply("tasks.page", "running");

@@ -1,7 +1,16 @@
 // 换库前后：切页和刷新接得上，重启不说成出错；总库坏了只给恢复。
 
 import { expect, type Page, test } from "@playwright/test";
-import { button, openLibrary, sent, shelfOf } from "./open";
+import { disk, slowClear } from "../keepalive/support";
+import {
+  button,
+  HELD,
+  lookFirst,
+  ONLY,
+  openLibrary,
+  sent,
+  shelfOf,
+} from "./open";
 
 /** 一份整个书库的备份包，恢复做得成。 */
 function withPackage() {
@@ -356,6 +365,38 @@ async function confirmInRestoreOnly(page: Page) {
   await button(page, "确认恢复").click();
 }
 
+test("书目填到一半总库坏了：恢复完先看结果，再回去，填的还在，照恢复回来的对一遍", async ({
+  page,
+}) => {
+  await openWithPackage(page);
+  await page.evaluate(() =>
+    window.fake.on("library.book", ({ book }) => ({
+      summary: window.fake.books.find(({ summary }) => summary.id === book)!
+        .summary,
+      people: [],
+      credits: null,
+      created_at: 0,
+    })),
+  );
+  await button(page, "书库").click();
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await page.evaluate(() => {
+    const { summary } = window.fake.books[1]!;
+    summary.info = { ...summary.info, number: "恢复回来的书号" };
+  });
+  await restart(page, "ready");
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await button(page, "返回书库").click();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await button(page, "存好修改").click();
+  await expect(page.getByText("这几栏在别处变过：本社书号")).toBeVisible();
+  expect(await sent(page, "library.change_book")).toEqual([]);
+});
+
 test("总库坏了：只给从备份恢复，恢复完回到书库看得到结果", async ({ page }) => {
   await openWithPackage(page, { broken: true });
   const why = page.getByText("总目录坏了或者不见了");
@@ -565,6 +606,375 @@ test("总库坏了、有没存的字：不要了就直接恢复，再打开不�
   expect(await sent(page, "manuscript.commit_edit")).toHaveLength(before);
 });
 
+const asking = (page: Page) =>
+  page.evaluate(() => window.app.session("first" as never)?.unsettled.steps);
+
+/** 又点一次撤销，排在后面。 */
+const undoAgain = (page: Page) =>
+  page.evaluate(() => {
+    const session = window.app.session("first" as never)!;
+    // 只能恢复的画面里没有稿件，借它的手再点一步。
+    session.shown = true;
+    void session.history("undo");
+    session.shown = false;
+  });
+
+/** 往这本书里又打几个字。 */
+const typeMore = (page: Page, words: string) =>
+  page.evaluate((words) => {
+    const editor = window.app.session("first" as never)!.editor!;
+    const { id } = editor.paragraphs()[3]!;
+    editor.replace({ paragraph: id, start: 0, end: 0 }, words);
+  }, words);
+
+/**
+ * 一段没存上，又点了“全部替换”排在它后面；总库坏了，走到确认恢复。`typed` 是不打字，只排着那一步。
+ */
+async function restoreOverQueued(page: Page, { typed = true } = {}) {
+  await openWithPackage(page);
+  await page.evaluate(() => {
+    const { fake } = window;
+    fake.on("manuscript.find", () => ({
+      total: 1,
+      page: {
+        items: [
+          {
+            position: { paragraph: "first-p1" as never, start: 0, end: 1 },
+            before: "",
+            text: "他",
+            after: "",
+          },
+        ],
+        unreadable: [],
+        next: null,
+      },
+    }));
+    fake.on("manuscript.replace_all", () => {});
+  });
+  await expect(bar(page)).toHaveText("已保存");
+  await button(page, "查找替换").click();
+  await page.getByLabel("查找内容").fill("他");
+  await page.getByLabel("替换成").fill("换进去的词");
+  await expect(button(page, "全部替换")).toBeEnabled();
+  await page.evaluate(() => {
+    window.fake.hold("manuscript.commit_edit");
+    window.fake.hold("manuscript.replace_all");
+  });
+  if (typed) {
+    await page.locator(".ai7-editor p").first().click();
+    await page.keyboard.type("还没存上的字");
+    await expect
+      .poll(async () => (await sent(page, "manuscript.commit_edit")).length)
+      .toBeGreaterThan(0);
+  }
+  await button(page, "全部替换").click();
+  await button(page, "换掉这 1 处").click();
+  await expect.poll(async () => (await asking(page))?.length).toBe(1);
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+}
+
+/** 下一次另存停在系统对话框里，到 `copyNow` 才存下。 */
+const slowCopy = (page: Page) =>
+  page.evaluate(() => {
+    const { saveCopy } = window.fake;
+    window.fake.saveCopy = (name, text) =>
+      new Promise((resolve) => {
+        (window as unknown as { copyNow(): void }).copyNow = () => {
+          window.fake.saveCopy = saveCopy;
+          resolve(saveCopy.call(window.fake, name, text));
+        };
+      });
+  });
+const copyNow = (page: Page) =>
+  page.evaluate(() => (window as unknown as { copyNow(): void }).copyNow());
+
+const REPLACE = "刚才点的“全部替换”那一步还没有做完";
+
+test("总库坏了、没存的字后面还排着“全部替换”：说清那一步没做、不在文件里，定了才恢复", async ({
+  page,
+}) => {
+  await restoreOverQueued(page);
+  await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  await expect(alert(page)).toContainText(REPLACE);
+  await expect(alert(page)).toContainText(
+    "没做完的，另存的文件里没有，恢复以后也不会再做",
+  );
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  await button(page, "另存成文件，再恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  const copies = await page.evaluate(() => window.fake.copies);
+  expect(copies).toHaveLength(1);
+  expect(copies[0]).toContain("还没存上的字");
+  // 话里说了不在文件里的，文件里就真没有。
+  expect(copies[0]).not.toContain("换进去的词");
+  expect(await sent(page, "backup.restore")).toHaveLength(1);
+  // 说过不要的，恢复以后不补做。
+  await restart(page, "ready");
+  await expect(bar(page)).not.toHaveText("正在重新打开…");
+  expect(await sent(page, "manuscript.replace_all")).toEqual([]);
+});
+
+test("总库坏了、只排着“全部替换”：也要问；先不恢复，那一步还在", async ({
+  page,
+}) => {
+  await restoreOverQueued(page, { typed: false });
+  await expect(alert(page)).toContainText(`《桂花巷》${REPLACE}`);
+  await expect(alert(page)).not.toContainText("段还没保存");
+  await alert(page).getByRole("button", { name: "先不恢复" }).click();
+  await expect(alert(page)).toBeHidden();
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(await asking(page)).toHaveLength(1);
+  await button(page, "确认恢复").click();
+  await button(page, "不做了，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  expect(await sent(page, "backup.restore")).toHaveLength(1);
+});
+
+for (const [how, act, words] of [
+  ["又点了一步", undoAgain, "那 2 步还没有做完"],
+  [
+    "又打了字",
+    (page: Page) => typeMore(page, "后打的字"),
+    "《桂花巷》有 2 段还没保存",
+  ],
+] as const) {
+  test(`总库坏了，选了另存、等着存的时候${how}：重新问，不恢复`, async ({
+    page,
+  }) => {
+    await restoreOverQueued(page);
+    await slowCopy(page);
+    await button(page, "另存成文件，再恢复").click();
+    await act(page);
+    await copyNow(page);
+    await expect(alert(page)).toContainText("刚才又有变化");
+    await expect(alert(page)).toContainText(words);
+    expect(await sent(page, "backup.restore")).toEqual([]);
+    await lookFirst(page);
+    await button(page, "另存成文件，再恢复").click();
+    await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+    expect(await sent(page, "backup.restore")).toHaveLength(1);
+  });
+
+  test(`总库坏了，说了不要、正在清的时候${how}：重新问，字都还在`, async ({
+    page,
+  }) => {
+    await restoreOverQueued(page);
+    await slowClear(page, 1200);
+    await button(page, "不要这些字，直接恢复").click();
+    await act(page);
+    await expect(alert(page)).toContainText("刚才又有变化");
+    await expect(alert(page)).toContainText(words);
+    expect(await sent(page, "backup.restore")).toEqual([]);
+    expect(
+      await page.evaluate(() =>
+        window.app
+          .session("first" as never)!
+          .editor!.paragraphs()
+          .map(({ text }) => text)
+          .join(""),
+      ),
+    ).toContain("还没存上的字");
+    await button(page, "不要这些字，直接恢复").click();
+    await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+    expect(await sent(page, "backup.restore")).toHaveLength(1);
+  });
+}
+
+test("总库坏了，选了另存、等着存的时候点了先不恢复：存归存，不恢复", async ({
+  page,
+}) => {
+  await restoreOverQueued(page);
+  await slowCopy(page);
+  await button(page, "另存成文件，再恢复").click();
+  await alert(page).getByRole("button", { name: "先不恢复" }).click();
+  await copyNow(page);
+  await expect(alert(page)).toBeHidden();
+  expect(await page.evaluate(() => window.fake.copies)).toHaveLength(1);
+  await page.waitForTimeout(300);
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(await asking(page)).toHaveLength(1);
+});
+
+test("总库坏了，问着的时候又点了一步：照旧话选的不算，重新问", async ({
+  page,
+}) => {
+  await restoreOverQueued(page);
+  await expect(alert(page)).toContainText(REPLACE);
+  await undoAgain(page);
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(alert(page)).toContainText("那 2 步还没有做完");
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(await asking(page)).toHaveLength(2);
+});
+
+/** 这一本现在在编辑器里的字。 */
+const wordsOf = (page: Page, book: string) =>
+  page.evaluate(
+    (book) =>
+      window.app
+        .session(book as never)
+        ?.editor?.paragraphs()
+        .map(({ text }) => text)
+        .join(""),
+    book,
+  );
+
+test("总库坏了、两本都有没存的：有一本没清掉，两本都不放，字都还在", async ({
+  page,
+}) => {
+  await openWithPackage(page);
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  const type = async (nth: number) => {
+    await page.locator(".ai7-editor:visible p").first().click();
+    await page.keyboard.type("还没存上的字");
+    await expect
+      .poll(async () => (await sent(page, "manuscript.commit_edit")).length)
+      .toBe(nth);
+  };
+  await type(1);
+  await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+  await expect(page.locator(".ai7-editor:visible")).toContainText("渡口");
+  await type(2);
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+  await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  await expect(alert(page)).toContainText("《渡口》有 1 段还没保存");
+  // 只有后一本的那份清不掉。
+  await page.evaluate(() => {
+    const last = window.fake.calls.findLast(
+      ({ op }) =>
+        op.name === "manuscript.commit_edit" &&
+        op.params.manuscript === "second-manuscript",
+    ) as { write_id: string };
+    const real = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      const done = real.call(this, key);
+      if (key === last.write_id) {
+        IDBObjectStore.prototype.delete = real;
+        this.transaction.abort();
+      }
+      return done;
+    };
+  });
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(alert(page)).toContainText("没有清掉");
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(await wordsOf(page, "first")).toContain("还没存上的字");
+  expect(await wordsOf(page, "second")).toContain("还没存上的字");
+  await button(page, "确认恢复").click();
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+});
+
+/** 写一条批注，本机记不下来；总库坏了，走到确认恢复。 */
+async function restoreOverCard(page: Page, { typed = false } = {}) {
+  await openWithPackage(page);
+  await expect(bar(page)).toHaveText("已保存");
+  await disk(page, { fail: "写到一半的批注" });
+  await button(page, "批注").click();
+  await page.locator(".ai7-editor p").nth(2).click();
+  await button(page, "加批注").click();
+  await page.getByRole("textbox", { name: "批注内容" }).fill("写到一半的批注");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.app.session("first" as never)!.unsettled.cards,
+      ),
+    )
+    .toBe("lost");
+  if (typed) {
+    await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+    await page.locator(".ai7-editor p").first().click();
+    await page.keyboard.type("还没存上的字");
+    await expect
+      .poll(async () => (await sent(page, "manuscript.commit_edit")).length)
+      .toBeGreaterThan(0);
+  }
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+  await expect(alert(page)).toContainText(
+    "《桂花巷》的批注里有 1 处写到一半：“写到一半的批注”",
+  );
+  expect(await sent(page, "backup.restore")).toEqual([]);
+}
+
+test("总库坏了、只有批注没记下来：先问，不出错；不要了才恢复", async ({
+  page,
+}) => {
+  const broken: Error[] = [];
+  page.on("pageerror", (error) => broken.push(error));
+  await restoreOverCard(page);
+  // 另存的文件里没有批注，这时不拿它当办法。
+  await expect(button(page, "另存成文件，再恢复")).toHaveCount(0);
+  await expect(alert(page)).toContainText("批注恢复以后就没有了");
+  await alert(page).getByRole("button", { name: "先不恢复" }).click();
+  expect(await sent(page, "backup.restore")).toEqual([]);
+  expect(await openHere(page)).toBe(true);
+  await button(page, "确认恢复").click();
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  expect(await sent(page, "backup.restore")).toHaveLength(1);
+  expect(broken).toEqual([]);
+});
+
+test("总库坏了、没存的字和批注都有：问话里写明批注也不要了，恢复以后不再摆出来", async ({
+  page,
+}) => {
+  await restoreOverCard(page, { typed: true });
+  await expect(alert(page)).toContainText("《桂花巷》有 1 段还没保存");
+  await expect(alert(page)).toContainText(
+    "批注不在另存的文件里，恢复以后就没有了",
+  );
+  await button(page, "不要这些字，直接恢复").click();
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await disk(page, {});
+  await restart(page, "ready");
+  await button(page, "返回书库").click();
+  await page
+    .getByRole("button", { name: /桂花巷/ })
+    .first()
+    .click();
+  await expect(bar(page)).toHaveText("已保存");
+  await expect(page.getByRole("textbox", { name: "批注内容" })).toHaveCount(0);
+  await expect(page.getByText("意外关了")).toHaveCount(0);
+});
+
+test("恢复途中又打开、又打了字的：不当成放掉了，字还在，和换上来的稿件核对过才交", async ({
+  page,
+}) => {
+  await openLibrary(page, withPackage);
+  await page.evaluate(() => {
+    window.fake.hold("backup.restore");
+    window.fake.on("backup.restore", () => {
+      // 换上来的稿件同一段是别的字，版本号碰巧一样。
+      window.fake.books[0]!.paragraphs[0]!.text = "备份里的第一段。";
+      return { books: 1, replaced: "D:/数据/换库前", restarting: false };
+    });
+  });
+  await button(page, "从备份恢复或合并").click();
+  await button(page, "选择备份包").click();
+  await button(page, "只恢复《桂花巷》").click();
+  await button(page, "确认恢复").click();
+  await expect
+    .poll(async () => (await sent(page, "backup.restore")).length)
+    .toBe(1);
+  await page.evaluate(() => window.app.open(window.fake.books[0]!.summary));
+  await expect(bar(page)).toHaveText("已保存");
+  await page.evaluate(() => window.fake.hold("manuscript.commit_edit"));
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("途中打的字");
+  await expect
+    .poll(async () => (await sent(page, "manuscript.commit_edit")).length)
+    .toBeGreaterThan(0);
+  await page.evaluate(() => window.fake.release("backup.restore"));
+  // 两边都改过的，摆出来让编辑选，不拿旧稿的位置往新稿里写。
+  await expect(alert(page)).toContainText("合不到一起");
+  await expect(alert(page)).toContainText("途中打的字");
+  await expect(alert(page)).toContainText("备份里的第一段。");
+});
+
 test("总库被别的程序占着：请关掉再重开，不引到恢复", async ({ page }) => {
   await page.addInitScript(() => {
     window.beforeOpen = (fake) => {
@@ -631,9 +1041,26 @@ test("要换掉的书还有没存好的字：先说出来，不恢复", async ({
   await page.keyboard.type("还没存上的字");
   await button(page, "书库").click();
   await confirmRestore(page);
-  await expect(alert(page)).toContainText("还有没存好的文字，现在什么都没有动");
+  await expect(alert(page)).toContainText(
+    "还有没存好的文字、批注或还没做完的一步，现在什么都没有动",
+  );
   expect(await sent(page, "backup.restore")).toEqual([]);
 });
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  test(`要换掉的书只有${what}：也先说出来，不恢复`, async ({ page }) => {
+    await openWithPackage(page);
+    await expect(bar(page)).toHaveText("已保存");
+    await leave(page);
+    await button(page, "书库").click();
+    await confirmRestore(page);
+    await expect(alert(page)).toContainText(
+      `《桂花巷》${HELD}，现在什么都没有动`,
+    );
+    expect(await sent(page, "backup.restore")).toEqual([]);
+    expect(await openHere(page)).toBe(true);
+  });
+}
 
 const openHere = (page: Page) =>
   page.evaluate(() => !!window.app.session("first" as never));

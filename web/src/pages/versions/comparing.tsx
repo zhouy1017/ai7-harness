@@ -30,16 +30,20 @@ export function Comparing({
       after: null,
     },
   } as const;
-  const { whole, error } = useWhole(useRead(op), (after) =>
-    client.read({ name: op.name, params: { ...op.params, after } }),
+  const { whole, error, again } = useWhole(
+    useRead(op),
+    (after) => client.read({ name: op.name, params: { ...op.params, after } }),
+    JSON.stringify(op),
   );
+  const failed = error && <ReadFailed op={op} error={error} again={again} />;
   if (!whole) {
-    if (error) return <ReadFailed op={op} error={error} />;
+    if (failed) return failed;
     return <p class="ai7-soon">正在比较…</p>;
   }
   const changed = whole.items.filter(({ change }) => change !== "same");
   return (
     <div class="ai7-editor ai7-differences">
+      {failed}
       <p class="ai7-cover-when">
         {changed.length === 0
           ? "这两版一模一样。"

@@ -378,3 +378,18 @@ test("导到一半碰上坏掉的链接：已经导进来的都在", async ({ pa
   await button(page, "开始导入").click();
   await expect(legacy(page)).toContainText("已经导进来的都在");
 });
+
+test("填着旧版的文件夹，书库一时打不开又好了：填的还在", async ({ page }) => {
+  await openSettings(page);
+  const folder = page.getByLabel("旧版放数据的文件夹");
+  await folder.fill("D:/old");
+  const turn = (data: "ready" | "unavailable") =>
+    page.evaluate((data) => {
+      window.fake.data = { data, unlisted: null };
+      return window.app.operations.sync();
+    }, data);
+  await turn("unavailable");
+  await expect(folder).toHaveCount(0);
+  await turn("ready");
+  await expect(folder).toHaveValue("D:/old");
+});

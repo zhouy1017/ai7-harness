@@ -779,3 +779,52 @@ test("设置里的开发者入口随开关出现和消失", async ({ page }) => 
     page.getByRole("heading", { name: "开发者", exact: true }),
   ).toHaveCount(0);
 });
+
+test("各页补交本机留着的草稿：接上服务就叫，没去过也叫，只叫一次；收着的页摆出来才叫", async ({
+  page,
+}) => {
+  await page.goto(PARTS);
+  const resent = () => page.evaluate(() => window.resent);
+  await expect.poll(resent).toEqual(["library"]);
+  await page.evaluate(() => window.app.showsUnfinished.set(true));
+  expect(await resent()).toEqual(["library", "documents"]);
+  // 断开再接上：状态又读过一遍，就是接上以后的事都做了。
+  const looked = () =>
+    page.evaluate(
+      () =>
+        window.fake.calls.filter(({ op }) => op.name === "system.status")
+          .length,
+    );
+  const before = await looked();
+  await page.evaluate(() => window.fake.disconnect());
+  await expect.poll(looked).toBeGreaterThan(before);
+  await page.evaluate(() => window.app.operations.sync());
+  expect(await resent()).toEqual(["library", "documents"]);
+});
+
+test("书库打不开时不补交，打得开了再叫", async ({ page }) => {
+  await page.addInitScript(() => {
+    let fake: Window["fake"];
+    Object.defineProperty(window, "fake", {
+      configurable: true,
+      get: () => fake,
+      set: (now) => {
+        fake = now;
+        fake.data = { data: "unavailable", unlisted: null };
+      },
+    });
+  });
+  await page.goto(PARTS);
+  await expect
+    .poll(() => page.evaluate(() => window.app.operations.system.value?.data))
+    .toBe("unavailable");
+  await page.evaluate(() => window.app.operations.sync());
+  expect(await page.evaluate(() => window.resent)).toEqual([]);
+  await page.evaluate(() => {
+    window.fake.data = { data: "ready", unlisted: null };
+    window.fake.disconnect();
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.resent))
+    .toEqual(["library"]);
+});
