@@ -11,7 +11,13 @@ import type { Called } from "./words";
 
 /** 这一篇现在不能改的，写明为什么。 */
 export const stuckWords = (one: DocumentSummary): string =>
-  one.read_only ? "（只能看）" : one.writing ? "（正在写）" : "";
+  one.read_only
+    ? "（只能看）"
+    : one.writing
+      ? "（正在写）"
+      : one.at.version === 0
+        ? "（还没有写成）"
+        : "";
 
 export function Aim({
   doc,

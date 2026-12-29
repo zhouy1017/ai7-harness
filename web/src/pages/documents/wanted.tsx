@@ -58,6 +58,10 @@ export function WantedFields({
         <input
           value={value.audience ?? ""}
           placeholder="可以不填。比如：书店"
+          // 填到一半的回车不当成“开始”。
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.preventDefault();
+          }}
           onInput={(event) =>
             onChange({ ...value, audience: event.currentTarget.value })
           }
