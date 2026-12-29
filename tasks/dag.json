@@ -1945,6 +1945,25 @@
       "status": "pending"
     },
     {
+      "id": "T-235",
+      "title": "标记栏用例等编辑器读到选区再打字",
+      "phase": "r2_manuscript",
+      "execution_mode": "parallel_worktree",
+      "model_tier": "T2_STANDARD",
+      "depends_on": [
+        "T-449"
+      ],
+      "allowed_write_paths": [
+        "web/tests/channel/marks.spec.ts"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~206. 托管"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/channel/marks.spec.ts",
+      "card_path": "tasks/cards/T-235.md",
+      "status": "in_progress"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1975,6 +1994,7 @@
         "T-232",
         "T-233",
         "T-234",
+        "T-235",
         "T-400",
         "T-408",
         "T-500",
