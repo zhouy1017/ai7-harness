@@ -51,6 +51,14 @@ test("几页同时要，到得有先有后、有多有少，拼出来一字不�
   expect(pages).toBeLessThan(40);
 });
 
+test("剩下的一页装得下，就一次要完，不为猜得保守多要一趟", async ({ page }) => {
+  await page.evaluate(() => (window.library.page = () => ({ count: 60 })));
+  await openBook(page, "乙书");
+  const { here, there } = await both(page);
+  expect(here).toEqual(there);
+  expect(await page.evaluate(() => window.library.pages)).toEqual([0, 60]);
+});
+
 test("读到一半别处改了，从头再读，不把新旧拼在一起", async ({ page }) => {
   await page.evaluate(() => {
     const { library } = window;

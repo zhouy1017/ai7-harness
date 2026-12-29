@@ -50,11 +50,13 @@ export async function readWhole(
     };
     /** 从这里起还没有人去要。 */
     let next = place(0, paragraphs);
-    let likely = guess(paragraphs.length);
+    /** 上一页给了几段。 */
+    let given = paragraphs.length;
     const work = async (): Promise<void> => {
       while (!torn && next < total) {
         let at = next;
-        const end = Math.min(at + likely, total);
+        // 剩下的照上一页那么多就装得下，便一次要完：为猜得保守另要一页尾巴，是白跑一趟。
+        const end = total - at <= given ? total : at + guess(given);
         next = end;
         while (!torn && at < end) {
           const page = await ask(part, at);
@@ -62,7 +64,7 @@ export async function readWhole(
             broken() || page.version !== version || page.value.total !== total;
           if (torn) return;
           const to = place(at, page.value.paragraphs);
-          if (to < total) likely = guess(to - at);
+          if (to < total) given = to - at;
           // 给得比猜的多，后面又还没有人去要，就不用再要一遍。
           if (next === end && to > end) next = to;
           at = to;

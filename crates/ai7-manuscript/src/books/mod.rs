@@ -43,8 +43,9 @@ use crate::{
 
 /// 一页最多多少段、写成 JSON 以后多少字节。先到哪个算哪个，但至少有一段。
 ///
-/// 整个应答不许超过 512 KB（quality.md 的 NFR-PERF-03），差的那些留给外面那一层和段间的逗号。
-/// 一段自己就超过的拆不开，单独一页。
+/// 好几段的一页，整个应答不超过 512 KB（quality.md 的 NFR-PERF-03），差的那些留给外面那一层和段间的
+/// 逗号。一段自己就超过的拆不开，单独一页，这一页可以比 512 KB 大：通道真正的上限是一帧 8 MiB
+/// （`ai7_protocol::frame::MAX_FRAME_BYTES`），导入的一段最多 8000 字，到不了。
 const PAGE_PARAGRAPHS: u32 = 1000;
 const PAGE_BYTES: usize = 384 * 1024;
 

@@ -16,7 +16,7 @@ use ai7_manuscript::{
 };
 use ai7_protocol::{
     error::*,
-    frame,
+    frame::{self, FrameDecoder, HEADER_BYTES, MAX_FRAME_BYTES},
     ids::*,
     message::{Area, DataVersion, Outcome, ServerMessage, ServiceResponse, WriteReceipt},
     ops::{
@@ -772,13 +772,19 @@ fn pages(all: &[Paragraph]) -> Vec<(usize, usize)> {
             id: RequestId::random(),
             outcome: Outcome::Read { data, version },
         });
-        pages.push((count, frame::encode(&answer).unwrap().len()));
+        // 通道送得过去，那一头也取得出来。
+        let frame = frame::encode(&answer).unwrap();
+        let mut decoder = FrameDecoder::default();
+        decoder.push(&frame);
+        assert_eq!(decoder.next_message().unwrap(), Some(answer));
+        pages.push((count, frame.len()));
     }
     assert!(seen.iter().eq(all.iter().map(|one| &one.id)), "不重不漏");
     pages
 }
 
-/// 正文一页的应答整个不超过 512 KB（`docs/0.9/srs/quality.md` 的 NFR-PERF-03），数的是写成 JSON 以后的。
+/// 正文好几段的一页，应答整个不超过 512 KB（`docs/0.9/srs/quality.md` 的 NFR-PERF-03），数的是写成 JSON
+/// 以后的。一段自己就超过的单独一页，只受一帧 8 MiB 的限制。
 #[test]
 fn a_page_stays_within_the_channel_whatever_the_manuscript_is_like() {
     const LIMIT: usize = 512 * 1024;
@@ -823,8 +829,18 @@ fn a_page_stays_within_the_channel_whatever_the_manuscript_is_like() {
     let anchors: Vec<_> = (0..8000).map(image).collect();
     huge.set_anchors(&anchors).unwrap();
     let around = [Paragraph::body("前"), huge, Paragraph::body("后")];
-    let counts: Vec<_> = pages(&around).iter().map(|one| one.0).collect();
+    let pages = pages(&around);
+    let counts: Vec<_> = pages.iter().map(|one| one.0).collect();
     assert_eq!(counts, [1, 1, 1]);
+    let largest = pages[1].1;
+    assert!(
+        largest > LIMIT,
+        "这一例要的就是比一页还大的一段：{largest} 字节"
+    );
+    assert!(
+        largest <= HEADER_BYTES + MAX_FRAME_BYTES as usize,
+        "{largest} 字节"
+    );
 }
 
 /// 定稿看的是谁没有被顶替，不是谁最后写进来：合并会把另一台更早定的补在后面。
