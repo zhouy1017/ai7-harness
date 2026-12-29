@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug)]
@@ -52,6 +52,7 @@ struct Call {
 
 pub struct Engine<'a> {
     gate: Gate,
+    clock: &'a (dyn Fn() -> Duration + Sync),
     pub(super) library: &'a Store,
     process: ServiceEpoch,
     state: Mutex<State>,
@@ -190,7 +191,20 @@ impl Counts {
 
 impl<'a> Engine<'a> {
     pub fn new(library: &'a Store, process: ServiceEpoch) -> Self {
+        Self::using_clock(library, process, &|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+        })
+    }
+    /// 取钟和推进闸门在同一把锁下。调用方携带的旧授权视图不是时钟回拨。
+    pub fn using_clock(
+        library: &'a Store,
+        process: ServiceEpoch,
+        clock: &'a (dyn Fn() -> Duration + Sync),
+    ) -> Self {
         Self {
+            clock,
             library,
             process,
             gate: Gate::new(),
@@ -202,7 +216,6 @@ impl<'a> Engine<'a> {
         &self,
         line: &Through,
         p: &Piece,
-        now: Duration,
     ) -> Result<Result<ThrottleSlot, Blocked>, ServiceError> {
         let lane = match Lane::of(line) {
             Ok(l) => l,
@@ -230,16 +243,28 @@ impl<'a> Engine<'a> {
         {
             return Ok(Err(Blocked::SameError));
         }
-        Ok(self.gate.acquire(&lane, now))
+        let now = (self.clock)();
+        let result = self.gate.acquire(&lane, now);
+        let counts = state.loaded.get_mut(&lane.key()).expect("已载入");
+        if now < counts.last {
+            let gate = lock(&self.gate.state);
+            let here = &gate
+                .lanes
+                .iter()
+                .find(|(l, _)| l == &lane)
+                .expect("已载入")
+                .1;
+            counts.last = here.last;
+            counts.until = here.not_before;
+            counts.failures.clone_from(&here.failures);
+            drop(gate);
+            counts.write(self.library, &lane)?;
+        }
+        Ok(result)
     }
 
-    pub fn blocked(
-        &self,
-        line: &Through,
-        p: &Piece,
-        now: Duration,
-    ) -> Result<Option<Blocked>, ServiceError> {
-        Ok(self.claim(line, p, now)?.err())
+    pub fn blocked(&self, line: &Through, p: &Piece) -> Result<Option<Blocked>, ServiceError> {
+        Ok(self.claim(line, p)?.err())
     }
 
     pub fn resume(&self, line: &Through) -> Result<(), ServiceError> {
@@ -377,26 +402,47 @@ impl<'a> Engine<'a> {
         if !self.confirmed(&line, http.address())? {
             return Ok(Dispatch::Blocked(Blocked::ConfirmAddress));
         }
-        let at = Duration::from_secs(now.at.max(0) as u64);
+
         let open = store
             .read()?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM run_steps s JOIN tasks t ON t.id=s.task
           JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.id=?1
           AND t.state IN ('waiting','running') AND o.state IN ('waiting','running')
-          AND (s.state IN ('ready','running') OR (s.state='held' AND s.not_before<=?2)))",
-                params![step, now.at],
+          AND s.state IN ('ready','running','held'))",
+                [&step],
                 |r| r.get::<_, bool>(0),
             )
             .map_err(unreadable)?;
         if !open {
             return Ok(Dispatch::Blocked(Blocked::Halted));
         }
-        let slot = match self.claim(&line, &p, at)? {
+        let slot = match self.claim(&line, &p)? {
             Ok(slot) => slot,
             Err(Blocked::SameError) => return pause(GapWhy::SameError {}),
+            Err(reason @ Blocked::Cooling { until }) => {
+                let step = step.clone();
+                store.finish(move |w| {
+                    if change(w,"UPDATE run_steps SET not_before=?2 WHERE id=?1 AND state='held' AND not_before<>?2",params![step,until.as_secs_f64().ceil() as i64])?>0{book::touch(w)?;}
+                    Ok(())
+                })?;
+                return Ok(Dispatch::Blocked(reason));
+            }
             Err(reason) => return Ok(Dispatch::Blocked(reason)),
         };
+        // 先恢复在途状态，登记以后无论在哪个断点退出，重启、装包和补投看到的都是同一状态。
+        let running = step.clone();
+        let active=store.run(move|w|{
+            if change(w,"UPDATE run_steps SET state='running',not_before=NULL,at=unixepoch()
+                 WHERE id=?1 AND state IN ('ready','running','held')
+                 AND task IN (SELECT id FROM tasks WHERE state IN ('waiting','running'))
+                 AND (task,order_key) IN (SELECT task,key FROM work_orders WHERE state IN ('waiting','running'))",[&running])?==0{return Ok(false)}
+            book::touch(w)?;
+            Ok(true)
+        })?;
+        if !active {
+            return Ok(Dispatch::Blocked(Blocked::Halted));
+        }
         let revocation = now.revocation;
         let permit = match guard::register(store, p, line.clone(), sending, now)? {
             Answered::Go(ticket) => ticket,
@@ -425,24 +471,20 @@ impl<'a> Engine<'a> {
             }
             Err(Held::Refused(r)) => return pause(r.why.unwrap_or(GapWhy::Withdrawn {})),
         };
-        let start = Instant::now();
+
         let (answer, noted) = http.send_noting(sent).await;
         let lane = Lane::of(&line).map_err(|_| broken())?;
         let attempt = answer.sent().attempt();
         let mut state = self.state.lock().expect("发送锁");
+        let ended = (self.clock)();
         let mut next = slot.finish(
             answer.sent().number(),
             answer.outcome(),
-            at.saturating_add(start.elapsed()),
+            ended,
             noted.retry_after,
         );
         if let Some(rotation) = rotation {
-            next = rotation.after(
-                answer.outcome(),
-                at.saturating_add(start.elapsed()).as_secs(),
-                &grant,
-                next,
-            );
+            next = rotation.after(answer.outcome(), ended.as_secs(), &grant, next);
         }
         let counts = state.loaded.get_mut(&lane.key()).expect("取名额时已载入");
         if counts.remember(&self.gate, &lane, &answer, &noted) {

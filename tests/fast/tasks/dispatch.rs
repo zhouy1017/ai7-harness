@@ -14,6 +14,123 @@ use std::{
     time::Duration,
 };
 
+const SUCCESS: &str = "data: {\"model\":\"m-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[]\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+async fn timed(
+    e: &Engine<'_>,
+    d: &Desk,
+    p: &Piece,
+    line: &Through,
+    http: http::Prepared,
+    at: i64,
+) -> Result<Dispatch, ai7_protocol::error::ServiceError> {
+    confirm(d, e, line, &http);
+    let sending = Sending {
+        request: http.digest(),
+        sent: vec![],
+        used: vec![],
+    };
+    let mut now = d.now();
+    now.at = at;
+    e.send(&d.store(), p.clone(), line.clone(), sending, now, http)
+        .await
+}
+
+#[tokio::test]
+async fn second_departure_after_rate_limit_can_finish_or_restart() {
+    use ai7_tasks::engine::{Delivery, restart};
+    for point in 0..4 {
+        let mut d = Desk::new();
+        let p = d.whole(&d.open(1));
+        let l = through("m-1");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let clock = std::sync::atomic::AtomicU64::new(1_000_000);
+        let tick = || Duration::from_secs(clock.load(Ordering::SeqCst));
+        let e = Engine::using_clock(d.machine.shelf().library(), d.process, &tick);
+        let first = fake_with_header(
+            429,
+            r#"{"error":{"code":"slow_down"}}"#,
+            "retry-after: 30\r\n",
+            &calls,
+        );
+        let got = timed(&e, &d, &p, &l, first, 1_000_000).await.unwrap();
+        assert!(
+            matches!(
+                got,
+                Dispatch::Sent {
+                    next: Next::RetryAt(_),
+                    ..
+                }
+            ),
+            "{got:?}"
+        );
+        assert_eq!(
+            d.count("SELECT count(*) FROM run_steps WHERE state='held'"),
+            1
+        );
+        let at = if point == 3 {
+            clock.store(990000, Ordering::SeqCst);
+            assert!(matches!(
+                e.blocked(&l, &p).unwrap(),
+                Some(Blocked::Cooling { .. })
+            ));
+            990040
+        } else {
+            1_000_040
+        };
+        clock.store(at as u64, Ordering::SeqCst);
+        if point == 1 {
+            d.sql("CREATE TRIGGER lost BEFORE UPDATE ON attempts WHEN NEW.stage='received' BEGIN SELECT RAISE(ABORT,'合成丢写'); END");
+        }
+        let second = timed(
+            &e,
+            &d,
+            &p,
+            &l,
+            fake(200, SUCCESS, &calls),
+            if point == 3 { 990040 } else { 999900 },
+        )
+        .await;
+        drop(e);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+        if point == 1 {
+            assert!(second.is_err());
+            d.sql("DROP TRIGGER lost");
+        } else {
+            assert!(
+                matches!(
+                    second,
+                    Ok(Dispatch::Sent {
+                        next: Next::Done,
+                        ..
+                    })
+                ),
+                "{second:?}"
+            );
+        }
+        if point == 1 || point == 2 {
+            d.restart();
+            let process = d.process;
+            let after = d.write(move |w| restart(w, process));
+            assert_eq!(after.unknown, usize::from(point == 1));
+            assert_eq!(after.collect.len(), usize::from(point == 2));
+        }
+        if let Ok(Dispatch::Sent { attempt, .. }) = second {
+            assert_eq!(
+                super::restart::deliver_to(&d, &p, &l, attempt),
+                Delivery::Done
+            );
+        }
+        let done = i64::from(point != 1);
+        assert_eq!(d.count("SELECT count(*) FROM artifacts"), done);
+        assert_eq!(
+            d.count("SELECT count(*) FROM run_steps WHERE state='done' AND not_before IS NULL"),
+            done
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+}
+
 fn fake(status: u16, body: &str, counter: &Arc<AtomicUsize>) -> http::Prepared {
     fake_with_header(status, body, "", counter)
 }
@@ -268,10 +385,7 @@ async fn two_matching_400s_stop_only_the_same_kind_across_restart() {
     }
     let e = Engine::new(d.machine.shelf().library(), d.process);
     p.place = 2;
-    assert_eq!(
-        e.blocked(&line, &p, Duration::from_secs(100)).unwrap(),
-        Some(Blocked::SameError)
-    );
+    assert_eq!(e.blocked(&line, &p).unwrap(), Some(Blocked::SameError));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         d.count("SELECT count(*) FROM attempts WHERE outcome='unknown'"),
@@ -301,14 +415,10 @@ async fn unknown_rate_limit_stops_the_whole_lane_but_not_another_model() {
         }
     ));
     assert!(matches!(
-        e.blocked(&line, &p, Duration::from_secs(100)).unwrap(),
+        e.blocked(&line, &p).unwrap(),
         Some(Blocked::Cooling { .. })
     ));
-    assert_eq!(
-        e.blocked(&through("m-2"), &p, Duration::from_secs(100))
-            .unwrap(),
-        None
-    );
+    assert_eq!(e.blocked(&through("m-2"), &p).unwrap(), None);
     assert_eq!(
         d.count("SELECT count(*) FROM run_steps WHERE state='unknown'"),
         1

@@ -116,7 +116,12 @@ fn back_to_the_first_line_has_one_live_subscription() {
     assert_eq!(desk.count("SELECT count(*) FROM subscriptions"), 2);
 }
 
-fn deliver_to(desk: &Desk, piece: &Piece, line: &Through, attempt: AttemptId) -> Delivery {
+pub(super) fn deliver_to(
+    desk: &Desk,
+    piece: &Piece,
+    line: &Through,
+    attempt: AttemptId,
+) -> Delivery {
     let piece = piece.clone();
     let line = line.clone();
     let now = desk.now();
