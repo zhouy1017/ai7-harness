@@ -101,6 +101,11 @@ export function useGot<Name extends ReadOp["name"]>(
   }, [value, version, error]);
 }
 
+/** 从头读到底、也核对过了。有几条读不出来的另外说，不算没读全。 */
+export const whole = (got: Got<unknown>): boolean =>
+  got.state === "sure" ||
+  (got.state === "unsure" && got.doubts.every(({ why }) => why === "lost"));
+
 export interface List<Item> {
   items: readonly Item[];
   /** 读不出来的有几条，不在 `items` 里。 */
@@ -111,12 +116,13 @@ type PagedOp = Extract<ReadOp, { params: { after: Cursor | null } }>;
 type ItemOf<Name extends PagedOp["name"]> =
   ReadResult<Name> extends Page<infer Item> ? Item : never;
 
-/** 头一页后面的，读到了哪里。 */
-interface Rest<Item> extends List<Item> {
+/** 头一页后面的，读到了哪里。一页一块收着，要摆的时候才铺成一份：每翻一页都铺，条数翻倍要做四倍的事。 */
+interface Rest<Item> {
   /** 接在哪一份头一页后面。头一页换了，它就作废。 */
   of: Page<Item>;
+  pages: readonly Item[][];
+  lost: number;
   next: Cursor | null;
-  error?: ServiceError;
 }
 
 /**
@@ -126,13 +132,25 @@ interface Rest<Item> extends List<Item> {
 export function useList<Name extends PagedOp["name"]>(
   op: Extract<ReadOp, { name: Name }> | undefined,
 ): Got<List<ItemOf<Name>>> {
+  const { cache } = useApp();
+  return useListFrom<Name>(op, useRead<Name>(op), () => cache.check(op!));
+}
+
+/** 同上，头一页是别处读来的 `first`；`check` 是把头一页再问一次。 */
+export function useListFrom<Name extends PagedOp["name"]>(
+  op: Extract<ReadOp, { name: Name }> | undefined,
+  first: Reading<ReadResult<Name>>,
+  check: () => void,
+): Got<List<ItemOf<Name>>> {
   type Item = ItemOf<Name>;
-  const { cache, client } = useApp();
+  const { client } = useApp();
   const shown = useShown();
-  const first = useRead<Name>(op);
   const page = first.value as Page<Item> | undefined;
   const { version, error } = first;
-  const [read, setRead] = useState<Rest<Item>>();
+  /** 能摆的：读齐了，或者读到一半没读成。正往下读着的不摆，免得翻一页重画一遍。 */
+  const [read, setRead] = useState<Rest<Item> & { error?: ServiceError }>();
+  /** 正读到哪里。中途收起页面，回来接着它读。 */
+  const going = useRef<Rest<Item>>(undefined);
   const [tries, setTries] = useState(0);
   const rest = read?.of === page ? read : undefined;
   const key = JSON.stringify(op);
@@ -143,29 +161,31 @@ export function useList<Name extends PagedOp["name"]>(
     // 后面没有了，或者已经读到底了。
     if (!shown || !(rest ? rest.next : page?.next)) return;
     let current = true;
-    let at: Rest<Item> = rest
-      ? { ...rest, error: undefined }
-      : { of: page!, items: [], lost: 0, next: page!.next };
+    let at: Rest<Item> =
+      going.current?.of === page
+        ? going.current!
+        : { of: page!, pages: [], lost: 0, next: page!.next };
+    const pages = [...at.pages];
     const { name, params } = op as PagedOp;
     const readOn = async () => {
-      setRead(at);
+      // 又读起来了，上回没读成的话收走。
+      if (rest?.error) setRead(at);
       while (at.next) {
         const more = await client.read({
           name,
           params: { ...params, after: at.next },
         } as PagedOp);
-        // 换了一份头一页，或者读的途中变了（头一页会跟着换）：那时再从头来。
-        if (!current || more?.version !== version) return;
+        // 换了一份头一页：那时再从头来。
+        if (!current) return;
+        // 读的途中变了。通知不一定到，自己去核对头一页，它换了就从头来。
+        if (more?.version !== version) return check();
         const { items, unreadable, next } = more!
           .value as unknown as Page<Item>;
-        at = {
-          of: page!,
-          items: [...at.items, ...items],
-          lost: at.lost + unreadable.length,
-          next,
-        };
-        setRead(at);
+        pages.push(items);
+        const lost = at.lost + unreadable.length;
+        at = going.current = { of: page!, pages, lost, next };
       }
+      setRead(at);
     };
     readOn().catch((caught) => {
       if (current) setRead({ ...at, error: toFailure(caught).error });
@@ -176,12 +196,11 @@ export function useList<Name extends PagedOp["name"]>(
   }, [page, tries, shown]);
 
   return useMemo(() => {
-    const check = () => cache.check(op!);
     if (!page) {
       return error ? { state: "failed", error, again: check } : READING;
     }
     let list: List<Item> = {
-      items: rest ? [...page.items, ...rest.items] : page.items,
+      items: rest ? [page.items, ...rest.pages].flat() : page.items,
       lost: page.unreadable.length + (rest?.lost ?? 0),
     };
     const why: Doubt[] = [];

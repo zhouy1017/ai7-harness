@@ -370,3 +370,42 @@ textarea.ai7-doc-para:hover {
     grid-template-columns: 180px minmax(0, 1fr) 280px;
   }
 }
+
+.ai7-doc-scores form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 4px 0 12px;
+}
+
+.ai7-doc-scores form label {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai7-doc-scores input {
+  padding: 4px 8px;
+  border: 1px solid var(--boundary);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.ai7-doc-scores [aria-label="结论"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.ai7-doc-scores button[aria-pressed="true"] {
+  font-weight: 600;
+  border-color: currentcolor;
+}
+
+.ai7-doc-scores p > button,
+.ai7-doc-scores li > button {
+  margin-left: 8px;
+}
