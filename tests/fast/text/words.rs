@@ -167,6 +167,29 @@ fn sentence_stops_do_not_mix_up_negations() {
             assert_ne!(negations(from, to), [], "{from} -> {to}");
         }
     }
+    // 少了一个“不”，照哪种写法断都像整句删掉，原样比才看得出。
+    for stop in [".", "．"] {
+        let (old, new) = (
+            "好。好在甲已决定不去北京了！乙去北京。",
+            format!("好{stop}甲去北京。"),
+        );
+        assert_ne!(negations(old, &new), [], "{old} -> {new}");
+        assert_ne!(negations(&new, old), [], "{new} -> {old}");
+        // 顺手新加了一句，也不许把旁边改掉的否定词带丢。
+        let (old, new) = (
+            "乙去北京。灯亮着，乙不去。",
+            format!("乙去北京{stop}灯亮着，甲去北京{stop}甲去北京{stop}乙不去{stop}"),
+        );
+        assert_ne!(negations(old, &new), [], "{old} -> {new}");
+        assert_ne!(negations(&new, old), [], "{new} -> {old}");
+        // 一处换过去、一处换回来，句号个数没变，也不算改了否定。
+        let (old, new) = (
+            format!("不去。三更天了{stop}回家吧。"),
+            format!("不去{stop}三更天了。回家吧。"),
+        );
+        assert_eq!(negations(&old, &new), [], "{old} -> {new}");
+        assert_eq!(negations(&new, &old), [], "{new} -> {old}");
+    }
     // 编号后面的点不是句号，改掉的否定词不许当成整句删掉。
     for (old, new, word) in [
         ("12.没有", "12、有", "没"),

@@ -275,10 +275,10 @@ impl Lexicon {
             }
         }
         match restyled_stops(old, new) {
-            None => self.negation_touches((old, old), (new, new), &mut touches),
+            None => self.negation_touches(old, new, &mut touches),
             Some([old_as_new, new_as_old]) => {
-                self.negation_touches((old, old), (new, &new_as_old), &mut touches);
-                self.negation_touches((old, &old_as_new), (new, new), &mut touches);
+                self.negation_touches(old, &new_as_old, &mut touches);
+                self.negation_touches(&old_as_new, new, &mut touches);
             }
         }
         touches.sort_unstable();
@@ -286,9 +286,8 @@ impl Lexicon {
         touches
     }
 
-    /// 两边各是一段文字和照着分句的那一份，见 [`Sentences::new`]。
-    fn negation_touches(&self, old: (&str, &str), new: (&str, &str), touches: &mut Vec<Touch>) {
-        let (old_cut, new_cut) = (Sentences::new(old.0, old.1), Sentences::new(new.0, new.1));
+    fn negation_touches(&self, old: &str, new: &str, touches: &mut Vec<Touch>) {
+        let (old_cut, new_cut) = (Sentences::new(old), Sentences::new(new));
         let (olds, news) = (old_cut.items(), new_cut.items());
         let mut spare = SPARE_WORK;
         let matched = align(
@@ -556,14 +555,16 @@ fn ambiguous(word: &str) -> bool {
     AMBIGUOUS_ALONE.contains(&word) || EXEMPT.find_iter(word).any(within)
 }
 
-/// 改稿时把“。”换成“.”“．”，或者反过来换了的：旧稿照新稿的写法、新稿照旧稿的写法各一份，只用来分句。没换过的是 `None`。
+/// 改稿时把“。”换成“.”“．”，或者反过来换了的：旧稿照新稿的写法、新稿照旧稿的写法各一份，位置和原文一样。
+/// 没换过的是 `None`。
 ///
 /// [`sentences`] 在“。”上断、在点上不断，换了写法就一边断开、一边连成一长句，前后会配错。两稿写法一致了再比，结果就是
 /// 不换写法时本来的结果。两种写法各比一遍：编号“12.没有”照“。”断会碎成两句，长句照点连起来又可能分不清否定了谁。
 fn restyled_stops(old: &str, new: &str) -> Option<[String; 2]> {
     const FULL: u16 = '。' as u16;
-    let full = |text: &str| text.matches('。').count();
-    if full(old) == full(new) {
+    let stops =
+        |text: &str| -> Vec<char> { text.chars().filter(|c| "。.．".contains(*c)).collect() };
+    if stops(old) == stops(new) {
         return None;
     }
     // 三种写法的 UTF-16 长度一样，换过以后位置不变。
@@ -571,6 +572,7 @@ fn restyled_stops(old: &str, new: &str) -> Option<[String; 2]> {
     let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
     let (olds, news) = (units(old), units(new));
     let (mut old_as_new, mut new_as_old) = (olds.clone(), news.clone());
+    let mut swaps = Vec::new();
     let (mut old_at, mut new_at) = (0, 0);
     let edits = diff(&plain(old), &plain(new));
     let kept = edits
@@ -581,11 +583,27 @@ fn restyled_stops(old: &str, new: &str) -> Option<[String; 2]> {
         for (one, other) in (old_at..kept_to).zip(new_at..) {
             if olds[one] != news[other] && (olds[one] == FULL || news[other] == FULL) {
                 (old_as_new[one], new_as_old[other]) = (news[other], olds[one]);
+                swaps.push((olds[one], news[other]));
             }
         }
         (old_at, new_at) = (old_next, new_next);
     }
-    (old_as_new != olds).then(|| [old_as_new, new_as_old].map(|one| String::from_utf16_lossy(&one)))
+    swaps.sort_unstable();
+    swaps.dedup();
+    // 删掉和新加的句子也跟着换，不然新加的一句会和旁边的连成一句。
+    for edit in &edits {
+        for at in edit.old.start as usize..edit.old.end as usize {
+            if let Some(swap) = swaps.iter().find(|swap| swap.0 == olds[at]) {
+                old_as_new[at] = swap.1;
+            }
+        }
+        for at in edit.new.start as usize..edit.new.end as usize {
+            if let Some(swap) = swaps.iter().find(|swap| swap.1 == news[at]) {
+                new_as_old[at] = swap.0;
+            }
+        }
+    }
+    (!swaps.is_empty()).then(|| [old_as_new, new_as_old].map(|one| String::from_utf16_lossy(&one)))
 }
 
 /// 一段文字和它的分句。
@@ -595,9 +613,8 @@ struct Sentences<'a> {
 }
 
 impl<'a> Sentences<'a> {
-    /// 照 `cut` 分句，它和 `text` 一样长，只有断不断句的标点不同。
-    fn new(text: &'a str, cut: &str) -> Self {
-        let ranges = sentences(cut);
+    fn new(text: &'a str) -> Self {
+        let ranges = sentences(text);
         Self { text, ranges }
     }
 
