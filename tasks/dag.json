@@ -4816,7 +4816,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-452.md",
-      "status": "in_progress"
+      "status": "done"
     }
   ]
 }
