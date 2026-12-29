@@ -3,6 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { BundleId } from "../../generated/BundleId";
 import type { Mark } from "../../generated/Mark";
+import { useShown } from "../../shell/context";
 import { randomId } from "../../transport/id";
 import { inTable } from "./actions";
 import { Words } from "./card";
@@ -113,21 +114,29 @@ export function Batch({
   // 做没做成都可能是列表旧了，再读一次。
   const [round, setRound] = useState(0);
   const { counts } = model.state.value;
+  const shown = useShown();
   useEffect(() => {
+    // 切走了不发请求，回来再读一遍。
+    if (!shown) return;
     let gone = false;
     const { origins } = model.state.value.filter;
     void model
-      .everyMatching({ states: ["open"], kinds: ["suggestion"], origins })
+      .everyMatching(
+        { states: ["open"], kinds: ["suggestion"], origins },
+        { wanted: () => !gone },
+      )
       .then(
         (all) => {
-          if (!gone) setFound(plan(model, all, verb));
+          if (all && !gone) setFound(plan(model, all, verb));
         },
-        (caught: unknown) => model.session.fail(caught),
+        (caught: unknown) => {
+          if (!gone) model.session.fail(caught);
+        },
       );
     return () => {
       gone = true;
     };
-  }, [model, verb, counts, round]);
+  }, [model, verb, counts, round, shown]);
   const word = verb === "accepted" ? "接受" : "拒绝";
   const run = async (take: readonly Mark[]) => {
     const changes = () => decisions(take, verb);
