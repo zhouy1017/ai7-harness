@@ -1780,6 +1780,7 @@
         "crates/ai7-service/src/export.rs",
         "tests/fast/word_export/**",
         "tests/fast/word_import/**",
+        "tests/extended/word_export/**",
         "tests/fast/r2/export.rs",
         "tests/fast/r2/import.rs"
       ],
@@ -1829,6 +1830,7 @@
       "depends_on": [
         "T-229",
         "T-230",
+        "T-234",
         "T-400"
       ],
       "allowed_write_paths": [
@@ -1918,6 +1920,30 @@
       "status": "pending"
     },
     {
+      "id": "T-234",
+      "title": "真 Word 往返一条命令自动跑",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-228",
+        "T-229"
+      ],
+      "allowed_write_paths": [
+        "tools/word-wps/**",
+        "crates/ai7-docx/examples/word_wps.rs",
+        "tests/extended/word_export/**"
+      ],
+      "read_only_refs": [
+        "governance/assumptions.md#~135. Owner,~202. Word",
+        "docs/0.9/trials/r2-word-wps.md",
+        "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返"
+      ],
+      "acceptance_cmd": "cargo run --locked -p ai7-docx --example word_wps -- self-test && python tools/word-wps/run.py self-test && cargo test --locked -p ai7-tests --test extended word_export::simulated",
+      "card_path": "tasks/cards/T-234.md",
+      "status": "pending"
+    },
+    {
       "id": "T-209",
       "title": "R2 收口：跑通场景、真窗口、出试用包前的检查",
       "phase": "r2_manuscript",
@@ -1947,6 +1973,7 @@
         "T-231",
         "T-232",
         "T-233",
+        "T-234",
         "T-400",
         "T-408",
         "T-500",

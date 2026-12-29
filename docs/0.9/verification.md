@@ -220,7 +220,7 @@ P 在 `0.9` 试 `verify-09.yml`，仅汇总 `AI7 0.9 Gate` 必需，待 Owner �
 |---|---|
 | Mac 首开 | 代理在内网那台以干净环境从受控下载点取包，核隔离标记和摘要，Owner 首开。已有放行记录不能算首次。驱动时序和单位策略仍有差异。 |
 | 中文输入 | 最终 Mac 手打，核选词、取消、保存。其他输入法、滚动和高分屏手感仍可能漏，作者接反馈加反例。 |
-| 打印、Word | 构建者验打印样式、系统预览和取消。主指挥按[第 135 条](../../governance/assumptions.md)在开发机有合法离线授权且无个人登录的交互桌面用 Word 查修复提示，另存后核对批注编号、可见短号和文字。WPS 不测，写未验证。禁[后台 Office](https://support.microsoft.com/en-au/visio/considerations-for-server-side-automation-of-office)。无设备报未测，不能保证实纸或所有字体分页。 |
+| 打印、Word | 构建者验打印样式、系统预览和取消。主指挥按[第 135 条](../../governance/assumptions.md)在开发机有合法离线授权且无个人登录的交互桌面用 Word 查修复提示，另存后核对批注编号、可见短号和文字。由一条命令自动跑完并判过或不过，动到 Word 导入导出的合入后和每次出包前各跑一次（第 202 条）；托管机没有 Word，只跑不启动 Word 的往返。WPS 不测，写未验证。禁[后台 Office](https://support.microsoft.com/en-au/visio/considerations-for-server-side-automation-of-office)。无设备报未测，不能保证实纸或所有字体分页。 |
 | 模型 | E/Q 负责文字，Owner 核账。Mac 真实安装、登录、调用、计费、升级后继续均未实测，模拟不能发现实际授权或版本差异。 |
 
 只排除明确取消或批准替代的项目，未测不得填通过。

@@ -95,7 +95,7 @@ T1 用 `governance/prompts/escalate-t1.md` 接手，设 `AI7_TIER=T1_FLAGSHIP` �
 - 测试目录用 `ai7_tests::new_data_dir()` 建，通过了自己删；几条测试共用的包在 `shared_data` 里。自己写脚本反复跑的，数据用完就删，不留在盘上。
 - 每次合入后主指挥跑 `python scripts/clean_runtime.py go`，可用 `list` 预览。只清已合入或满 24 小时未动的测试数据（`.runtime/<任务号>/data`）和编译缓存（`target/`）。正在做的任务、在用工作区、T-304、T-305 受保护。这条授权不包含工作区、对话、证据或分支。
 - 端口一律由系统分配，不写死。凭据测试用内存假实现。
-- 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。真实 Word 按[第 135 条](governance/assumptions.md)单独处理，仅主指挥可按授权在开发机验。WPS 未验证。
+- 真窗口、输入法和安装包测试全机同时只跑一个，由主指挥排到后台测试机。真实 Word 按[第 135、202 条](governance/assumptions.md)单独处理，仅主指挥可按授权在开发机验。WPS 未验证。
 - 本机的 `claude`、`codex`、`agy` 登录状态正在被开发代理使用，测试不得读取或改动。
 
 ## 写法
