@@ -16,6 +16,9 @@ export interface Shown extends OperationReport {
   movedAt: number;
 }
 
+/** 结束了、结果还没取到的，隔多久再取一次。 */
+const AGAIN_MS = 1000;
+
 /** 换库的两件事。做完服务会重启，结果要留着。 */
 const SWAPS = ["backup.restore", "merge.apply"];
 
@@ -31,6 +34,9 @@ export class Operations {
   readonly #client: ServiceClient;
   /** 页面打开以后，状态读成过没有。 */
   #read = false;
+  /** 知道结束了、状态里还没说到的：结果要从状态里取，没取到就再读。 */
+  readonly #owed = new Set<OperationId>();
+  #soon: ReturnType<typeof setTimeout> | undefined;
   #seen = new Set<string>(
     JSON.parse(sessionStorage.getItem(SEEN) ?? "[]") as string[],
   );
@@ -57,11 +63,28 @@ export class Operations {
     }
     const first = !this.#read;
     this.#read ||= !!status;
+    // 状态里说它结束了，或者已经没有它了，就不用再取。
+    if (status) this.#owed.clear();
     for (const { operation, result } of status?.value.operations ?? []) {
       const ours = this.#client.acted.has(operation.kind.name);
       this.#take(operation, { result, first: first && !ours });
+      // 答复在路上的时候才结束的：这一份里还没有结果。
+      const now = this.#find(operation);
+      if (operation.status.state !== "ended" && now && isOwed(now)) {
+        this.#owed.add(operation.id);
+      }
     }
     if (status && status.value.data !== "preparing") this.judged.set(true);
+    this.#askAgain();
+  }
+
+  /** 还有结果没取到的，隔一会儿再读一次状态。只读，不会再办一遍。断开了就不读，那些都没有了。 */
+  #askAgain(): void {
+    clearTimeout(this.#soon);
+    if (this.#owed.size === 0) return;
+    this.#soon = setTimeout(() => {
+      if (this.#client.link.state === "ready") void this.sync();
+    }, AGAIN_MS);
   }
 
   /** 通知来的进展。 */
@@ -72,7 +95,9 @@ export class Operations {
     const { name } = operation.kind;
     if (SWAPS.includes(name)) this.swapped();
     // 通知里不带结果。没有人等着回话的，再从状态里取；备份要看结果才知道写没写。
-    if (this.#find(operation)?.late || name === "backup.write") {
+    const now = this.#find(operation);
+    if (now && isOwed(now)) {
+      this.#owed.add(operation.id);
       void this.sync();
     }
   }
@@ -80,6 +105,7 @@ export class Operations {
   /** 换了一个服务进程，上一个里的都没有了。刚做完的恢复、合并，结果还要给编辑看。 */
   restarted(): void {
     this.judged.set(false);
+    this.#owed.clear();
     this.all.set(
       this.all.value.filter(
         ({ operation: { kind, status } }) =>
@@ -149,6 +175,11 @@ export class Operations {
 /** 还在做，或者做成了。 */
 function isLive({ operation: { status } }: Shown): boolean {
   return status.state !== "ended" || status.end.result === "succeeded";
+}
+
+/** 结束了，结果要从状态里取：没有人等着回话的，还有备份，要看结果才知道写没写。 */
+function isOwed({ operation: { kind, status }, late }: Shown): boolean {
+  return status.state === "ended" && (late || kind.name === "backup.write");
 }
 
 /** 状态只往前走，进度只增不减。 */

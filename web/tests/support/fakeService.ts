@@ -419,7 +419,7 @@ export class FakeService implements Host {
       throw failure(
         {
           code: "TIMED_OUT",
-          reason: { kind: "nothing_written", limit_ms: 30000 },
+          reason: { kind: "nothing_written", limit_ms: 10000 },
         },
         { next: "retry", retryable: true },
       );

@@ -365,3 +365,65 @@ for (const old of ["unavailable", "restore_only"] as const) {
     });
   }
 }
+
+for (const old of ["unavailable", "restore_only"] as const) {
+  for (const now of ["ready", old] as const) {
+    test(`原来${old === "unavailable" ? "打不开" : "只能恢复"}，重连后状态还没答：不照旧的说坏了、叫人恢复；答了${now === "ready" ? "是好的" : "还是坏的"}再照它摆`, async ({
+      page,
+    }) => {
+      await page.addInitScript((data) => {
+        window.beforeOpen = (fake) => {
+          fake.data = { data, unlisted: null };
+          fake.on("library.books", () => {
+            throw window.failure(
+              { code: "STORAGE_FAILED", reason: { kind: "upgrade_failed" } },
+              { next: "restart_app" },
+            );
+          });
+        };
+      }, old);
+      await page.goto("/tests/support/app.html");
+      const broken =
+        old === "unavailable"
+          ? page.getByText("书库打不开", { exact: true })
+          : page.getByText("书库的总目录坏了");
+      const restore = button(page, "从备份恢复");
+      await expect(broken).toBeVisible();
+      if (old === "restore_only") await expect(restore).toBeVisible();
+      await page.evaluate((data) => {
+        const { fake } = window;
+        fake.data = { data, unlisted: null };
+        if (data === "ready") {
+          fake.on("library.books", () => ({
+            items: fake.books.map(({ summary }) => summary),
+            unreadable: [],
+            next: null,
+          }));
+        }
+        fake.hold("system.status");
+        fake.hold("library.books");
+        fake.disconnect();
+      }, now);
+      await expect
+        .poll(() => page.evaluate(() => window.app.operations.judged.value))
+        .toBe(false);
+      await expect
+        .poll(() => page.evaluate(() => window.app.link.value.state))
+        .toBe("ready");
+      await expect(broken).toBeHidden();
+      await expect(restore).toHaveCount(0);
+      await page.evaluate(() => {
+        window.fake.release("library.books");
+        window.fake.release("system.status");
+      });
+      if (now === "ready") {
+        // 从只能恢复的画面过来的，先到书库看结果。
+        const title = old === "unavailable" ? "桂花巷" : "书库";
+        await expect(page.locator(".ai7-bar h1")).toHaveText(title);
+      } else {
+        await expect(broken).toBeVisible();
+        if (old === "restore_only") await expect(restore).toBeVisible();
+      }
+    });
+  }
+}

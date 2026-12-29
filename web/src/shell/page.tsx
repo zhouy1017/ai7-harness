@@ -176,7 +176,10 @@ function LinkStatus() {
   const opened = useStore(app.route);
   const reopening = useStore(app.reopening);
   // 打不开书库的（比如被别的软件占着），一本书都不会读来，不能一直说正在打开。
-  const shut = useStore(app.operations.system)?.data === "unavailable";
+  // 换过服务、还没说准的不算：手里的是上一个服务说的。
+  const judged = useStore(app.operations.judged);
+  const data = useStore(app.operations.system)?.data;
+  const shut = judged && data === "unavailable";
   const words = {
     connecting: "正在打开…",
     ready: shut ? "书库打不开" : opened ? "" : "正在打开…",
