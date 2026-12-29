@@ -24,9 +24,10 @@ use ai7_protocol::{
     },
     work::standard::SetBy,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
-    evidence::{Cited, carry, same, struck_elsewhere},
+    evidence::{Cited, PriorEvidence, carry, same, struck_elsewhere},
     judge::{ItemState, KeptCrucial, Outcome, hold, judge, standing},
     scale::{Fine, Tenths, from_sheet, grade_of, to_sheet},
 };
@@ -126,7 +127,7 @@ pub struct RiskAnswer {
 }
 
 /// 要告诉编辑或记下来的事。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Note {
     /// 依据没变，照上一次的档；`offered` 是照模型这次给的档和要害答案会得到的。
     Held { item: String, offered: Grade },
@@ -149,17 +150,60 @@ pub enum Note {
     /// 打分方法里没有这一类风险。高风险照样列着，没复核不能推荐出版。
     UnknownRisk { risk: String },
     /// 这条依据的说法或原话碰得上编辑推翻过的，是不是同一条认不准，请看一眼。
-    Unsure { item: String, number: u32 },
+    Unsure {
+        item: String,
+        number: u32,
+        current: Cited,
+        prior: Vec<PriorEvidence>,
+    },
+    /// 起草时自报的来历和认法不同，只作记录，不凭模型自报改动推翻状态。
+    OriginMismatch {
+        item: String,
+        number: u32,
+        claimed: Option<u32>,
+        recognized: Option<u32>,
+    },
+    /// 依据里用了未在稿件找到的短引号。
+    QuoteReview { item: String, number: u32 },
+    /// 旧版未复核的高风险，这次没再报为高风险。
+    PriorHighRisk { key: String, name: String },
     /// 高风险或风险没标全，撤掉了“推荐出版”。
     RecommendWithdrawn,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scored {
     pub sheet: ScoreSheet,
     /// 先是评分里的每一项，后面是方案里已经没有、编辑在里面推翻过依据的项。
     pub states: Vec<ItemState>,
     pub notes: Vec<Note>,
+    /// 还没处置的“看一眼”。另存，重写时不拿旧的当新提醒。
+    #[serde(default)]
+    pub pending: Vec<Note>,
+    /// 本次编号和程序认到的上次编号，按项取。
+    #[serde(default)]
+    pub origins: Vec<(String, u32, Option<u32>)>,
+    /// 报告每节所依据的项，跟整份评分一起写入 scores.body。
+    #[serde(default)]
+    pub relies: std::collections::BTreeMap<String, super::Relies>,
+}
+
+impl Scored {
+    /// 旧评分只有给人看的评分表。
+    pub fn from_sheet(sheet: ScoreSheet) -> Self {
+        Self {
+            sheet,
+            states: Vec::new(),
+            notes: Vec::new(),
+            pending: Vec::new(),
+            origins: Vec::new(),
+            relies: Default::default(),
+        }
+    }
+
+    pub fn acknowledge(&mut self, note: &Note) {
+        self.pending.retain(|one| one != note);
+    }
 }
 
 /// 改分被拒。整批都没有生效。
@@ -234,6 +278,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
     let mut notes = Vec::new();
     let mut items = Vec::new();
     let mut states = Vec::new();
+    let mut origins = Vec::new();
 
     for spec in &method.items {
         let mut given = answer.items.iter().filter(|one| one.key == spec.key);
@@ -244,10 +289,18 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         let mut evidence = given.map(|one| one.evidence.clone()).unwrap_or_default();
         let elsewhere = previous.map(|one| struck_elsewhere(one, &spec.key));
         let elsewhere = elsewhere.unwrap_or_default();
-        let carried = carry(&mut evidence, before, record, &elsewhere);
-        notes.extend(carried.unsure.into_iter().map(|number| Note::Unsure {
+        let carried = carry(&spec.key, &mut evidence, before, record, &elsewhere);
+        origins.extend(
+            carried
+                .recognized
+                .into_iter()
+                .map(|(number, from)| (spec.key.clone(), number, from)),
+        );
+        notes.extend(carried.unsure.into_iter().map(|one| Note::Unsure {
             item: spec.key.clone(),
-            number,
+            number: one.number,
+            current: one.current,
+            prior: one.prior,
         }));
         let unusable: BTreeSet<u32> = given
             .map(|one| one.stale.union(&one.unverified).copied().collect())
@@ -285,6 +338,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
             unusable,
             rejected: carried.rejected,
             former: carried.former,
+            retired: carried.retired,
         };
         let held = comparable
             .and(before)
@@ -318,12 +372,13 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         .filter(|key| !known(key))
         .collect();
     for key in gone {
-        let carried = carry(&mut [], old_item(key), old_state(key), &[]);
+        let carried = carry(key, &mut [], old_item(key), old_state(key), &[]);
         if !carried.rejected.is_empty() || !carried.former.is_empty() {
             states.push(ItemState {
                 key: key.to_owned(),
                 rejected: carried.rejected,
                 former: carried.former,
+                retired: carried.retired,
                 ..ItemState::default()
             });
         }
@@ -355,6 +410,19 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         let name = format!("另报的风险（{key}）");
         risks
             .extend(rated(answer, key, &name, previous).filter(|one| one.level == RiskLevel::High));
+    }
+    if let Some(old) = previous {
+        let gone = old.sheet.risks.iter().filter(|one| {
+            one.level == RiskLevel::High
+                && !one.reviewed
+                && !risks
+                    .iter()
+                    .any(|risk| risk.key == one.key && risk.level == RiskLevel::High)
+        });
+        notes.extend(gone.map(|one| Note::PriorHighRisk {
+            key: one.key.clone(),
+            name: one.name.clone(),
+        }));
     }
 
     let mut unmatched = Vec::new();
@@ -391,10 +459,22 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         concluded_by,
         unmatched,
     };
+    let mut pending = previous.map(|one| one.pending.clone()).unwrap_or_default();
+    for note in notes
+        .iter()
+        .filter(|note| matches!(note, Note::Unsure { .. }))
+    {
+        if !pending.contains(note) {
+            pending.push(note.clone());
+        }
+    }
     let mut scored = Scored {
         sheet,
         states,
         notes,
+        pending,
+        origins,
+        relies: Default::default(),
     };
     settle(method, &mut scored);
     scored
@@ -462,19 +542,30 @@ pub fn change(
                 overruled,
             } => {
                 let found = find(&mut next.sheet, item)?;
-                let mut hit = false;
+                let mut affected = Vec::new();
                 for evidence in &mut found.evidence {
                     if evidence.number == *number {
                         evidence.overruled = *overruled;
-                        hit = true;
+                        affected.push(Cited::of(evidence));
                     }
                 }
-                if !hit {
+                if affected.is_empty() {
                     return Err(Refusal::UnknownEvidence {
                         item: item.clone(),
                         number: *number,
                     });
                 }
+                if !overruled
+                    && let Some(state) = next.states.iter_mut().find(|one| one.key == *item)
+                {
+                    for cited in &affected {
+                        clear_rejected(state, cited);
+                    }
+                }
+                next.pending.retain(|note| {
+                    !matches!(note, Note::Unsure { item: key, number: at, current, .. }
+                        if key == item && at == number && affected.contains(current))
+                });
             }
             ScoreChange::Risk { risk, reviewed } => {
                 next.sheet
@@ -498,6 +589,28 @@ pub fn change(
     }
     settle(method, &mut next);
     Ok(next)
+}
+
+/// 撤回当前评分里已不列出的那一条推翻。
+pub fn withdraw_rejected(
+    method: &Method,
+    current: &Scored,
+    key: &str,
+    cited: &Cited,
+) -> Option<Scored> {
+    let mut next = current.clone();
+    let state = next
+        .states
+        .iter_mut()
+        .find(|one| one.key == key && one.rejected.contains(cited))?;
+    clear_rejected(state, cited);
+    change(method, &next, &[]).ok()
+}
+
+fn clear_rejected(state: &mut ItemState, cited: &Cited) {
+    state.rejected.remove(cited);
+    state.former.remove(cited);
+    state.retired.retain(|one| one.cited != *cited);
 }
 
 fn find<'a>(sheet: &'a mut ScoreSheet, key: &str) -> Result<&'a mut ScoreItem, Refusal> {
@@ -530,6 +643,7 @@ fn settle(method: &Method, scored: &mut Scored) {
         sheet,
         states,
         notes,
+        ..
     } = scored;
     let frozen = sheet.method != method.name || sheet.format != method.format;
     for item in &mut sheet.items {

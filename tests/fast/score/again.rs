@@ -220,10 +220,7 @@ fn a_half_matching_deduction_is_pointed_out() {
     let extra = evidence(3, false).seen.remove(0);
     wider.items[0].evidence[1].seen.push(extra);
     let again = rewrite(&wider, &after);
-    assert!(again.notes.contains(&Note::Unsure {
-        item: FIRST.to_owned(),
-        number: 2,
-    }));
+    assert!(unsure(&again, 2));
 }
 
 #[test]
@@ -390,9 +387,8 @@ fn the_overall_grade_follows_the_total() {
 }
 
 fn unsure(scored: &Scored, number: u32) -> bool {
-    scored.notes.contains(&Note::Unsure {
-        item: FIRST.to_owned(),
-        number,
+    scored.notes.iter().any(|note| {
+        matches!(note, Note::Unsure { item, number: at, .. } if item == FIRST && *at == number)
     })
 }
 
@@ -893,4 +889,63 @@ fn a_score_above_the_new_full_marks_waits_for_the_editor() {
         assert_eq!(of(again, KEYS[1]).edited, Some(100));
         assert_eq!(again.sheet.total, Some(90 + 100 + 100 + 60));
     }
+}
+
+#[test]
+fn a_missing_previous_high_risk_is_explained() {
+    let mut with_risk = e4();
+    with_risk.risks[0].level = RiskLevel::High;
+    let old = fresh(&with_risk);
+    let next = rewrite(&e4(), &old);
+    assert!(next.notes.iter().any(|one| matches!(one,Note::PriorHighRisk{key,name} if key==&old.sheet.risks[0].key && name==&old.sheet.risks[0].name)));
+}
+
+#[test]
+fn withdrawal_also_clears_the_same_unlisted_deduction() {
+    let mut twins = cited(&[2]);
+    let mut twin = twins[1].clone();
+    twin.number = 3;
+    twins.push(twin);
+    let old = overrule(
+        &fresh(&answer(Grade::Good, Fine::Mid, twins)),
+        &[2, 3],
+        true,
+    );
+    let single = answer(Grade::Good, Fine::Mid, cited(&[2]));
+    let next = rewrite(&single, &old);
+    let exact = ai7_documents::calc::Cited::of(&evidence(2, false));
+    assert!(next.states[0].rejected.contains(&exact));
+    let withdrawn = overrule(&next, &[2], false);
+    assert!(!withdrawn.states[0].rejected.contains(&exact));
+    let absent = rewrite(&answer(Grade::Good, Fine::Mid, cited(&[])), &withdrawn);
+    assert!(!of(&rewrite(&single, &absent), FIRST).evidence[1].overruled);
+}
+
+#[test]
+fn review_withdrawing_unlisted_recalculates_immediately() {
+    let base = answer(Grade::Good, Fine::Mid, cited(&[2]));
+    let mut old = fresh(&base);
+    let denied = ai7_documents::calc::Cited::of(&old.sheet.items[0].evidence[1]);
+    old.states[0].rejected.insert(denied.clone());
+    old.sheet.items[0].evidence[1] = sibling(7, 2);
+    let method = Method::builtin();
+    let prior = change(&method, &old, &[]).unwrap();
+    let next = ai7_documents::calc::withdraw_rejected(&method, &prior, FIRST, &denied).unwrap();
+    let settled = change(&method, &next, &[]).unwrap();
+    assert_ne!(prior.sheet.total, settled.sheet.total);
+    assert_eq!(next.sheet.total, settled.sheet.total);
+}
+
+#[test]
+fn review_reused_number_does_not_clear_an_older_notice() {
+    let mut now = fresh(&answer(Grade::Good, Fine::Mid, cited(&[2])));
+    let old = Note::Unsure {
+        item: FIRST.into(),
+        number: 2,
+        current: ai7_documents::calc::Cited::of(&sibling(2, 2)),
+        prior: vec![],
+    };
+    now.pending.push(old.clone());
+    let changed = overrule(&now, &[2], true);
+    assert_eq!(changed.pending, [old]);
 }

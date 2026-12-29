@@ -16,7 +16,7 @@ use ai7_protocol::ops::documents::{Grade, ScoreEvidence, ScoreItem};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    evidence::Cited,
+    evidence::{Cited, PriorEvidence},
     scale::{Fine, Tenths, calibrated, points},
     score::MethodItem,
     tuning::CRUCIAL_FOR_WEAK,
@@ -48,6 +48,9 @@ pub struct ItemState {
     pub rejected: BTreeSet<Cited>,
     /// 编辑推翻过、后来换了说法或者改了引文的依据，原来的样子。只用来提示，不拿来认。
     pub former: BTreeSet<Cited>,
+    /// 不再原样列在表里的旧依据编号。
+    #[serde(default)]
+    pub retired: Vec<PriorEvidence>,
 }
 
 impl ItemState {
@@ -184,6 +187,7 @@ pub(super) fn hold(
         unusable: anew.unusable.clone(),
         rejected: anew.rejected.clone(),
         former: anew.former.clone(),
+        retired: anew.retired.clone(),
         ..old
     };
     let refined = ItemState {
