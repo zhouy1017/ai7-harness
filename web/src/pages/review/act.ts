@@ -27,6 +27,8 @@ export interface Act {
   ): void;
   /** 还在等、没有交出去的那一次不做了。交出去了的不受影响。 */
   abandon(): void;
+  /** 说不准的那一次，查一下办成没有。只看，不会再办一次。 */
+  check(): void;
   /** 编辑说不查了。办成没有，看任务本身。 */
   drop(): void;
 }
@@ -77,6 +79,7 @@ export function useAct(book: BookId): Act {
   const [settled, setSettled] = useState(0);
   // 占没占着看这个，不看 `state`：连着点的第二下，来的时候页面还没有重画。
   const turn = useRef<{ sent: boolean } | undefined>(undefined);
+  const checking = useRef<() => Promise<() => void>>(undefined);
   const release = () => {
     if (turn.current?.sent) setSettled((now) => now + 1);
     turn.current = undefined;
@@ -93,6 +96,15 @@ export function useAct(book: BookId): Act {
         mine.sent = true;
         setState("sending");
         let answered = false;
+        const check = async () => {
+          const found = await look(app, book, made);
+          return () => {
+            release();
+            if (found === true) done?.();
+            else app.tell(found);
+          };
+        };
+        checking.current = check;
         void sure
           .write(made, {
             done: () => {
@@ -105,14 +117,7 @@ export function useAct(book: BookId): Act {
               release();
               app.fail(caught);
             },
-            check: async () => {
-              const found = await look(app, book, made);
-              return () => {
-                release();
-                if (found === true) done?.();
-                else app.tell(found);
-              };
-            },
+            check,
             doubt:
               "刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。",
             unsure: "刚才那一步还不知道办成没有。看一看任务现在的样子再决定。",
@@ -138,6 +143,18 @@ export function useAct(book: BookId): Act {
     },
     abandon() {
       if (turn.current && !turn.current.sent) release();
+    },
+    check() {
+      const mine = turn.current;
+      void checking.current?.().then(
+        (then) => {
+          // 查的这会儿说了不查，或者从上面的提示里已经查到了。
+          if (!mine || turn.current !== mine) return;
+          sure.forget();
+          then();
+        },
+        (caught) => app.fail(caught),
+      );
     },
     drop() {
       sure.forget();

@@ -62,7 +62,7 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
         gap.spans,
       ])}
       gap={gap}
-      title={titles.of(gap.chapter)}
+      title={whereOf(gap) ?? titles.of(gap.chapter)}
       session={session}
       findings={findings}
       act={act}
@@ -190,6 +190,14 @@ function Count({
       {says} {count} 条{!read.sure && "（上一次读到的）"}
     </li>
   );
+}
+
+/** 没有章号、又不在第一章以前的那几种缺口，说清是哪里的。 */
+function whereOf(gap: CoverageGap): string | undefined {
+  if (gap.chapter !== null) return undefined;
+  if (gap.stage === "cross_check") return "各卷之间";
+  if (gap.stage === "reconcile") return "全书";
+  return gap.spans.length === 0 ? "没能定位的" : undefined;
 }
 
 /** 跨了几段的，选到头一段的末尾。 */

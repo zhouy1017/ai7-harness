@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { BookId } from "../../generated/BookId";
 import type { ReadBooks } from "../../generated/ReadBooks";
 import type { TaskId } from "../../generated/TaskId";
@@ -23,8 +23,24 @@ function amount({ kind, sum, unreported }: UsageTotal): string {
 }
 
 /** 一个任务的，或者整本书的用量和防重。只给人看。 */
-export function Usage({ book, task }: { book: BookId; task: TaskId | null }) {
+export function Usage({
+  book,
+  task,
+  step,
+}: {
+  book: BookId;
+  task: TaskId | null;
+  /** 任务走到了哪一步。往下走一步，服务只推来那一行，用量要自己去重读。 */
+  step?: string;
+}) {
+  const { cache } = useApp();
   const op = { name: "tasks.usage", params: { book, task } } as const;
+  const seen = useRef(step);
+  useEffect(() => {
+    if (seen.current === step) return;
+    seen.current = step;
+    cache.check(op);
+  }, [step]);
   const { value, error } = useRead(op);
   if (!value) {
     return error ? <ReadFailed op={op} error={error} /> : <p>正在读用量…</p>;

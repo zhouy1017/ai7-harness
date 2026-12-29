@@ -286,3 +286,24 @@ test("离开很久、读过的被挤掉了：没存的代理和账号表单还�
     await kept();
   }
 });
+
+test("请求明细里任务清单没读成、有读不出来的：说一声，不当成没有任务", async ({
+  page,
+}) => {
+  await openSettings(page);
+  await page.evaluate(() => {
+    window.fake.on("tasks.page", ({ group }) => {
+      if (group === "running") {
+        throw window.fake.refusal("TASK_REFUSED", "no_model");
+      }
+      const unreadable = group === "finished" ? ["t1", "t2"] : [];
+      return { items: [], unreadable, next: null };
+    });
+  });
+  await page.getByRole("switch", { name: "开发者模式" }).click();
+  const sends = region(page, "请求明细");
+  await sends.getByLabel("哪一本书").selectOption({ label: "桂花巷" });
+  await expect(sends).toContainText("“正在做”的任务没有读全");
+  await expect(sends.getByRole("button", { name: "再试一次" })).toBeVisible();
+  await expect(sends).toContainText("“做完的”里有 2 个任务读不出来");
+});

@@ -24,6 +24,7 @@ import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useWhole } from "../versions/reading";
 import { useActions } from "./actions";
+import type { Jump } from "./body";
 import { Chat } from "./chat";
 import {
   type Choice,
@@ -431,8 +432,7 @@ export function Page({ session }: { session: Session }) {
   const stop = (target: DocumentSummary, task: TaskId) =>
     void actions.stop(where(target.id), task);
 
-  const jump = (at: Parameters<typeof app.showPlace>[1]) =>
-    void app.showPlace(book, at);
+  const jump: Jump = (at, quote) => void app.showPlace(book, at, quote);
 
   const request = (target: DocumentSummary, how: Revision): TaskRequest => ({
     kind: "revise",

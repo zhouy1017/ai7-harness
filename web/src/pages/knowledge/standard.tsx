@@ -255,7 +255,9 @@ function One({
                     <blockquote>{seen.quote}</blockquote>
                     <button
                       type="button"
-                      onClick={() => void app.showPlace(book.id, seen.at)}
+                      onClick={() =>
+                        void app.showPlace(book.id, seen.at, seen.quote)
+                      }
                     >
                       看原文
                     </button>

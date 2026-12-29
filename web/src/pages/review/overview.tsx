@@ -47,6 +47,9 @@ export function Overview({ session, findings, chapters }: Props) {
     [items, status === "正在打开…"],
   );
   const titles = titlesOf(chapters);
+  /** 没有章号的：定住了位置的在第一章以前，没定住的说不上在哪里。 */
+  const where = (chapter: Finding["chapter"], [one]: readonly Finding[]) =>
+    chapter === null && !one!.seen ? "没能定位的" : titles.of(chapter);
   const seen = items.filter((one) => one.views.includes(view));
   const tally = counted?.value.views.find((one) => one.view === view);
   return (
@@ -88,11 +91,11 @@ export function Overview({ session, findings, chapters }: Props) {
       )}
       {chaptersIn(seen.slice(0, shown)).map(([chapter, all]) => (
         <section
-          key={chapter ?? "front"}
+          key={chapter ?? where(chapter, all)}
           class="ai7-panel ai7-group"
-          aria-label={titles.of(chapter)}
+          aria-label={where(chapter, all)}
         >
-          <h3>{titles.of(chapter)}</h3>
+          <h3>{where(chapter, all)}</h3>
           <ul>
             {sentences(all, texts).map(({ key, sentence, list }) =>
               list.length < 2 ? (
@@ -137,13 +140,15 @@ export function Overview({ session, findings, chapters }: Props) {
 
 /** 按章分组，章和条都照服务给的稿件先后。 */
 function chaptersIn(all: readonly Finding[]) {
-  const groups = new Map<Finding["chapter"], Finding[]>();
+  const groups = new Map<string, [Finding["chapter"], Finding[]]>();
   for (const one of all) {
-    const group = groups.get(one.chapter);
-    if (group) group.push(one);
-    else groups.set(one.chapter, [one]);
+    // 没有章号的分两种：第一章以前的，和没能定位的。
+    const key = one.chapter ?? (one.seen ? "front" : "lost");
+    const group = groups.get(key);
+    if (group) group[1].push(one);
+    else groups.set(key, [one.chapter, [one]]);
   }
-  return [...groups];
+  return [...groups.values()];
 }
 
 const ENDS = /[。！？]/;
@@ -185,7 +190,7 @@ export function Row({
   const { id: book, manuscript } = useStore(session.book);
   const [busy, setBusy] = useState(false);
   const { seen, mark, mark_state: state } = finding;
-  const jump = () => seen && void app.showPlace(book, seen.at);
+  const jump = () => seen && void app.showPlace(book, seen.at, seen.quote);
 
   /** 处置和在稿件页里是同一件事：读出那条批注，走批注那一套。 */
   const dispose = async (to: MarkState) => {

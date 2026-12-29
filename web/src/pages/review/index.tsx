@@ -61,7 +61,10 @@ export function Page({ session }: { session: Session }) {
       />
       {act.state === "unsure" && (
         <p role="alert">
-          刚才那一步还不知道办成没有。上面的提示里可以查一下结果。
+          刚才那一步还不知道办成没有。
+          <button type="button" onClick={() => act.check()}>
+            查一下
+          </button>
           <button type="button" onClick={() => act.drop()}>
             不查了
           </button>

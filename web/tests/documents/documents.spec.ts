@@ -818,7 +818,7 @@ test("“跳到原文”到稿件里那一处；重新装入以后，开着的�
   await button(page, "跳到原文").click();
   await expect
     .poll(() => page.evaluate(() => getSelection()?.toString()))
-    .toBe("河水比去");
+    .toBe("船要绕到对岸才能靠");
   await page.reload();
   await open(page);
   await expect(para(page)).toHaveValue("另一篇。");

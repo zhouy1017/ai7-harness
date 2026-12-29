@@ -7,6 +7,7 @@ import type { TaskId } from "../../generated/TaskId";
 import type { TaskState } from "../../generated/TaskState";
 import { gapWords, TASK_ACTIONS, TASK_STATES } from "../../features/why/words";
 import { useApp, useRead } from "../../shell/context";
+import { ReadFailed } from "../../shell/pieces";
 import { useLatest } from "../../shell/tasks";
 
 const STOPPED: readonly TaskState[] = [
@@ -23,8 +24,22 @@ export function TaskCard(props: {
   onOpen: (document: DocumentId, version: number) => void;
 }) {
   const { book, task } = props;
-  const { value } = useRead({ name: "tasks.one", params: { book, task } });
-  if (!value) return <div class="ai7-doc-card">正在开始…</div>;
+  const op = { name: "tasks.one", params: { book, task } } as const;
+  const { value, error } = useRead(op);
+  if (!value) {
+    return (
+      <div class="ai7-doc-card">
+        {error ? (
+          <>
+            <p>这个任务现在怎么样，没有读出来。</p>
+            <ReadFailed op={op} error={error} />
+          </>
+        ) : (
+          "正在开始…"
+        )}
+      </div>
+    );
+  }
   return <Card detail={value} {...props} />;
 }
 

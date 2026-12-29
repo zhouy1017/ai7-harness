@@ -38,6 +38,9 @@ const SETTLE_MS = 600;
 
 const STARTED = "补查开始了，在“进行中”里看得到。";
 
+const EARLIER =
+  "要看的那个任务是更早做完的，这里还没有摆出来。点“已完成”下面的“显示更多”，往后翻就看得到。";
+
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
   task: TaskSummary;
@@ -90,6 +93,8 @@ export function Page() {
   // 从别处点名过来的，翻到那一个；还没读到的，接着往后读。
   const wanted = route?.page === "tasks" && "task" in route && route.task;
   const found = useRef<object>(undefined);
+  /** 说过“在更早的里面”的那一次。 */
+  const earlier = useRef<object>(undefined);
   useEffect(() => {
     if (!wanted || !shown || found.current === route) return;
     const card = cardOf(wanted);
@@ -101,8 +106,18 @@ export function Page() {
       return;
     }
     // 只往后翻没完的两组：已完成的会越攒越多，不为找一个整个读一遍。
-    for (const { list, loadMore } of [lists.needs_editor, lists.running]) {
-      if (list?.more) loadMore();
+    const going = [lists.needs_editor, lists.running];
+    for (const { list, loadMore } of going) if (list?.more) loadMore();
+    const all = [...going, lists.finished].map(({ list }) => list);
+    // 各组都摆出来了还没有它：在更早做完的里面，说一声怎么找。
+    if (
+      all.every(Boolean) &&
+      !going.some(({ list }) => list!.more) &&
+      lists.finished.list!.more &&
+      earlier.current !== route
+    ) {
+      earlier.current = route!;
+      app.tell(EARLIER);
     }
   }, [route, shown, ...Object.values(lists).map(({ list }) => list)]);
 
@@ -254,7 +269,7 @@ export function Page() {
         <ReadFailed op={COUNTS} error={counts.error} />
       )}
       {GROUPS.map(([group, label, empty]) => {
-        const { list, error, loadMore } = lists[group];
+        const { list, error, again, loadMore } = lists[group];
         return (
           <Group
             key={group}
@@ -267,7 +282,9 @@ export function Page() {
             offline={offline}
             failed={
               error &&
-              !offline && <ReadFailed op={pageOf(group)} error={error} />
+              !offline && (
+                <ReadFailed op={pageOf(group)} error={error} again={again} />
+              )
             }
           >
             {rowsOf(group).map((one) => (

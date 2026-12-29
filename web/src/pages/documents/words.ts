@@ -68,6 +68,9 @@ export const AFFECTED: Record<AffectedWhy, string> = {
   chapter_changed: "依据的那一章内容有变",
 };
 
+/** 分数都按十分之一分记（第 159 条），画出来除以十：885 是 88.5 分。 */
+export const points = (tenths: number): string => String(tenths / 10);
+
 export const GRADES: Record<Grade, string> = {
   unfit: "不宜",
   weak: "薄弱",

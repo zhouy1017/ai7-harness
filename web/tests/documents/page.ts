@@ -49,7 +49,7 @@ export const body = (first: string): DocumentBody => ({
         {
           kind: "quote",
           text: "船要绕到对岸才能靠",
-          at: { paragraph: "first-p0" as never, start: 0, end: 4 },
+          at: { paragraph: "first-p1" as never, start: 0, end: 9 },
           verified: true,
         },
         { kind: "quote", text: "核不上的一句", at: null, verified: false },

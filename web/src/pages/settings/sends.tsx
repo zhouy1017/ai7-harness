@@ -70,6 +70,15 @@ export function Sends({ settings }: { settings: Settings }) {
           </select>
         </label>
       )}
+      {book &&
+        (Object.keys(GROUPS) as TaskGroup[]).map((group) => (
+          <Missed
+            key={`${book} ${group}`}
+            book={book}
+            group={group}
+            after={null}
+          />
+        ))}
       {book && task && (
         <div key={`${book} ${task}`}>
           <Usage book={book} task={task} />
@@ -107,6 +116,36 @@ function Tasks({
         </optgroup>
       )}
       {value.next && <Tasks book={book} group={group} after={value.next} />}
+    </>
+  );
+}
+
+/** 下拉里摆不了话，这一组哪一页没读成、有几条读不出来，在下面说。 */
+function Missed({
+  book,
+  group,
+  after,
+}: {
+  book: BookId;
+  group: TaskGroup;
+  after: Cursor | null;
+}) {
+  const op = { name: "tasks.page", params: { book, group, after } } as const;
+  const { value, error } = useRead(op);
+  return (
+    <>
+      {error && (
+        <>
+          <p>“{GROUPS[group]}”的任务没有读全，上面列的可能少几个。</p>
+          <ReadFailed op={op} error={error} />
+        </>
+      )}
+      {!!value?.unreadable.length && (
+        <p class="ai7-attention">
+          “{GROUPS[group]}”里有 {value.unreadable.length} 个任务读不出来。
+        </p>
+      )}
+      {value?.next && <Missed book={book} group={group} after={value.next} />}
     </>
   );
 }

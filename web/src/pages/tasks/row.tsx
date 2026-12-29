@@ -214,7 +214,11 @@ function Detail({ task }: { task: TaskSummary }) {
         <p key={nth}>{productLine(one)}</p>
       ))}
       <h5>用了多少</h5>
-      <Usage book={task.book} task={task.task} />
+      <Usage
+        book={task.book}
+        task={task.task}
+        step={`${task.state} ${task.steps.done} ${task.changed_at}`}
+      />
     </div>
   );
 }
