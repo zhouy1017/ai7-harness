@@ -10,11 +10,13 @@ import { useApp } from "../../shell/context";
 import { useLatest } from "../../shell/tasks";
 import {
   gapWords,
+  stateWords,
   stoppedWords,
   TASK_ACTIONS,
-  TASK_STATES,
 } from "../../features/why/words";
 import type { Session } from "../manuscript/session";
+import { useAskRestored } from "../tasks/restored";
+import { useSameLibrary } from "../tasks/starts";
 import { timeOf } from "../versions/state";
 import type { Act } from "./act";
 import {
@@ -90,6 +92,17 @@ export function Head(props: Props) {
   );
 }
 
+/** 几月几日。不是今年的带上年份。 */
+function dayOf(seconds: number): string {
+  const at = new Date(seconds * 1000);
+  const year = at.getFullYear() !== new Date().getFullYear();
+  return at.toLocaleDateString("zh-CN", {
+    ...(year && { year: "numeric" }),
+    month: "long",
+    day: "numeric",
+  });
+}
+
 function Segments({
   chapters,
   now,
@@ -103,7 +116,11 @@ function Segments({
   if (all.length === 0) return null;
   const few = all.length <= 16;
   return (
-    <ol class="ai7-segments" aria-label="各章进度">
+    <ol
+      class="ai7-segments"
+      data-many={few ? undefined : ""}
+      aria-label="各章进度"
+    >
       {all.map((chapter, nth) => {
         const state = chapterState(chapter);
         const word =
@@ -179,7 +196,7 @@ function Running({
     at("正在审", now) ||
     at("停在", stopped) ||
     at("上一次看是停在", before) ||
-    TASK_STATES[state];
+    stateWords(task);
   const [sure, setSure] = useState(false);
   const change = (
     kind:
@@ -199,10 +216,13 @@ function Running({
       () => setSure(false),
     );
   };
+  const goingOn = useAskRestored();
+  const goOn = (kind: "continue" | "continue_now") =>
+    goingOn.ask({ book, task: id, read: task }, () => change(kind));
   const toTasks = () => app.go({ page: "tasks", task: id });
   const DO: Record<TaskAction, () => void> = {
-    continue: () => change("continue"),
-    continue_now: () => change("continue_now"),
+    continue: () => goOn("continue"),
+    continue_now: () => goOn("continue_now"),
     cancel_plan: () => change("cancel_plan"),
     restore_plan: () => change("restore_plan"),
     cancel: () => setSure(true),
@@ -221,9 +241,14 @@ function Running({
           {progressWords(chapters)} · {where}
         </h2>
         <span class="ai7-pill" data-state={state}>
-          {TASK_STATES[state]}
+          {stateWords(task)}
         </span>
       </div>
+      {finished && (
+        <p>
+          上次：{task.title}，{dayOf(task.changed_at)}。
+        </p>
+      )}
       <Say got={chapters} of="chapters" quiet />
       <Segments chapters={chapters} now={now} stopped={stopped} />
       {halted && <Say got={orders} of="orders" />}
@@ -263,21 +288,41 @@ function Running({
           </button>
         ))}
       </div>
+      {goingOn.box}
       {sure && (
-        <p role="group" aria-label="确认取消">
-          取消以后，这个任务不再往下做；已经查出来的照样留着。
-          <button
-            type="button"
-            disabled={act.state !== "idle"}
-            onClick={() => change("cancel")}
-          >
-            确定取消任务
-          </button>
-          <button type="button" onClick={() => setSure(false)}>
-            不取消
-          </button>
-        </p>
+        <Cancel
+          busy={act.state !== "idle"}
+          onSure={() => change("cancel")}
+          onClose={() => setSure(false)}
+        />
       )}
     </>
+  );
+}
+
+/** 取消以前问一声。开着的时候换过书库的，看过现在的样子再点才算。 */
+function Cancel({
+  busy,
+  onSure,
+  onClose,
+}: {
+  busy: boolean;
+  onSure: () => void;
+  onClose: () => void;
+}) {
+  const { same, why } = useSameLibrary(
+    "没有取消。看看任务现在的样子，要取消就再点一次。",
+  );
+  return (
+    <p role="group" aria-label="确认取消">
+      取消以后，这个任务不再往下做；已经查出来的照样留着。正在发的请求可能照样计费。
+      {why}
+      <button type="button" disabled={busy} onClick={() => same() && onSure()}>
+        确定取消任务
+      </button>
+      <button type="button" onClick={onClose}>
+        不取消
+      </button>
+    </p>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { BookId } from "../../generated/BookId";
 import type { ReadBooks } from "../../generated/ReadBooks";
 import type { TaskId } from "../../generated/TaskId";
@@ -15,7 +15,9 @@ function amount({ kind, sum, unreported }: UsageTotal): string {
   if (sum === null) return "未知";
   const text =
     kind === "elapsed_ms"
-      ? `${number(Math.round(sum / 1000))} 秒`
+      ? sum < 1000
+        ? "不到 1 秒"
+        : `${number(Math.round(sum / 1000))} 秒`
       : number(sum);
   return unreported
     ? `${text}（另有 ${unreported} 次没有报，没算在里面）`
@@ -23,8 +25,24 @@ function amount({ kind, sum, unreported }: UsageTotal): string {
 }
 
 /** 一个任务的，或者整本书的用量和防重。只给人看。 */
-export function Usage({ book, task }: { book: BookId; task: TaskId | null }) {
+export function Usage({
+  book,
+  task,
+  step,
+}: {
+  book: BookId;
+  task: TaskId | null;
+  /** 任务走到了哪一步。往下走一步，服务只推来那一行，用量要自己去重读。 */
+  step?: string;
+}) {
+  const { cache } = useApp();
   const op = { name: "tasks.usage", params: { book, task } } as const;
+  const seen = useRef(step);
+  useEffect(() => {
+    if (seen.current === step) return;
+    seen.current = step;
+    cache.check(op);
+  }, [step]);
   const { value, error } = useRead(op);
   if (!value) {
     return error ? <ReadFailed op={op} error={error} /> : <p>正在读用量…</p>;
@@ -63,13 +81,16 @@ const ALL_BOOKS: Omit<ReadBooks, "after"> = {
   shelf: "in_use",
 };
 
+/** 书目的头一页。任务页上别处也看它，只问一次。 */
+export const BOOKS = {
+  name: "library.books",
+  params: { ...ALL_BOOKS, after: null },
+} as const;
+
 /** 按书看用量。 */
 export function BookUsage() {
   const { client } = useApp();
-  const op = {
-    name: "library.books",
-    params: { ...ALL_BOOKS, after: null },
-  } as const;
+  const op = BOOKS;
   const { whole, error } = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );
