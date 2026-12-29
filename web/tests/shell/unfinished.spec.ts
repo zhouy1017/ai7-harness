@@ -132,6 +132,43 @@ test("跳回稿件：选中那几个字，书没开着的先打开", async ({ pa
   expect(at).toContain("渡口的灯");
 });
 
+test("跳回稿件，那几个字对不上了：说一句，不选中现在的字", async ({ page }) => {
+  const show = (at: object, quote?: string) =>
+    page.evaluate(
+      ([at, quote]) =>
+        window.app.showPlace("first" as never, at as never, quote),
+      [at, quote] as const,
+    );
+  const alert = page.getByRole("alert");
+  const nth = (at: number) => editor(page).locator("p").nth(at);
+  const at = { paragraph: "first-p200", start: 4, end: 6 };
+  const text = await nth(200).innerText();
+
+  // 对得上的照旧选中，什么也不说。
+  await show(at, text.slice(4, 6));
+  await expect.poll(() => chosen(page)).toBe(text.slice(4, 6));
+  await expect(alert).toBeHidden();
+
+  // 字改过了：到那一段，不选中。
+  await show({ ...at, paragraph: "first-p100" }, "原先的字");
+  await expect(alert).toContainText("原来的那几个字已经改过了");
+  await expect(nth(100)).toBeInViewport();
+  expect(await chosen(page)).toBe("");
+  await alert.getByRole("button", { name: "知道了" }).click();
+
+  // 没有给引文的，段变短了也认得出。
+  await show({ paragraph: "first-p200", start: 900, end: 902 });
+  await expect(alert).toContainText("原来的那几个字已经改过了");
+  await expect(nth(200)).toBeInViewport();
+  await alert.getByRole("button", { name: "知道了" }).click();
+
+  // 整段没了：说清楚，光标留在原处。
+  await show({ paragraph: "没有这一段", start: 0, end: 2 }, "原先");
+  await expect(alert).toContainText("原来的那一段已经不在稿件里了");
+  await expect(nth(200)).toBeInViewport();
+  expect(await chosen(page)).toBe("");
+});
+
 test("正看着旧版时跳回稿件：先回到现在，再选中那几个字", async ({ page }) => {
   await page.goto("/tests/versions/page.html");
   await expect(status(page)).toHaveText("已保存");
