@@ -27,6 +27,12 @@ def env_for(task_id: str) -> dict:
     return env
 
 
+def stamp() -> str:
+    """现在是哪个提交、工作区干不干净。日志首尾各写一次，不用人手补。"""
+    dirty = g.git("status", "--porcelain").splitlines()
+    return f"提交 {g.git('rev-parse', 'HEAD').strip()}，工作区" + (f"有 {len(dirty)} 处没提交" if dirty else "干净")
+
+
 def run(cmd: str, env: dict, log) -> tuple[int, str]:
     bash = shutil.which("bash")
     if not bash:
@@ -143,6 +149,7 @@ def main() -> int:
     env = env_for(task["id"])
     log_path = d / "verify.log"
     with log_path.open("w", encoding="utf-8") as log:
+        log.write(f"开始：{stamp()}\n")
         for cmd in static_checks(sorted(g.changed_files())):
             code, out = run(cmd, env, log)
             if code:
@@ -161,6 +168,7 @@ def main() -> int:
                     return 3
                 return 1
             fails.pop(cmd, None)
+        log.write(f"全部通过：{stamp()}\n")
     state_file.write_text("{}", encoding="utf-8")
     print(f"[通过] {task['id']} 越界、静态检查、验收全部通过")
     return 0
