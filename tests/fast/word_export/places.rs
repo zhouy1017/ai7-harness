@@ -355,6 +355,7 @@ fn of_two_equal_comments_the_deleted_one_goes() {
     // 只回复后一条：回复圈着后一条的字。
     let mut book = open(&body, &parts, AsMarks);
     book.marks[1].replies.push(Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "核过了。".into(),
         at: AT,
@@ -697,6 +698,7 @@ fn a_reply_keeps_its_own_time_and_files_show_local_time() {
     (mark.at, mark.replies) = (
         AT - 1000,
         vec![Reply {
+            id: ai7_protocol::ids::ReplyId::random(),
             author: "编辑".into(),
             body: "核过了。".into(),
             at: AT - 500,

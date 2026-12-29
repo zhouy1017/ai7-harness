@@ -16,7 +16,7 @@ use ai7_docx::{
     export::{self, Which, comment_digest},
     import::{
         Annotation, Concealed, Exported, MAX_FILE_MB, Manuscript, NoSuchParagraph, Preview,
-        Suggestion,
+        Suggestion, old_reply, own_mark, without_code,
     },
     model::{self, Document, Laid, PARSER},
 };
@@ -39,7 +39,7 @@ use ai7_protocol::{
     },
     ids::{
         BookId, BundleId, ChapterId, DecisionId, ImportId, ManuscriptId, MarkId, ParagraphId,
-        ReplyId, RoundId, SourceId, VersionId,
+        RoundId, SourceId, VersionId,
     },
     message::{Area, PartitionVersion},
     ops::{
@@ -282,13 +282,6 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
     }
     preview.mark_own(&ledger, comment_digest);
     Ok(())
-}
-
-/// 去掉导出时加在批注末尾的短号，如“〔12〕”。没有就是空的。
-fn without_code(text: &str) -> Option<&str> {
-    let (body, code) = text.strip_suffix('〕')?.rsplit_once('〔')?;
-    let number = !code.is_empty() && code.bytes().all(|one| one.is_ascii_digit());
-    number.then_some(body)
 }
 
 /// 全部里头的一页。游标是从第几个接着取。
@@ -745,37 +738,52 @@ impl Draft {
 
     fn comment(&mut self, clock: &Connection, nth: u32, one: Annotation, laid: &[Laid]) {
         let at = seconds(clock, one.at.as_deref());
-        // 从这里导出去的不是作者的话，算编辑自己的；末尾的短号是写文件时加的，再导出会有新的。
-        let (source, body, which) = if one.own {
-            let body = without_code(&one.body).unwrap_or(&one.body).to_owned();
-            (MarkSource::Editor, body, None)
-        } else {
-            let author = MarkSource::Author { name: one.author };
-            (author, one.body, Some(Which::Comment(nth)))
+        let author = MarkSource::Author {
+            name: one.author.clone(),
         };
-        let own = one.own;
-        let replies = one.replies.into_iter().map(|reply| export::Reply {
-            at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
-            author: reply.author,
-            // 自己那条下面的回复，再导出时跟着它重写一遍，又添一个短号，所以旧的也去掉。作者的批注留在原件里
-            // 不重写，导出时连回复一字不差才认得是原来那一条，去掉了整份都导不出去；这样的不会再添短号。
-            body: match without_code(&reply.body) {
-                Some(body) if own && reply.own => body.to_owned(),
-                _ => reply.body,
-            },
-        });
-        let mark = export::Mark {
-            body: Some(body),
-            source,
-            replies: replies.collect(),
+        let mut mark = export::Mark {
+            body: Some(one.body.clone()),
+            source: author,
+            replies: one
+                .replies
+                .iter()
+                .map(|reply| export::Reply {
+                    id: old_reply(self.source.id, reply.comment),
+                    at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
+                    author: reply.author.clone(),
+                    body: reply.body.clone(),
+                })
+                .collect(),
             ..self.bare(MarkKind::Comment, one.paragraph, (one.start, one.end))
         };
+        // 早先导入时加的说明，说的是作者改了什么，还是说明：短号去掉了再记编号，导出时才认得出是说明，
+        // 不是作者自己写了一样的话。
+        let told = one.told().filter(|_| one.own);
+        if let Some(said) = told {
+            mark.body = Some(said.to_owned());
+        }
+        // 照原件里的那一条算，不照下面改过的算。
+        let mut from = Some(imported(Which::Comment(nth), &mark, &laid[one.paragraph]));
+        // 从这里导出去的，末尾的短号是写文件时加的，不是批注里的话：再写一遍会有新的，留在原件里不重写的，
+        // 导出时不看短号也认得出。除了说明，别的不是作者的话，算编辑自己的。
+        if one.own && told.is_none() {
+            mark.body = Some(without_code(&one.body).unwrap_or(&one.body).to_owned());
+            mark.source = MarkSource::Editor;
+            from = None;
+            // 没有导入编号，编辑改写过，导出时就靠这个号认它是原件里的哪一条。
+            mark.id = own_mark(self.source.id, nth as usize);
+        }
+        for (reply, read) in mark.replies.iter_mut().zip(&one.replies) {
+            if let Some(body) = without_code(&read.body).filter(|_| read.own) {
+                reply.body = body.to_owned();
+            }
+        }
         let id = mark.id;
         // 预览里回复也算一条，这里跟着算：导进来的不会比看到的少。
         self.receipt.comments += mark.replies.len() as u32;
         for reply in &mark.replies {
             self.changes.push(MarkChange::Reply(ai7_marks::Reply {
-                id: ReplyId::random().to_string(),
+                id: reply.id.to_string(),
                 mark: id,
                 author: reply.author.clone(),
                 body: reply.body.clone(),
@@ -792,8 +800,7 @@ impl Draft {
                 at,
             }));
         }
-        let imported = which.map(|which| imported(which, &mark, &laid[one.paragraph]));
-        self.add(mark, imported, Vec::new(), at);
+        self.add(mark, from, Vec::new(), at);
         match one.part_of {
             Some((1, _)) => {
                 self.receipt.comments += 1;

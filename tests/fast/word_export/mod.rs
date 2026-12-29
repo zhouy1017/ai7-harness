@@ -1,21 +1,32 @@
 //! Word 导出的验收。核对用 [`reader`] 自己的读法，不用产品的导入器自证。
 
 mod again;
+mod away;
 mod book;
 mod boxes;
+pub mod dice;
 mod edits;
+mod hidden;
+mod layers;
 pub mod library;
 pub mod make;
 mod marks;
 mod moved;
+mod parted;
 mod places;
 mod quiet;
 mod random;
 pub mod reader;
 mod refusals;
+pub mod returned;
 mod round_trip;
+pub mod said;
 mod stuck;
+mod tables;
+mod thrice;
+mod toggle;
 mod twins;
+pub mod veils;
 
 pub use book::{AT, Book};
 

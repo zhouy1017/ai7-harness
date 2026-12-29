@@ -36,13 +36,13 @@ use ai7_protocol::{
         marks::{MarkKind, MarkSource},
     },
 };
-use ai7_text::{TextRange, clusters, fingerprint};
+use ai7_text::{TextRange, clusters, fingerprint, utf16_len};
 
 use super::{
     Blocked, BlockedWhy, Failed, Imported, Mark, Origin, Request, Which, marks::signed,
     plan::in_order,
 };
-use crate::import::{Manuscript, Suggestion};
+use crate::import::{HiddenWhy, Manuscript, Suggestion};
 
 /// 原件里的全部锚点，按先后。
 #[derive(Default)]
@@ -1785,7 +1785,7 @@ impl Imported {
             place: (from.part, from.number, from.piece),
             range: (mark.start, mark.end),
             author,
-            words: words(mark),
+            words: worded(mark),
             replies: mark
                 .replies
                 .iter()
@@ -1800,7 +1800,7 @@ impl Imported {
 }
 
 /// 建议换上的字，或者批注的话。
-fn words(mark: &Mark) -> &str {
+fn worded(mark: &Mark) -> &str {
     let words = match mark.kind {
         MarkKind::Suggestion => &mark.replacement,
         _ => &mark.body,
@@ -1876,25 +1876,47 @@ pub(super) fn originals(
         if signed(name) != signed(born.author) {
             return refuse("署名和导入编号指着的那一条不一样");
         }
-        if imported.digest != born.digest() {
+        // 收稿时对得上本机导出账的说明，书库里不带短号，导入编号也照不带短号的记。照原文记的，写的哪怕
+        // 正好是那几句话，也是作者自己的批注。
+        let told = || match born.suggestion {
+            true => None,
+            false => base.comments[at].told(),
+        };
+        let words = match imported.digest == born.digest() {
+            true => Some(born.words),
+            false => told().filter(|&words| {
+                let replies = born.replies.clone();
+                let ours = Born {
+                    words,
+                    replies,
+                    ..born
+                };
+                imported.digest == ours.digest()
+            }),
+        };
+        let Some(words) = words else {
             return refuse("导入时的种类、位置或内容和导入编号指着的那一条不一样");
-        }
+        };
         let kind = match born.suggestion {
             true => MarkKind::Suggestion,
             false => MarkKind::Comment,
         };
-        all.push((mark.kind == kind && words(mark) == born.words).then_some(at));
+        all.push((mark.kind == kind && worded(mark) == words).then_some(at));
     }
     Ok(all)
 }
 
-/// 作者只动了半个字的建议，确认导入时补成了整个字：同一个字里他动的另外几处也并在里面，
-/// 编号记的是头一处。`mark` 要是原件第 `nth` 条建议这样补来的，给出它换掉哪里、换成什么。
-pub(super) fn widened(base: &Manuscript, mark: &Mark, nth: usize) -> Option<(TextRange, String)> {
-    let which = mark.imported.map(|one| one.which);
-    if which != Some(Which::Suggestion(nth as u32)) {
-        return None;
-    }
+/// 确认导入时补成了整个字的一条建议。
+pub(super) struct Whole {
+    pub range: TextRange,
+    pub words: String,
+    /// `words` 里藏着的几处：起、止（UTF-16 码元）和怎么藏的。
+    pub hidden: Vec<(u32, u32, HiddenWhy)>,
+}
+
+/// 原件第 `nth` 条建议，确认导入时存成什么：作者只动了半个字的，补成整个字；同一个字里他动的
+/// 另外几处也并在里面。
+pub(super) fn whole(base: &Manuscript, nth: usize) -> Option<Whole> {
     let first = &base.suggestions[nth];
     let text = &base.paragraphs[first.paragraph].text;
     let whole = |one: &Suggestion| {
@@ -1910,21 +1932,51 @@ pub(super) fn widened(base: &Manuscript, mark: &Mark, nth: usize) -> Option<(Tex
         }
         range
     };
-    let mut range = whole(first);
-    let mut words = String::new();
-    let mut from = range.start;
+    let mut out = Whole {
+        range: whole(first),
+        words: String::new(),
+        hidden: Vec::new(),
+    };
+    // 没有动的一截，连它里面藏着的。
+    let keep = |out: &mut Whole, from: u32, to: u32| {
+        let at = utf16_len(&out.words);
+        out.words += TextRange::new(from, to).slice(text).ok()?;
+        let mine = base.hidden.iter();
+        let mine = mine.filter(|one| one.paragraph == first.paragraph);
+        out.hidden.extend(mine.filter_map(|one| {
+            let (start, end) = (one.start.max(from), one.end.min(to));
+            (start < end).then(|| (at + start - from, at + end - from, one.why))
+        }));
+        Some(())
+    };
+    let mut from = out.range.start;
     for (more, one) in base.suggestions[nth..].iter().enumerate() {
         let near = (one.paragraph, &one.author) == (first.paragraph, &first.author);
-        if more > 0 && !(near && (from..range.end).contains(&one.start)) {
+        if more > 0 && !(near && (from..out.range.end).contains(&one.start)) {
             break;
         }
-        range.end = whole(one).end;
-        words += TextRange::new(from, one.start).slice(text).ok()?;
-        words += &one.replacement;
+        out.range.end = whole(one).end;
+        keep(&mut out, from, one.start)?;
+        let at = utf16_len(&out.words);
+        let hidden = one.hidden.iter();
+        out.hidden
+            .extend(hidden.map(|one| (at + one.0, at + one.1, one.2)));
+        out.words += &one.replacement;
         from = one.end;
     }
-    words += TextRange::new(from, range.end).slice(text).ok()?;
-    (mark.replacement.as_deref() == Some(&*words)).then_some((range, words))
+    let end = out.range.end;
+    keep(&mut out, from, end)?;
+    Some(out)
+}
+
+/// `mark` 要是原件第 `nth` 条建议补成整个字来的，给出它换掉哪里、换成什么。编号记的是头一处。
+pub(super) fn widened(base: &Manuscript, mark: &Mark, nth: usize) -> Option<(TextRange, String)> {
+    let which = mark.imported.map(|one| one.which);
+    if which != Some(Which::Suggestion(nth as u32)) {
+        return None;
+    }
+    let whole = whole(base, nth)?;
+    (mark.replacement.as_deref() == Some(&*whole.words)).then_some((whole.range, whole.words))
 }
 
 #[cfg(test)]

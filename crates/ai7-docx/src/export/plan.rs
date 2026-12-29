@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_text::{diff, utf16_len};
 
+use super::veil::{Coded, Veil};
+
 /// 编辑这一层。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ed {
@@ -50,6 +52,12 @@ pub(super) struct Item {
     pub sg: Option<Sg>,
     /// 现稿里在哪儿。删掉的没有。
     pub at: Option<At>,
+    /// 新写的字该不该藏、怎么藏。
+    pub veil: Veil,
+    /// 新写的字是从原件的哪个 run 搬来的，格式照它的。认不出的没有。
+    pub look: Option<u32>,
+    /// 那里的哪一个字。作者插的、稿件里没有的字没有。
+    pub from: Option<u32>,
 }
 
 impl Item {
@@ -59,6 +67,9 @@ impl Item {
             ed,
             sg: None,
             at: None,
+            veil: None,
+            look: None,
+            from: None,
         }
     }
 }
@@ -69,6 +80,7 @@ impl Item {
 pub(super) struct Old {
     pub tok: u32,
     pub letter: Option<char>,
+    pub veil: Veil,
     pub home: usize,
 }
 
@@ -77,6 +89,7 @@ pub(super) struct Old {
 pub(super) struct New {
     pub what: Fresh,
     pub at: At,
+    pub veil: Veil,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,13 +231,14 @@ fn orderly(all: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 /// 两边配上的，按先后。`stakes` 是不动的桩子，别的字只在桩子之间比。
 fn paired(old: &[Old], new: &[New], stakes: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut coded = Coded::default();
     let (mut one, mut two) = (0, 0);
     for (to_old, to_new) in stakes.into_iter().chain([(old.len(), new.len())]) {
         let left: Vec<(usize, char)> = (one..to_old)
-            .filter_map(|at| Some((at, old[at].letter?)))
+            .filter_map(|at| Some((at, coded.letter(old[at].letter?, old[at].veil))))
             .collect();
         let right: Vec<(usize, char)> = (two..to_new)
-            .filter_map(|at| Some((at, new[at].what.letter()?)))
+            .filter_map(|at| Some((at, coded.letter(new[at].what.letter()?, new[at].veil))))
             .collect();
         let letters = |all: &[(usize, char)]| all.iter().map(|one| one.1).collect::<Vec<_>>();
         let (before, after) = (letters(&left), letters(&right));
@@ -339,6 +353,7 @@ pub(super) fn compare(
             };
             let mut item = Item::new(what, Ed::Inserted);
             item.at = Some(fresh.at);
+            item.veil = fresh.veil;
             items.push(item);
         }
         items.extend(gone.map(delete));
@@ -439,6 +454,7 @@ mod tests {
         all.map(|(at, one)| Old {
             tok: at as u32,
             letter: (one != '#').then_some(one),
+            veil: None,
             home: 0,
         })
         .collect()
@@ -455,6 +471,7 @@ mod tests {
                     one => Fresh::Char(one),
                 },
                 at: (0, 0),
+                veil: None,
             })
             .collect()
     }

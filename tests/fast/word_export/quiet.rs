@@ -46,6 +46,7 @@ fn book() -> Book {
     book.replace(0, "鼋鼍", "鼍鼋");
     book.suggest(2, "鼍", "亳").body = Some("麴".into());
     book.comment(0, "亳", "黥麴").replies = vec![Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "鼋".into(),
         body: "鼍".into(),
         at: AT,

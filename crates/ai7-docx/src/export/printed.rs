@@ -112,6 +112,7 @@ impl Debug for Built {
             .field("comments", &self.comments)
             .field("edits", &self.edits)
             .field("left_out", &self.left_out)
+            .field("unsaid", &self.unsaid.len())
             .field("lost", &self.lost)
             .finish()
     }

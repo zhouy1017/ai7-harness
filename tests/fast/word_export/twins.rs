@@ -5,7 +5,7 @@ use ai7_docx::{
     import::RevisionChoice::AsMarks,
 };
 use ai7_protocol::{
-    ids::{MarkId, ParagraphId},
+    ids::{MarkId, ParagraphId, ReplyId},
     ops::{
         manuscript::Part,
         marks::{MarkKind, MarkSource, MarkState},
@@ -269,6 +269,20 @@ fn a_wrong_number_is_refused_not_guessed() {
     }
 }
 
+/// 建议比批注多，建议的内容对不上：照样说清楚不导，不能去翻没有的批注。
+#[test]
+fn a_wrong_suggestion_is_refused_when_there_are_no_comments() {
+    let body = para(&format!("{}{}", run("船"), ins(1, "甲", &run("灯塔"))));
+    let mut book = Book::open(docx(&body, &[]), AsMarks);
+    book.marks[0].imported.as_mut().unwrap().digest[0] ^= 1;
+    for options in ALL {
+        let Err(Failed::Blocked(blocked)) = book.build(options) else {
+            panic!("没有拒绝");
+        };
+        assert_eq!(blocked.why, BlockedWhy::Imported);
+    }
+}
+
 #[test]
 fn what_an_editor_does_to_an_author_mark_is_no_wrong_number() {
     let ways: [fn(&mut Book); 9] = [
@@ -303,6 +317,7 @@ fn what_an_editor_does_to_an_author_mark_is_no_wrong_number() {
         },
         |book| {
             book.marks[3].replies.push(Reply {
+                id: ReplyId::random(),
                 author: "编辑".into(),
                 body: "核过了".into(),
                 at: AT,
@@ -535,6 +550,7 @@ fn the_import_digest_never_changes() {
         }
     };
     let reply = Reply {
+        id: ReplyId::random(),
         author: String::new(),
         body: "是".into(),
         at: AT,

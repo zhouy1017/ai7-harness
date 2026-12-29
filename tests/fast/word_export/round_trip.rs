@@ -142,6 +142,7 @@ fn every_other_fixture_is_either_refused_or_kept_as_it_was() {
             // 读不进来的原件，当作底本交给导出也只会被拒绝。
             let request = ai7_docx::export::Request {
                 original: &bytes,
+                source: ai7_protocol::ids::SourceId::random(),
                 parser: ai7_docx::model::PARSER,
                 choice: RevisionChoice::IntoText,
                 paragraphs: &[],
