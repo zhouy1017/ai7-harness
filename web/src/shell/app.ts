@@ -248,7 +248,8 @@ export class App {
   /** 叫各页把本机留着、没交上的草稿接着交，没去过的也叫。每页一次，还收着的等摆出来。 */
   #resend(): void {
     if (this.link.value.state !== "ready") return;
-    if (this.operations.system.value?.data !== "ready") return;
+    const { judged, system } = this.operations;
+    if (!judged.value || system.value?.data !== "ready") return;
     for (const [name, entry] of pagesToResend()) {
       if (this.#resent.has(name) || !this.offers(entry)) continue;
       this.#resent.add(name);
@@ -568,11 +569,7 @@ export class App {
         if (this.current) this.#voided.delete(this.current);
         this.makeRoom();
       }
-      void this.#lookAtData(!this.#connected).then(() => {
-        this.#resend();
-        // 书库打不打得开，这时才知道。
-        this.#askAgain();
-      });
+      void this.#settle(!this.#connected);
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
@@ -590,17 +587,19 @@ export class App {
    * 状态变了也没有通知。
    */
   async #lookAtData(first: boolean): Promise<void> {
-    const turn = this.#linked;
+    const live = this.#sameLink();
     await this.operations.sync(first);
     let missed = false;
     while (this.operations.system.value?.data === "preparing") {
       await this.client.read(RECENT_BOOKS).catch(() => (missed = true));
       await this.operations.sync();
-      // 又换了一个服务进程的，由接上的那一次去看。
-      if (turn !== this.#linked || this.link.value.state !== "ready") return;
+      if (!live()) return;
       if (this.operations.system.value?.data !== "preparing") break;
       await new Promise((resolve) => setTimeout(resolve, PREPARING_MS));
+      if (!live()) return;
     }
+    // 这一次没有读成，手里的是上一个服务的：不照它说书库打不打得开。
+    if (!live() || !this.operations.judged.value) return;
     // 等的时候没读成的，现在再读。
     if (missed && this.operations.system.value?.data !== "unavailable") {
       if (this.#saying) this.notice.set(undefined);
@@ -614,6 +613,32 @@ export class App {
       .catch((caught) => this.#tellUnread(toFailure(caught).error));
   }
 
+  /** 还是现在这次接上的没有。又断了、换了服务的，由接上的那一次接着做，旧的那一轮停下。 */
+  #sameLink(): () => boolean {
+    const turn = this.#linked;
+    return () => turn === this.#linked && this.link.value.state === "ready";
+  }
+
+  /**
+   * 接上以后做到数据说准了为止。状态没读成的隔一会儿再读：没说准以前，叫 AI 改这些事都不开始，
+   * 各页留着的草稿也不交。
+   */
+  async #settle(first: boolean): Promise<void> {
+    const live = this.#sameLink();
+    const { judged, system } = this.operations;
+    for (let nth = 0; ; nth += 1) {
+      await this.#lookAtData(first && nth === 0);
+      if (!live()) return;
+      const sure = judged.value && !!system.value;
+      if (sure) this.#resend();
+      // 书库打不打得开，这时才知道。
+      this.#askAgain();
+      if (sure) return;
+      await new Promise((resolve) => setTimeout(resolve, PREPARING_MS));
+      if (!live()) return;
+    }
+  }
+
   /** 眼前这条是不是 `#tellUnread` 摆的。 */
   get #saying(): boolean {
     const now = this.notice.value;
@@ -625,8 +650,11 @@ export class App {
     // 断开时没读成的，重新连上以后会再读。正问着关不关窗口的，不去盖掉。
     if (this.link.value.state !== "ready" || this.#leaving || this.#asked)
       return;
+    // 没等到回话的那件事还要能查：连按钮一起挪到后面，不拼进这一条。
     const now = this.notice.value;
-    const kept = this.#lasts(now) ? now!.text : "";
+    const doubt = !!now && now.buttons === this.#unsettled;
+    if (doubt) this.#setAside();
+    const kept = !doubt && this.#lasts(now) ? now!.text : "";
     const before = this.#saying ? this.#unread!.before : kept;
     // 书库没打开成的，服务不会再开第二次；被别的程序占着的，再读也是一样。都要重开软件。
     const shut = this.#shut;

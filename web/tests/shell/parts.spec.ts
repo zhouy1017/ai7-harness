@@ -802,6 +802,66 @@ test("各页补交本机留着的草稿：接上服务就叫，没去过也叫�
   expect(await resent()).toEqual(["library", "documents"]);
 });
 
+test("接上以后状态头一次没读成：读准以前不补交，读准了没去过的页也叫，只叫一次", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let fake: Window["fake"];
+    Object.defineProperty(window, "fake", {
+      configurable: true,
+      get: () => fake,
+      set: (now) => {
+        fake = now;
+        fake.data = { data: "unavailable", unlisted: null };
+      },
+    });
+  });
+  await page.goto(PARTS);
+  const resent = () => page.evaluate(() => window.resent);
+  await expect
+    .poll(() => page.evaluate(() => window.app.operations.system.value?.data))
+    .toBe("unavailable");
+  await page.evaluate(() => {
+    const { fake } = window;
+    fake.data = { data: "ready", unlisted: null };
+    fake.hold("system.status");
+    fake.disconnect();
+  });
+  const held = () =>
+    page.evaluate(() => {
+      const { app, fake } = window;
+      return (
+        app.link.value.state === "ready" &&
+        fake.calls.at(-1)?.op.name === "system.status"
+      );
+    });
+  await expect.poll(held).toBe(true);
+  await page.evaluate(() => window.app.showsUnfinished.set(true));
+  expect(await resent()).toEqual([]);
+  await page.evaluate(() => {
+    const { fake } = window;
+    let left = 1;
+    fake.on("system.status", () => {
+      if (left-- > 0) {
+        throw window.failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      }
+      return {
+        service_version: "0.0.0",
+        library_format: 1,
+        ...fake.data,
+        operations: [],
+      };
+    });
+    fake.release("system.status");
+  });
+  await expect.poll(resent).toEqual(["library", "documents"]);
+  await page.waitForTimeout(1500);
+  expect(await resent()).toEqual(["library", "documents"]);
+});
+
 test("书库打不开时不补交，打得开了再叫", async ({ page }) => {
   await page.addInitScript(() => {
     let fake: Window["fake"];

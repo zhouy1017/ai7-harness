@@ -213,3 +213,104 @@ test("这一处没有办法查的，不摆“查一下现在的情况”", async
   await expect(alert(page)).toContainText("还不知道刚才那件事办成了没有");
   await expect(button(page, "查一下现在的情况")).toHaveCount(0);
 });
+
+/** 状态从现在起一律超时，记下每次是什么时候问的。 */
+const statusFails = (page: Page) =>
+  page.evaluate(() => {
+    const asked: number[] = [];
+    Object.assign(window, { asked });
+    window.fake.on("system.status", () => {
+      asked.push(performance.now());
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  });
+
+test("还在打开时又断了一次：旧的那一轮停下，新接上的只有一串在问", async ({
+  page,
+}) => {
+  await openPreparing(page);
+  const before = await asked(page, "system.status");
+  await page.evaluate(() => window.fake.disconnect());
+  // 这一轮问过两次，正隔着一秒等下一次。
+  await expect
+    .poll(() => asked(page, "system.status"))
+    .toBeGreaterThanOrEqual(before + 2);
+  await statusFails(page);
+  await page.evaluate(() => window.fake.disconnect());
+  await page.waitForTimeout(4500);
+  const times = await page.evaluate(
+    () => (window as unknown as { asked: number[] }).asked,
+  );
+  // 接上那一下，找上次那本书的也会问一次，挨在一起。过了那一下，每次隔一秒。
+  const later = times.filter((one) => one - times[0]! > 800);
+  expect(later.length).toBeGreaterThan(2);
+  for (let nth = 1; nth < later.length; nth += 1) {
+    expect(later[nth]! - later[nth - 1]!).toBeGreaterThan(900);
+  }
+});
+
+test("重连后才知道书库打不开：没等到回话的那件事还在，还能查", async ({
+  page,
+}) => {
+  await createThenDrop(page);
+  await expect(button(page, "查一下现在的情况")).toBeVisible();
+  await page.evaluate(() => {
+    const { fake, failure } = window;
+    let left = 1;
+    fake.on("system.status", () => {
+      if (left-- > 0) {
+        throw failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      }
+      return {
+        service_version: "0.0.0",
+        library_format: 1,
+        data: "unavailable" as const,
+        unlisted: null,
+        operations: [],
+      };
+    });
+    fake.on("library.books", () => {
+      throw failure(
+        { code: "STORAGE_FAILED", reason: { kind: "upgrade_failed" } },
+        { next: "restart_app" },
+      );
+    });
+    fake.disconnect();
+  });
+  const notices = page.locator(".ai7-notice");
+  await expect(notices.getByText("换成新格式时没有做成")).toHaveCount(1);
+  await expect(notices.getByText("还不知道刚才那件事办成了没有")).toHaveCount(
+    1,
+  );
+  await button(page, "查一下现在的情况").click();
+  await expect.poll(() => asked(page, "library.book")).toBeGreaterThan(0);
+  expect(await asked(page, "library.create_book")).toBe(1);
+});
+
+test("书库打不开，重连后状态一直读不成：不照旧的再说一遍，不挤掉新的提示", async ({
+  page,
+}) => {
+  await openPreparing(page);
+  await page.evaluate(() => {
+    window.fake.data = { data: "unavailable", unlisted: null };
+  });
+  await expect(alert(page)).toContainText("换成新格式时没有做成");
+  await statusFails(page);
+  await page.evaluate(() => window.fake.disconnect());
+  await expect
+    .poll(() => page.evaluate(() => window.app.link.value.state))
+    .toBe("ready");
+  // 刚接上，找上次那本书时会说一次。
+  await page.waitForTimeout(600);
+  await page.evaluate(() => void window.app.tell("另一件事的话"));
+  const books = await asked(page, "library.books");
+  await page.waitForTimeout(2500);
+  await expect(alert(page)).toContainText("另一件事的话");
+  expect(await asked(page, "library.books")).toBe(books);
+});
