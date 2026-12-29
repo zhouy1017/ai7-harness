@@ -782,10 +782,15 @@ test.describe("问着的时候没存的没有了：存成了才说都存好了�
       IDBFactory.prototype.open = () => {
         throw new Error("这时读不出来");
       };
-      setTimeout(() => (IDBFactory.prototype.open = real), 3000);
+      Object.assign(window, {
+        readable: () => (IDBFactory.prototype.open = real) && undefined,
+      });
     });
     await page.reload();
     await expect(button(page, "再试一次")).toBeVisible();
+    await page.evaluate(() =>
+      (window as unknown as { readable: () => void }).readable(),
+    );
     await away(page);
     await button(page, "再试一次").click();
     await asking(page, "“找上次没存的字”那一步还没有做完");

@@ -108,7 +108,6 @@ class Service extends FakeService {
   late: Part | undefined;
   #onTheWay: { id: string; frame?: Uint8Array } | undefined;
   #deliver: (frame: Uint8Array) => void = () => {};
-  #down = false;
   #away: Away | undefined;
   #stopped = false;
 
@@ -484,11 +483,6 @@ class Service extends FakeService {
     this.disconnect();
   }
 
-  override disconnect(): void {
-    this.#down = true;
-    super.disconnect();
-  }
-
   override async connect(
     onFrame: (frame: Uint8Array) => void,
     onCloseAsked: () => void,
@@ -502,7 +496,6 @@ class Service extends FakeService {
         { next: "save_copy", scope: "service" },
       );
     }
-    this.#down = false;
     this.#deliver = onFrame;
     await super.connect((frame) => {
       const stamped = this.#stamped(frame);
@@ -516,14 +509,8 @@ class Service extends FakeService {
     }, onCloseAsked);
   }
 
-  /** 断开以后、接上以前，和真的壳一样，送不出去。 */
   override async send(frame: Uint8Array): Promise<void> {
-    if (this.#down) {
-      throw failure(
-        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
-        { next: "retry", retryable: true },
-      );
-    }
+    if (this.down) return super.send(frame);
     const text = new TextDecoder().decode(frame.subarray(4));
     const message = JSON.parse(text) as ClientMessage;
     if (message.type === "request") {

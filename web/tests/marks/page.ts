@@ -43,6 +43,8 @@ class Service extends FakeService {
   readonly added: unknown[] = [];
   /** 计数一律读不出来。地址带 `?broken` 时从一开始就是。 */
   countsBroken = location.search === "?broken";
+  /** 每份清单里读不出来的，只有编号。 */
+  unreadable: string[] = [];
   /** 按条件列整部稿件时一律读不出来。 */
   matchingBroken = false;
   /** 处置和改动一律说别处动过了。 */
@@ -142,7 +144,7 @@ class Service extends FakeService {
       const next = skip + 50 < found.length ? `${skip + 50}` : null;
       return {
         items: found.slice(skip, skip + 50).map((one) => this.#shown(one)),
-        unreadable: [],
+        unreadable: skip === 0 ? this.unreadable : [],
         next: next as never,
       };
     });

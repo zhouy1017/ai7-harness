@@ -917,6 +917,22 @@ test("字还没存好时点另一张卡片，底色不消失", async ({ page }) 
   await expect(here).toHaveText(["院子", "桂花", "院子"]);
 });
 
+for (const verb of ["接受", "拒绝"]) {
+  test(`批量${verb}：有读不出来的，说清楚有几条不在里面`, async ({ page }) => {
+    await open(page, [suggestion(1)]);
+    await page.evaluate(() => {
+      window.marksService.unreadable = ["bad-1", "bad-2"];
+    });
+    await press(page, "全书").click();
+    await press(page, `批量${verb}建议`).click();
+    const preview = rail(page).getByRole("region", { name: "批量处理" });
+    await expect(preview).toContainText(
+      "还有 2 条读不出来，也不在里面，这次不会动它们。",
+    );
+    await expect(preview.getByRole("listitem")).toHaveCount(1);
+  });
+}
+
 test("批量预览过期了会换成现在的", async ({ page }) => {
   await open(page, [suggestion(1), suggestion(2)]);
   await press(page, "全书").click();
