@@ -106,19 +106,20 @@ export const usePreview = (op: Extract<ReadOp, { name: "tasks.preview" }>) =>
   useNow<"tasks.preview">(op, true);
 
 /**
- * 编辑勾的时候眼前这一份是什么样：范围、线路、恢复回来的有几处、结果不明的是哪几次，和他自己选的 `chosen`。
- * 有一样变了，勾就不算。
+ * 读到的这一份是什么样，给 `useLook` 比：范围、线路、恢复回来的有几处、结果不明的是哪几次，和照它定下的
+ * `used`，比如改用的那一条，五样都比。还没读到的是空的。
  */
 export const lookOf = (
   preview: TaskPreview | undefined,
-  ...chosen: unknown[]
-): string =>
+  ...used: unknown[]
+): string | undefined =>
+  preview &&
   JSON.stringify([
-    preview?.review,
-    preview?.routes,
-    preview?.restored ?? 0,
-    preview?.unknown.map(({ attempt }) => attempt).sort(),
-    chosen,
+    preview.review,
+    preview.routes,
+    preview.restored ?? 0,
+    preview.unknown.map(({ attempt }) => attempt).sort(),
+    used,
   ]);
 
 type PagedOp = Extract<ReadOp, { params: { after: Cursor | null } }>;

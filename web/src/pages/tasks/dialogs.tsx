@@ -41,8 +41,16 @@ import {
   useTaskNow,
 } from "./now";
 import { isRestored, RESTORED, useSawRestored } from "./sawRestored";
-import { idOf, nameOf, OnlyThisTime } from "./routes";
-import { Blocked, jobOf, useAgreed, useSameLibrary, useStarts } from "./starts";
+import { idOf, nameOf, OnlyThisTime, useRoutesMoved } from "./routes";
+import {
+  Blocked,
+  jobOf,
+  useAgreed,
+  useLook,
+  useSameLibrary,
+  useStarts,
+  useTurns,
+} from "./starts";
 import { TIERS } from "./words";
 
 interface Props {
@@ -87,25 +95,32 @@ export function useRenewed(
 /**
  * 在已有的任务上改的几个框用的：重发哪几次、换还没做的哪几步、取消的是什么样的任务，都是照读到的定的。
  * 换过书库的，头一次点只说清楚（见 `useSameLibrary`）；`sure` 是那几份在换上来的书库里重新读过了，编辑照着
- * 再认一次，`ready` 才是真。认的是看着的 `seen`，变了要重新认。`version` 是任务现在什么样，给了的，开着的时候
- * 任务变了也要再认。
+ * 再认一次，`ready` 才是真。认的是看着的 `seen`，变了要重新认，变回来也要。`version` 是任务现在什么样，给了的，
+ * 开着的时候任务变了也要再认。`look` 见 `useLook`。
  */
 export function useLookedAgain(
   sure: boolean,
   not: string,
   still: string,
-  { seen = "", version = "" } = {},
+  {
+    seen = [],
+    version = "",
+    look = "",
+  }: {
+    seen?: readonly (string | undefined)[];
+    version?: string;
+    look?: string;
+  } = {},
 ) {
   const { same, says, swapped } = useSameLibrary(
     `${not}。选的都还在，看看现在的样子，要做就再点一次。`,
   );
   const { library } = useLibrary();
   const [opened] = useState(library);
-  const [agreedTo, setAgreedTo] = useState<string>();
   const [before] = useState(version);
   const changed = version !== before;
-  const now = `${library} ${version} ${seen}`;
-  const agreed = agreedTo === now;
+  const turns = useTurns([version, ...seen]);
+  const [agreed, agree] = useAgreed(`${library} ${turns} ${look}`);
   return {
     same,
     /** 换过书库了，下一次点先说清楚、不交。 */
@@ -121,9 +136,7 @@ export function useLookedAgain(
               type="checkbox"
               disabled={!sure}
               checked={agreed}
-              onChange={(event) =>
-                setAgreedTo(event.currentTarget.checked ? now : undefined)
-              }
+              onChange={(event) => agree(event.currentTarget.checked)}
             />{" "}
             {swapped ? "中间换过书库" : "任务刚才变了"}
             ，上面写的是现在的。我重新看过了，{still}
@@ -231,7 +244,10 @@ export function ResendDialog({
   }, [all]);
   const grown = first ? listed.filter((one) => !first.includes(one)).length : 0;
   const job = jobOf.resend(task.task);
-  const [agreed, agree] = useAgreed(job, listed);
+  const look = useLook({ job, manuscript: task.manuscript, attempts: listed }, [
+    all ? listed.join() : undefined,
+  ]);
+  const [agreed, agree] = useAgreed(look);
   const starts = useStarts();
   const before = starts.blocking(job, listed);
   /** 列着的里面，有重发过、没查清就不查了的。 */
@@ -240,7 +256,7 @@ export function ResendDialog({
     all && sure,
     "没有重发",
     "同意重发",
-    { seen: `${starts.drops(...listed)} ${listed.join()}` },
+    { look },
   );
   /** 不是头一次看着就能定的，另外勾一次。换过书库的，那一勾在 `asks` 里。 */
   const asksMore = !moved && (grown > 0 || dropped);
@@ -451,7 +467,12 @@ export function SwitchDialog({
     sure && found?.of === settings.value,
     "没有换模型",
     "还是改用它",
-    { seen: `${done}/${total} ${chosen}` },
+    {
+      seen: [
+        `${done}/${total} ${chosen}`,
+        picked && JSON.stringify(picked.route),
+      ],
+    },
   );
   const gone = library > 0 && sure && !current.actions.includes("switch_route");
   return (
@@ -574,9 +595,16 @@ export function FillDialog({
   const unknown = preview?.unknown ?? [];
   const listed = unknown.map(({ attempt }) => attempt);
   const before = useStarts().blocking(job, listed);
-  // 认的是看着的这一份，有一样变了就不算同意过。
-  const look = lookOf(preview, picked && idOf(picked), reread);
-  const [agreed, agree] = useAgreed(job, listed, look);
+  const choice = JSON.stringify([other, reread]);
+  const look = useLook({ job, manuscript: task.manuscript, attempts: listed }, [
+    choice,
+    lookOf(preview, picked),
+  ]);
+  const [agreed, agree] = useAgreed(look);
+  const routesMoved = useRoutesMoved(
+    choice,
+    preview && (picked ?? preview.routes),
+  );
   // 这一次实际走的线路；走同一条的几档合成一行。
   const lines = new Map<string, string[]>();
   for (const { tier, route } of preview?.routes ?? []) {
@@ -624,6 +652,7 @@ export function FillDialog({
               </li>
             ))}
           </ul>
+          {routesMoved}
           {(unset || !!lacking) && (
             <p>
               {lacking

@@ -174,6 +174,7 @@ export function useAct(book: BookId): Act {
             task,
           );
         }
+        startsOf(app).changing(made);
         mine.sent = true;
         setState("sending");
         setUnasked(false);

@@ -12,6 +12,7 @@ import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentKind } from "../../generated/DocumentKind";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { TaskId } from "../../generated/TaskId";
+import type { WriteOp } from "../../generated/WriteOp";
 import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import type { Notice } from "../../shell/nextStep";
@@ -36,6 +37,9 @@ export const jobOf = {
   /** 重发一个任务里结果不明的那几次。 */
   resend: (task: TaskId) => `resend ${task}`,
 };
+
+/** 接着做这部稿件上停下的一个任务。任务自己说不出是上面的哪一件，同一部稿件的都算。 */
+const goOn = (manuscript: ManuscriptId) => `continue ${manuscript}`;
 
 /** 没有等到回话以后，交它的那一处怎么接着办。 */
 interface Lost {
@@ -213,6 +217,8 @@ export class Starts {
   #all: readonly Start[] = [];
   /** 各件、各次外发，说过几次“不查了”。 */
   readonly #drops = new Map<string, number>();
+  /** 各件、各次外发，交出去过几笔。 */
+  readonly #handed = new Map<string, number>();
 
   constructor(private readonly app: App) {
     // 换过书库，拦着的那几件的话跟着变。
@@ -263,6 +269,37 @@ export class Starts {
     this.changed();
   }
 
+  /**
+   * 这一件、这几次外发，一共交出去过几笔，不管从哪个入口、有没有结果；接着做这部稿件上停下的任务也算。
+   * 说一次“不查了”再算一笔：那一笔可能花过钱，占着的时候勾的不知道。编辑勾过的只管一笔，多了就不算了。
+   */
+  handed(
+    job: string,
+    manuscript: ManuscriptId,
+    attempts: readonly AttemptId[],
+  ): number {
+    return [job, goOn(manuscript), ...attempts].reduce(
+      (sum, one) => sum + (this.#handed.get(one) ?? 0),
+      this.drops(job, ...attempts),
+    );
+  }
+
+  #hand(...of: readonly string[]): void {
+    for (const one of of) {
+      this.#handed.set(one, (this.#handed.get(one) ?? 0) + 1);
+    }
+    this.changed();
+  }
+
+  /** 在已有的任务上改什么，这就交出去。接着做的也花钱，记一笔；别的不记。 */
+  changing(op: WriteOp): void {
+    if (op.name !== "tasks.change") return;
+    const { manuscript, change } = op.params;
+    if (change.kind === "continue" || change.kind === "continue_now") {
+      this.#hand(goOn(manuscript));
+    }
+  }
+
   /** 没有等到回话的几件。 */
   get lost(): readonly Start[] {
     return this.#all.filter((one) => one.lost);
@@ -272,7 +309,7 @@ export class Starts {
   begin(job: Job, task: TaskId): Start {
     const start = new Start(this.app, this, job, task);
     this.#all = [...this.#all, start];
-    this.changed();
+    this.#hand(start.job, ...start.attempts);
     return start;
   }
 
@@ -358,20 +395,47 @@ export function useStarts(): Starts {
   return starts;
 }
 
+/** 这几样一共变过几次，只加不减：变回来也是又变了一次。空着的是正在读、还没有，不算变。 */
+export function useTurns(parts: readonly (string | undefined)[]): number {
+  const last = useRef<(string | undefined)[]>([]);
+  const turns = useRef(0);
+  const changed = parts.some((part, nth) => {
+    const before = last.current[nth];
+    return part !== undefined && before !== undefined && part !== before;
+  });
+  if (changed) turns.current += 1;
+  last.current = parts.map((part, nth) => part ?? last.current[nth]);
+  return turns.current;
+}
+
 /**
- * 勾没勾“同意重发”。认的是看着的 `attempts` 那几次；同样的一件、同样的几次又交过一笔、说了“不查了”的，
- * 哪怕还是那几次，也要重新勾。换过书库的、`more` 变了的也要。
+ * 编辑眼前的这一份，两种勾（同意重发、知道里面有从备份恢复的）都是给它打的，什么时候作废只在这里定。
+ * `parts` 是照着定的几样：编辑自己选的，和读到的。有一样变了、换过书库、同样的一件或者带着其中一次外发的
+ * 交出去过一笔，就是另一份了，勾要重新打，变回来也不算原来那一份。
  */
-export function useAgreed(
-  job: string,
-  attempts: readonly AttemptId[],
-  more = "",
-): [agreed: boolean, agree: (yes: boolean) => void] {
+export function useLook(
+  {
+    job,
+    manuscript,
+    attempts,
+  }: {
+    job: string;
+    manuscript: ManuscriptId;
+    attempts: readonly AttemptId[];
+  },
+  parts: readonly (string | undefined)[],
+): string {
   const library = libraryOf(useApp());
-  const drops = useStarts().drops(job, ...attempts);
-  const now = `${library} ${drops} ${[...attempts].sort().join()} ${more}`;
+  const handed = useStarts().handed(job, manuscript, attempts);
+  return `${library} ${handed} ${useTurns(parts)}`;
+}
+
+/** 一个勾。`look` 是眼前这一份，见 `useLook`。 */
+export function useAgreed(
+  look: string,
+): [agreed: boolean, agree: (yes: boolean) => void] {
   const [to, setTo] = useState<string>();
-  return [to === now, (yes) => setTo(yes ? now : undefined)];
+  return [to === look, (yes) => setTo(yes ? look : undefined)];
 }
 
 /** “不查了”。先说清楚是哪一件、可能花两份钱，编辑认了才算。 */

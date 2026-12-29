@@ -3341,3 +3341,176 @@ test("补查的框开着时换过书库，在开始钮上按住回车：只说�
   await start(page).click();
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
 });
+
+// ---- 一次勾只管一次交：变回来也要重新勾
+
+const tickBoth = async (page: Page) => {
+  for (const tick of ticks(page)) {
+    await expect(tick).not.toBeChecked();
+    await tick.check();
+  }
+  await expect(start(page)).toBeEnabled();
+};
+const noneTicked = async (page: Page) => {
+  for (const tick of ticks(page)) await expect(tick).not.toBeChecked();
+  await expect(start(page)).toBeDisabled();
+};
+/** 服务重启，预览重读回来。 */
+const restart = async (page: Page) => {
+  const before = (await calls(page, "tasks.preview")).length;
+  await page.evaluate(() => window.fake.disconnect());
+  await expect
+    .poll(async () => (await calls(page, "tasks.preview")).length)
+    .toBeGreaterThan(before);
+  await expect(ticks(page)[0]!).toBeEnabled();
+};
+
+test("补查勾好了，改用别的模型又改回照设置：两种勾都不自己回来，重新勾完只交一次", async ({
+  page,
+}) => {
+  await looks(page);
+  const box = await openFill(page);
+  await tickBoth(page);
+  const pick = box.getByRole("combobox");
+  await pick.selectOption({ index: 1 });
+  await noneTicked(page);
+  await pick.selectOption({ index: 0 });
+  await noneTicked(page);
+  await start(page).evaluate((button: HTMLButtonElement) => button.click());
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await tickBoth(page);
+  await start(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+});
+
+test("补查勾好了，以前的结论怎么办改了又改回：两种勾都不自己回来", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+    fake.on("tasks.preview", () => ({
+      ...now,
+      review: { ...now.review!, major: true },
+      restored: 1,
+    }));
+  });
+  const box = await openFill(page);
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await tickBoth(page);
+  await box.getByRole("radio", { name: /沿用以前的/ }).check();
+  await noneTicked(page);
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await noneTicked(page);
+});
+
+test("补查勾好了，要补的从 2 处变成 7 处又变回 2 处：两种勾都不自己回来", async ({
+  page,
+}) => {
+  await looks(page);
+  const box = await openFill(page);
+  await tickBoth(page);
+  await looks(page, { gaps: 7 });
+  await restart(page);
+  await expect(box).toContainText("没查到的 7 处");
+  await noneTicked(page);
+  await looks(page);
+  await restart(page);
+  await expect(box).toContainText("没查到的 2 处");
+  await noneTicked(page);
+});
+
+test("补查勾好了，服务重启：重读回来以前不能交；读回来一样的，勾还在，直接能交", async ({
+  page,
+}) => {
+  await looks(page);
+  const box = await openFill(page);
+  await tickBoth(page);
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  const before = (await calls(page, "tasks.preview")).length;
+  await page.evaluate(() => window.fake.disconnect());
+  await expect
+    .poll(async () => (await calls(page, "tasks.preview")).length)
+    .toBeGreaterThan(before);
+  await expect(start(page)).toBeDisabled();
+  await page.evaluate(() => window.fake.release("tasks.preview"));
+  for (const tick of ticks(page)) {
+    await expect(tick).toBeEnabled();
+    await expect(tick).toBeChecked();
+  }
+  await expect(box).not.toContainText("用的模型设置变了");
+  await start(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+});
+
+for (const chosen of [true, false]) {
+  for (const [what, change] of [
+    ["思考强度", { effort: "low" }],
+    ["服务商", { provider: "sample-other-provider" }],
+    ["通道", { track: "official_client" }],
+  ] as const) {
+    test(`补查${chosen ? "选了只这一次改用" : "照设置"}，勾好以后线路只换了${what}：勾不算了，旁边说一句${chosen ? "，再认再交的是换过的" : ""}`, async ({
+      page,
+    }) => {
+      await looks(page);
+      const box = await openFill(page);
+      const pick = box.getByRole("combobox");
+      if (chosen) await pick.selectOption({ index: 1 });
+      await tickBoth(page);
+      await expect(box).not.toContainText("用的模型设置变了");
+      await page.evaluate(
+        ({ change, attempt, chosen }) => {
+          const { fake } = window;
+          const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+          const [other] = now.others;
+          const [sent] = now.unknown;
+          fake.on("tasks.preview", () => ({
+            ...now,
+            review: { ...now.review!, major: false, gaps: 2 },
+            restored: 1,
+            unknown: [{ ...sent!, attempt: attempt as never }],
+            others: [{ ...other!, ...change }],
+            // 选了改用的，照设置的那几条不动：只有选中的那一条变了。
+            routes: chosen
+              ? now.routes
+              : now.routes.map((one) => ({
+                  ...one,
+                  route: one.route && { ...one.route, ...change },
+                })),
+          }));
+        },
+        { change, attempt: LOOK.attempts[0]!, chosen },
+      );
+      await restart(page);
+      await expect(box).toContainText("用的模型设置变了，再看一眼");
+      await noneTicked(page);
+      await tickBoth(page);
+      await start(page).click();
+      await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+      const [only] = await calls(page, "tasks.start");
+      const { routes } = only!.params;
+      expect(routes.length > 0).toBe(chosen);
+      for (const { route } of routes) expect(route).toMatchObject(change);
+    });
+  }
+}
+
+test("换线路的框换过书库、重新认过，改选别的又改回：那一勾不自己回来", async ({
+  page,
+}) => {
+  const go = await ASKED.换线路(page);
+  await swapping(page, true);
+  await expect(go).toBeEnabled();
+  await go.click();
+  const agree = dialog(page).getByRole("checkbox", { name: LOOKED_AGAIN });
+  await agree.check();
+  await expect(go).toBeEnabled();
+  const radios = dialog(page).getByRole("radio");
+  const chosen = dialog(page).getByRole("radio", { name: /sample-other/ });
+  expect(await radios.count()).toBeGreaterThan(1);
+  await radios.and(page.locator(":not(:checked)")).first().check();
+  await expect(agree).not.toBeChecked();
+  await chosen.check();
+  await expect(agree).not.toBeChecked();
+  await expect(go).toBeDisabled();
+});

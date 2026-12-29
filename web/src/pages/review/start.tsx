@@ -19,7 +19,7 @@ import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
-import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
+import { idOf, nameOf, OnlyThisTime, useRoutesMoved } from "../tasks/routes";
 import { gotOf, lookOf, useLibrary, useNow } from "../tasks/now";
 import { useRenewed } from "../tasks/dialogs";
 import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
@@ -28,6 +28,7 @@ import {
   Blocked,
   jobOf,
   useAgreed,
+  useLook,
   useSameLibrary,
   useStarts,
 } from "../tasks/starts";
@@ -80,8 +81,8 @@ export function StartBox(props: Props) {
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
   const [unsaved, setUnsaved] = useState(false);
-  /** 等存盘的时候，同样的一件在别处说了“不查了”。 */
-  const [dropped, setDropped] = useState(false);
+  /** 等存盘的时候，同样的一件在别处交过：交过，还是交过又说了“不查了”。 */
+  const [elsewhere, setElsewhere] = useState<"handed" | "dropped">();
   const starts = useStarts();
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
@@ -173,9 +174,21 @@ export function StartBox(props: Props) {
   const resend = unknown.map(({ attempt }) => attempt);
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
   const job = jobOf.review(manuscript);
-  // 照着看的有一样变了，或者刚交过一次、又重新算的，都要重新勾；还没读准的不能勾。
-  const look = lookOf(seen, request, only && idOf(only), big, act.settled);
-  const [allowed, allow] = useAgreed(job, resend, look);
+  // 编辑自己选的几样，点一下就算；照它读到的，读回来再比。还没读准的不能勾。
+  const choice = JSON.stringify([
+    range,
+    picked,
+    scheme,
+    everything,
+    big,
+    other,
+  ]);
+  const look = useLook({ job, manuscript, attempts: resend }, [
+    choice,
+    lookOf(seen, request, only),
+  ]);
+  const [allowed, allow] = useAgreed(look);
+  const routesMoved = useRoutesMoved(choice, seen && (only ?? seen.routes));
   const sure = renewed.sure && (library === 0 || schemesNow.sure);
   /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
   const held = blocked ? undefined : starts.blocking(job, resend);
@@ -226,8 +239,14 @@ export function StartBox(props: Props) {
       },
     };
     setUnsaved(false);
-    setDropped(false);
+    setElsewhere(undefined);
     const drops = starts.drops(job, ...resend);
+    // 编辑认过的只管一笔。没有要认的，别处交过由服务说。
+    const handed = () =>
+      resend.length > 0 || restored.asks
+        ? starts.handed(job, manuscript, resend)
+        : 0;
+    const before = handed();
     // 按钮要变灰了，焦点留在框里，Esc 才还管用。
     place.current!.focus();
     act.run(
@@ -237,10 +256,11 @@ export function StartBox(props: Props) {
           setUnsaved(true);
           return undefined;
         }
-        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件、又不查了，
-        // 那时的同意就不算了。
-        if (starts.drops(job, ...resend) !== drops) {
-          setDropped(true);
+        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件，那时的同意就
+        // 不算了。
+        const dropped = starts.drops(job, ...resend) !== drops;
+        if (dropped || handed() !== before) {
+          setElsewhere(dropped ? "dropped" : "handed");
           return undefined;
         }
         return same() ? op : undefined;
@@ -380,6 +400,7 @@ export function StartBox(props: Props) {
                 )}
               </Seen>
             )}
+            {routesMoved}
             {renewed.says}
           </div>
           {nothing && <p>没有要补的缺口。</p>}
@@ -439,10 +460,12 @@ export function StartBox(props: Props) {
       )}
       {held && !locked && <Blocked key={held.task} start={held} />}
       {why && <p role="alert">{why}</p>}
-      {dropped && (
+      {elsewhere && (
         <p role="alert">
-          等手头的字存好的时候，同样的一件在别处交过、又说了“不查了”，那一次可能已经开始了，所以这次
-          AI 没有开始。要做就重新看过，再点一次。
+          等手头的字存好的时候，同样的一件在别处交过
+          {elsewhere === "dropped" && "、又说了“不查了”"}
+          ，那一次可能已经开始了，所以这次 AI
+          没有开始。要做就重新看过，再点一次。
         </p>
       )}
       {unsaved && (

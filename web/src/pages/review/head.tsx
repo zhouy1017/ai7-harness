@@ -306,7 +306,7 @@ function Cancel({
   onSure: () => void;
   onClose: () => void;
 }) {
-  const { same, why } = useSameLibrary(
+  const { same, says: moved } = useSameLibrary(
     "没有取消。看看任务现在的样子，要取消就再点一次。",
   );
   const { library } = useLibrary();
@@ -315,9 +315,9 @@ function Cancel({
   const gone = library > 0 && sure && !now.value!.actions.includes("cancel");
   return (
     <>
-      <p role="group" aria-label="确认取消">
+      <div role="group" aria-label="确认取消">
         取消以后，这个任务不再往下做；已经查出来的照样留着。正在发的请求可能照样计费。
-        {why}
+        {moved}
         {gone && `它现在是“${stateWords(now.value!)}”，用不着取消了。`}
         <button
           type="button"
@@ -329,7 +329,7 @@ function Cancel({
         <button type="button" onClick={onClose}>
           不取消
         </button>
-      </p>
+      </div>
       {says}
     </>
   );

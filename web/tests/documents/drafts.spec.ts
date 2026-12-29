@@ -2003,9 +2003,11 @@ test("右栏另写一篇，正在换书库：不开始，说清楚，话还在",
   await expect(chat(page)).toHaveValue("要突出校注");
 });
 
-/** 到任务页把结果不明的头一次重发，服务也说不准发没发。返回任务页上待查的那一条。 */
-const resendElsewhere = async (page: Page) => {
-  await page.evaluate(() => {
+/**
+ * 到任务页把结果不明的头一次重发，服务也说不准发没发；`done` 是发成了。返回任务页上待查的那一条。
+ */
+const resendElsewhere = async (page: Page, done = false) => {
+  await page.evaluate((done) => {
     const { fake } = window;
     const waiting = fake.reply("tasks.page", "needs_editor");
     const unknown = fake.reply("tasks.preview", "sent_before_and_unknown");
@@ -2023,6 +2025,7 @@ const resendElsewhere = async (page: Page) => {
       next: null,
     }));
     fake.on("tasks.change", () => {
+      if (done) return;
       throw window.failure({
         code: "OUTCOME_UNKNOWN",
         reason: { kind: "no_receipt" },
@@ -2030,12 +2033,14 @@ const resendElsewhere = async (page: Page) => {
     });
     fake.change("tasks", null);
     window.app.go({ page: "tasks" });
-  });
+  }, done);
   const tasks = page.locator(".ai7-tasks");
   await tasks.getByRole("button", { name: "看说明，再决定重发" }).click();
   await page.getByRole("button", { name: "看过了，重发这 1 次" }).click();
   const held = tasks.getByRole("status").filter({ hasText: "还没查清" });
-  await expect(held).toHaveCount(1);
+  if (done)
+    await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  else await expect(held).toHaveCount(1);
   return held;
 };
 const sentBefore = (page: Page) =>
@@ -2572,4 +2577,127 @@ test("“新建”框开着时换过书库，在开始钮上按住回车：只�
   await expect(wish(page)).toHaveValue("要突出校注");
   await begin(page).click();
   expect(await started(page)).toMatchObject({ asked: "要突出校注" });
+});
+
+// ---- 一次勾只管一次交：变回来也要重新勾
+
+const tickBoth = async (page: Page) => {
+  for (const tick of ticks(page)) {
+    await expect(tick).not.toBeChecked();
+    await tick.check();
+  }
+  await expect(begin(page)).toBeEnabled();
+};
+const noneTicked = async (page: Page) => {
+  for (const tick of ticks(page)) {
+    await expect(tick).toBeEnabled();
+    await expect(tick).not.toBeChecked();
+  }
+  await expect(begin(page)).toBeDisabled();
+};
+const kind = (page: Page, name: string) =>
+  created(page).getByLabel(name, { exact: true });
+
+test("“新建”勾好了，换写什么再换回来：两种勾都不自己回来；只改给谁看、改要求，勾还在", async ({
+  page,
+}) => {
+  await open(page);
+  await asksBoth(page);
+  await BEGINS["新建"]!(page);
+  await tickBoth(page);
+  await kind(page, "内容简介").check();
+  await noneTicked(page);
+  await kind(page, "书讯").check();
+  await noneTicked(page);
+  await tickBoth(page);
+  await wish(page).fill("要突出校注，短一点");
+  await created(page).getByLabel("给谁看").fill("书店");
+  await page.waitForTimeout(200);
+  for (const tick of ticks(page)) await expect(tick).toBeChecked();
+  await begin(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+});
+
+for (const [what, ask] of Object.entries(BEGINS)) {
+  test(`${what}勾好了，用的模型只换了思考强度：勾不算了，旁边说一句；重启后读出来一样的，勾还在`, async ({
+    page,
+  }) => {
+    await open(page);
+    await asksBoth(page);
+    await ask(page);
+    await tickBoth(page);
+    const restart = async () => {
+      const before = (await calls(page, "tasks.preview")).length;
+      await page.evaluate(() => window.fake.disconnect());
+      await expect
+        .poll(async () => (await calls(page, "tasks.preview")).length)
+        .toBeGreaterThan(before);
+      await expect(ticks(page)[0]!).toBeEnabled();
+    };
+    await restart();
+    for (const tick of ticks(page)) await expect(tick).toBeChecked();
+    await page.evaluate(() => {
+      const { fake } = window;
+      const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+      fake.on("tasks.preview", () => ({
+        ...now,
+        review: null,
+        restored: 1,
+        routes: now.routes.map((one) => ({
+          ...one,
+          route: one.route && {
+            ...one.route,
+            track: "direct" as const,
+            effort: "low",
+          },
+        })),
+      }));
+    });
+    await restart();
+    await expect(page.getByRole("dialog")).toContainText(
+      "用的模型设置变了，再看一眼",
+    );
+    await noneTicked(page);
+  });
+}
+
+test("整篇重写带着同意正在路上，“新建”里勾了其中一样的几次；那一笔交出去成了：这里的勾不算了", async ({
+  page,
+}) => {
+  await open(page);
+  await asksBoth(page);
+  await BEGINS["整篇重写"]!(page);
+  await tickBoth(page);
+  await page.evaluate(() => window.fake.hold("documents.one"));
+  await begin(page).click();
+  await startNew(page, "书讯");
+  await tickBoth(page);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  await noneTicked(page);
+});
+
+test("整篇重写同意了重发、正等着读，那一次在任务页重发成了：不拿旧的同意开始", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿（二）");
+  await sentBefore(page);
+  await button(page, "整篇重写").click();
+  const box = page.getByRole("dialog");
+  await box.getByRole("checkbox").check();
+  await page.evaluate(() => window.fake.hold("documents.one"));
+  const before = (await calls(page, "documents.one")).length;
+  await box.getByRole("button", { name: /^开始/ }).click();
+  await expect
+    .poll(async () => (await calls(page, "documents.one")).length)
+    .toBeGreaterThan(before);
+  await resendElsewhere(page, true);
+  await backTo(page);
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect(talk(page)).toContainText(
+    "刚才在别处交过，可能已经发出去了，AI 没有开始改",
+  );
+  expect(await calls(page, "tasks.start")).toEqual([]);
 });

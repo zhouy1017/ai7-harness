@@ -174,6 +174,7 @@ export function Page() {
     const handed = { book: task.book, library: libraryOf(app) };
     const job = jobFor(task, op, one);
     if (!job) sure.forget(`task ${id}`);
+    starts.changing(op);
     acting.current.add(id);
     setBusy(new Set(acting.current));
     const index = GROUPS.map(([group]) =>

@@ -368,7 +368,14 @@ export function useActions() {
     const { resend } = consent;
     const job = jobOf.revise(document);
     if (blocked(job, resend, document)) return false;
-    const drops = startsOf(app).drops(job, ...resend);
+    const starts = startsOf(app);
+    const drops = starts.drops(job, ...resend);
+    // 编辑认过的只管一笔。没有要认的，别处交过也不碍着。
+    const handed = () =>
+      resend.length > 0 || consent.saw_restored
+        ? starts.handed(job, manuscript, resend)
+        : 0;
+    const before = handed();
     // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
     const again =
       how.kind === "continue"
@@ -449,11 +456,12 @@ export function useActions() {
         if (!still(now, { version: next, edits: 0 })) return false;
         kept = `你的手改先存成了第 ${next} 版。`;
       }
-      // 等着读、等着存的时候，同样的几次外发可能在别处交过；又不查了的，框里那时的同意就不算了。
+      // 等着读、等着存的时候，同样的几次外发可能在别处交过：框里那时的同意就不算了，不管有没有查清。
       if (blocked(job, resend, document)) return false;
-      if (startsOf(app).drops(job, ...resend) !== drops) {
+      const dropped = starts.drops(job, ...resend) !== drops;
+      if (dropped || handed() !== before) {
         refuse(
-          `${kept}“${title}”要重发的那几次，刚才在别处交过、又没有查清，可能已经发出去了，AI 没有开始改。${again}`,
+          `${kept}“${title}”${resend.length > 0 ? "要重发的那几次" : "可能重新发送的那些"}，刚才在别处交过${dropped ? "、又没有查清" : ""}，可能已经发出去了，AI 没有开始改。${again}`,
           document,
         );
         return false;

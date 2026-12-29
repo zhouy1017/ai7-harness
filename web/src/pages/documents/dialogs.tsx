@@ -14,9 +14,15 @@ import { useApp, useShown } from "../../shell/context";
 import { randomId } from "../../transport/id";
 import { useRenewed } from "../tasks/dialogs";
 import { lookOf, useLibrary, useNow, usePreview } from "../tasks/now";
-import { nameOf } from "../tasks/routes";
+import { nameOf, useRoutesMoved } from "../tasks/routes";
 import { type Saw, useSawRestored } from "../tasks/sawRestored";
-import { Blocked, useAgreed, useSameLibrary, useStarts } from "../tasks/starts";
+import {
+  Blocked,
+  useAgreed,
+  useLook,
+  useSameLibrary,
+  useStarts,
+} from "../tasks/starts";
 import type { Filling, Written } from "./desk";
 import { WantedFields } from "./wanted";
 
@@ -92,8 +98,10 @@ function useCheck(
     value?.unknown.map(({ attempt }) => attempt) ?? [];
   const before = useStarts().blocking(job, attempts);
   // 同意的是看到的这一份、这一件事。有一样变了，换了写哪一种，都要重新同意。
-  const look = lookOf(value, request);
-  const [agreed, agree] = useAgreed(job, attempts, look);
+  const choice = JSON.stringify(request);
+  const look = useLook({ job, manuscript, attempts }, [choice, lookOf(value)]);
+  const [agreed, agree] = useAgreed(look);
+  const routesMoved = useRoutesMoved(choice, value?.routes);
   const restored = useSawRestored(
     !!value && (refused || !!value.restored),
     look,
@@ -121,6 +129,7 @@ function useCheck(
           agreed={agreed}
           onAgree={agree}
           failed={!!seen.error}
+          moved={routesMoved}
         />
         {restored.box}
         {says}
@@ -138,6 +147,7 @@ function Seen({
   agreed,
   onAgree,
   failed,
+  moved,
 }: {
   preview: TaskPreview | undefined;
   name: (route: Route) => string;
@@ -148,6 +158,8 @@ function Seen({
   onAgree: (agreed: boolean) => void;
   /** 没读成：缘由另外说。 */
   failed: boolean;
+  /** 线路自己变了，见 `useRoutesMoved`。 */
+  moved: ComponentChildren;
 }) {
   const app = useApp();
   if (!preview) return failed ? null : <p>正在看用哪个模型…</p>;
@@ -160,6 +172,7 @@ function Seen({
           </li>
         ))}
       </ul>
+      {moved}
       {short && (
         <p>
           要用的模型还没有配好，或者缺这件事要用的能力。

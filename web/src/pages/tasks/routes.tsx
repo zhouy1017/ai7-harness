@@ -1,5 +1,7 @@
 // 一条线路怎么认、怎么叫，和“只这一次改用哪个模型”的选单。补查框和开始审阅的框共用。
 
+import type { ComponentChildren } from "preact";
+import { useRef } from "preact/hooks";
 import type { Providers } from "../../generated/Providers";
 import type { Route } from "../../generated/Route";
 import type { Settings } from "../../generated/Settings";
@@ -24,6 +26,25 @@ export function nameOf(
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/**
+ * 编辑没有改选（`choice` 没变），用的线路 `used` 自己变了：说一句。思考强度这样的，名字里看不出来。
+ * `used` 空着的是还没读到。
+ */
+export function useRoutesMoved(
+  choice: string,
+  used: unknown,
+): ComponentChildren {
+  const last = useRef<{ choice: string; used: string }>(undefined);
+  const moved = useRef(false);
+  if (used !== undefined) {
+    const now = { choice, used: JSON.stringify(used) };
+    if (last.current?.choice !== choice) moved.current = false;
+    else if (last.current.used !== now.used) moved.current = true;
+    last.current = now;
+  }
+  return moved.current && <p role="status">用的模型设置变了，再看一眼。</p>;
 }
 
 /** 不选就照设置。选的那一条后来没有了，就是没有选。 */
