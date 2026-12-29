@@ -1964,7 +1964,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/channel/marks.spec.ts tests/review/review.spec.ts",
       "card_path": "tasks/cards/T-235.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-209",
@@ -3217,7 +3217,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-445.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-438",
