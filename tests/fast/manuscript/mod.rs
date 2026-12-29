@@ -16,9 +16,11 @@ use ai7_manuscript::{
 };
 use ai7_protocol::{
     error::*,
+    frame,
     ids::*,
-    message::{Area, DataVersion, WriteReceipt},
+    message::{Area, DataVersion, Outcome, ServerMessage, ServiceResponse, WriteReceipt},
     ops::{
+        ReadData,
         library::{self, ReadBooks},
         manuscript::{
             Anchor, Anchored, CommitEdit, EditChange, ReadParagraphs, TableCell, TextChange,
@@ -747,6 +749,82 @@ fn a_window_brings_the_chapters_and_what_sits_between_the_words() {
     let places: Vec<_> = moved.iter().map(|one| one.at).collect();
     assert_eq!(places, [4, 6]);
     assert_eq!(moved[1].what, Anchored::Field { end: 8 });
+}
+
+/// 从头一页一页读完正文。返回每一页有几段，和整个应答有多少字节。
+fn pages(all: &[Paragraph]) -> Vec<(usize, usize)> {
+    let fixture = Fixture::new(all);
+    let mut book = fixture.book.read().unwrap();
+    let (mut seen, mut pages) = (Vec::new(), Vec::new());
+    while seen.len() < all.len() {
+        let request = ReadParagraphs {
+            manuscript: fixture.manuscript,
+            part: Part::Body,
+            skip: seen.len() as u32,
+        };
+        let (page, version) = books::paragraphs(&mut book, &request).unwrap();
+        assert_eq!(page.total as usize, all.len());
+        assert!(!page.paragraphs.is_empty(), "一段也不给，就永远读不完");
+        let count = page.paragraphs.len();
+        seen.extend(page.paragraphs.iter().map(|one| one.id));
+        let data = ReadData::Paragraphs(page);
+        let answer = ServerMessage::Response(ServiceResponse {
+            id: RequestId::random(),
+            outcome: Outcome::Read { data, version },
+        });
+        pages.push((count, frame::encode(&answer).unwrap().len()));
+    }
+    assert!(seen.iter().eq(all.iter().map(|one| &one.id)), "不重不漏");
+    pages
+}
+
+/// 正文一页的应答整个不超过 512 KB（`docs/0.9/srs/quality.md` 的 NFR-PERF-03），数的是写成 JSON 以后的。
+#[test]
+fn a_page_stays_within_the_channel_whatever_the_manuscript_is_like() {
+    const LIMIT: usize = 512 * 1024;
+    let full_of = |text: &str, count: usize| -> Vec<Paragraph> {
+        (0..count).map(|_| Paragraph::body(text)).collect()
+    };
+    let image = |at| Anchor {
+        at,
+        what: Anchored::Image {
+            source: "rId12345".into(),
+            original: SourceId::random(),
+            nth: Some(at),
+        },
+    };
+    let mut anchored = full_of(&"字".repeat(200), 100);
+    for one in &mut anchored {
+        let anchors: Vec<_> = (0..200).map(image).collect();
+        one.set_anchors(&anchors).unwrap();
+    }
+    let mut long = full_of(&"字".repeat(8000), 60);
+    long.insert(30, Paragraph::body("字".repeat(140_000)));
+
+    for (what, all) in [
+        ("每个字都要转义", full_of(&"\u{1}".repeat(1000), 200)),
+        ("满是引号", full_of(&"“\"\\".repeat(300), 1500)),
+        ("满是锚点", anchored),
+        ("一段就很长", long),
+        ("一段一个字", full_of("字", 2500)),
+    ] {
+        let pages = pages(&all);
+        let largest = pages.iter().map(|one| one.1).max().unwrap();
+        assert!(largest <= LIMIT, "{what}：最大一页 {largest} 字节");
+    }
+
+    // 短段的稿子一页给得多，来回才少。
+    let short: Vec<_> = pages(&full_of(&"字".repeat(45), 2500));
+    let counts: Vec<_> = short.iter().map(|one| one.0).collect();
+    assert_eq!(counts, [1000, 1000, 500]);
+
+    // 一段自己就超过的，拆不开，单独给：少给一段，编辑会以为稿件就是那样。
+    let mut huge = Paragraph::body("字".repeat(8000));
+    let anchors: Vec<_> = (0..8000).map(image).collect();
+    huge.set_anchors(&anchors).unwrap();
+    let around = [Paragraph::body("前"), huge, Paragraph::body("后")];
+    let counts: Vec<_> = pages(&around).iter().map(|one| one.0).collect();
+    assert_eq!(counts, [1, 1, 1]);
 }
 
 /// 定稿看的是谁没有被顶替，不是谁最后写进来：合并会把另一台更早定的补在后面。
