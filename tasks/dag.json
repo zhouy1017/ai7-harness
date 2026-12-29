@@ -716,7 +716,8 @@
         "T-103",
         "T-306",
         "T-307",
-        "T-215"
+        "T-215",
+        "T-402"
       ],
       "allowed_write_paths": [
         "docs/0.9/trials/e/**",
@@ -2149,7 +2150,9 @@
         "T-406",
         "T-552",
         "T-409",
-        "T-554"
+        "T-554",
+        "T-500",
+        "T-559"
       ],
       "allowed_write_paths": [
         "crates/ai7-tasks/src/engine/**",
@@ -2160,7 +2163,19 @@
         "crates/ai7-replay/src/**",
         "tests/fast/tasks/**",
         "tests/extended/tasks/**",
-        "tests/fast/quota/**"
+        "tests/fast/quota/**",
+        "crates/ai7-model/Cargo.toml",
+        "crates/ai7-model/src/cli/mod.rs",
+        "crates/ai7-model/src/cli/tests.rs",
+        "crates/ai7-replay/Cargo.toml",
+        "crates/ai7-lab/Cargo.toml",
+        "crates/ai7-lab/src/engine.rs",
+        "crates/ai7-lab/src/keys.rs",
+        "crates/ai7-lab/src/ledger.rs",
+        "tests/Cargo.toml",
+        "tests/fast/http_track/**",
+        "tests/fast/cli_track/**",
+        "tools/deps/check.py"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-3",
