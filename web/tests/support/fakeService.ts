@@ -176,6 +176,8 @@ export class FakeService implements Host {
   #onFrame: (frame: Uint8Array) => void = () => {};
   #onCloseAsked = (): void => {};
   #connections = 0;
+  /** 这个请求接下来有几次答超时，过后照常答。 */
+  readonly timeouts = new Map<Name, number>();
   /** 服务没了，页面还没有重新接上。 */
   protected down = false;
   #seq = 0;
@@ -411,6 +413,17 @@ export class FakeService implements Host {
 
   #done(call: Call): Outcome {
     const { name } = call.op;
+    const left = this.timeouts.get(name) ?? 0;
+    if (left > 0) {
+      this.timeouts.set(name, left - 1);
+      throw failure(
+        {
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        },
+        { next: "retry", retryable: true },
+      );
+    }
     const answer = this.#answers.get(name);
     if (!answer) {
       throw failure({ code: "NOT_IMPLEMENTED", reason: { kind: "stub" } });

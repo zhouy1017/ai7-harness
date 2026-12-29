@@ -166,6 +166,8 @@ export class App {
   #unread: Unread | undefined;
   /** 进过只能恢复的画面，好了以后到书库看结果。 */
   #restoreOnly = false;
+  /** 这次接上以后，数据说准以前书目没读成：说准了要补读。 */
+  #booksMissed = false;
   /** 留着的书，刚看过的在最后。 */
   readonly #sessions = new Map<BookId, Session>();
   /** 换过服务进程，作废了，字存好就放掉的。先回到那本书的，已经整份核对过，就接着用。 */
@@ -569,7 +571,8 @@ export class App {
         if (this.current) this.#voided.delete(this.current);
         this.makeRoom();
       }
-      void this.#settle(!this.#connected);
+      this.#booksMissed = false;
+      void this.#settle();
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
@@ -586,12 +589,14 @@ export class App {
    * 读一遍状态。服务还在打开数据的，一直读到它说准了为止：读请求有时限，打开可能比它久，
    * 状态变了也没有通知。
    */
-  async #lookAtData(first: boolean): Promise<void> {
+  async #lookAtData(): Promise<void> {
     const live = this.#sameLink();
-    await this.operations.sync(first);
-    let missed = false;
+    await this.operations.sync();
+    if (!live()) return;
     while (this.operations.system.value?.data === "preparing") {
-      await this.client.read(RECENT_BOOKS).catch(() => (missed = true));
+      const read = await this.client.read(RECENT_BOOKS).catch(() => undefined);
+      if (!live()) return;
+      this.#booksMissed ||= !read;
       await this.operations.sync();
       if (!live()) return;
       if (this.operations.system.value?.data !== "preparing") break;
@@ -599,18 +604,19 @@ export class App {
       if (!live()) return;
     }
     // 这一次没有读成，手里的是上一个服务的：不照它说书库打不打得开。
-    if (!live() || !this.operations.judged.value) return;
+    if (!this.operations.judged.value) return;
     // 等的时候没读成的，现在再读。
-    if (missed && this.operations.system.value?.data !== "unavailable") {
+    if (this.#booksMissed && !this.#shut) {
+      this.#booksMissed = false;
       if (this.#saying) this.notice.set(undefined);
       this.cache.missed();
       if (!this.route.value) void this.#openLast();
     }
     // 书库打不开的原因只在读书目的回话里。停在哪一页都要说。
-    if (this.operations.system.value?.data !== "unavailable") return;
-    await this.client
-      .read(RECENT_BOOKS)
-      .catch((caught) => this.#tellUnread(toFailure(caught).error));
+    if (!this.#shut) return;
+    await this.client.read(RECENT_BOOKS).catch((caught) => {
+      if (live()) this.#tellUnread(toFailure(caught).error);
+    });
   }
 
   /** 还是现在这次接上的没有。又断了、换了服务的，由接上的那一次接着做，旧的那一轮停下。 */
@@ -623,11 +629,11 @@ export class App {
    * 接上以后做到数据说准了为止。状态没读成的隔一会儿再读：没说准以前，叫 AI 改这些事都不开始，
    * 各页留着的草稿也不交。
    */
-  async #settle(first: boolean): Promise<void> {
+  async #settle(): Promise<void> {
     const live = this.#sameLink();
     const { judged, system } = this.operations;
-    for (let nth = 0; ; nth += 1) {
-      await this.#lookAtData(first && nth === 0);
+    for (;;) {
+      await this.#lookAtData();
       if (!live()) return;
       const sure = judged.value && !!system.value;
       if (sure) this.#resend();
@@ -663,7 +669,7 @@ export class App {
       (error.code === "STORAGE_FAILED" && error.reason.kind === "in_use");
     const again = (): void => {
       this.notice.set(undefined);
-      void this.#lookAtData(false);
+      void this.#lookAtData();
       void this.#openLast();
     };
     const notice: Notice = {
@@ -677,9 +683,10 @@ export class App {
     this.notice.set(notice);
   }
 
-  /** 书库这次没打开成。 */
+  /** 书库这次没打开成。换过服务、还没说准的不算：手里的是上一个服务说的。 */
   get #shut(): boolean {
-    return this.operations.system.value?.data === "unavailable";
+    const { judged, system } = this.operations;
+    return judged.value && system.value?.data === "unavailable";
   }
 
   /** 本机记着的字什么时候存进去。服务自己接得上的，接上就存；接不上的要重开软件。 */
@@ -875,10 +882,12 @@ export class App {
     } catch (caught) {
       // 断开时没读成的，重新连上以后会再读。
       if (this.link.value.state === "ready") {
+        const { judged, system } = this.operations;
         await this.operations.sync();
+        this.#booksMissed ||= !judged.value;
         // 总库坏了：外框换成只能恢复的画面，不在这里说。
-        if (this.operations.system.value?.data === "restore_only") {
-          this.#restoreOnly = true;
+        if (system.value?.data === "restore_only") {
+          this.#restoreOnly ||= judged.value;
           return;
         }
         this.#tellUnread(toFailure(caught).error);

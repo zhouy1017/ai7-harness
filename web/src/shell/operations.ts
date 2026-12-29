@@ -29,6 +29,8 @@ export class Operations {
   /** 换过服务进程以后，它说准了数据怎么样没有。没说准以前，换库成没成不算数。 */
   readonly judged = new Store(true);
   readonly #client: ServiceClient;
+  /** 页面打开以后，状态读成过没有。 */
+  #read = false;
   #seen = new Set<string>(
     JSON.parse(sessionStorage.getItem(SEEN) ?? "[]") as string[],
   );
@@ -42,10 +44,10 @@ export class Operations {
   }
 
   /**
-   * 从状态里补齐。`first` 是页面刚打开：这时已经在的，都不是这个页面要的。
-   * 没有读成就算了：下次接上还会再来。
+   * 从状态里补齐。页面打开以后头一次读成的，里头这个页面没有要过的，是刷新以前要的，回话没有人收。
+   * 没有读成就算了：外框隔一会儿还会再来。
    */
-  async sync(first = false): Promise<void> {
+  async sync(): Promise<void> {
     const status = await this.#client
       .read({ name: "system.status" })
       .catch(() => undefined);
@@ -53,8 +55,11 @@ export class Operations {
       const { data, unlisted } = status.value;
       this.system.set({ data, unlisted });
     }
+    const first = !this.#read;
+    this.#read ||= !!status;
     for (const { operation, result } of status?.value.operations ?? []) {
-      this.#take(operation, { result, first });
+      const ours = this.#client.acted.has(operation.kind.name);
+      this.#take(operation, { result, first: first && !ours });
     }
     if (status && status.value.data !== "preparing") this.judged.set(true);
   }

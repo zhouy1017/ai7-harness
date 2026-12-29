@@ -344,6 +344,131 @@ test("页面刷新以后，读好的预览从长操作里取回来", async ({ pa
   await expect(chapters(page)).toHaveCount(3);
 });
 
+const ENDED = { state: "ended", end: { result: "succeeded" } } as const;
+
+/** 刷新以前要的那一件还在服务里做，刷新以后头一次读状态超时。 */
+async function refreshedLate(
+  page: Page,
+  kind: "import.open" | "import.confirm",
+) {
+  await page.addInitScript((kind) => {
+    const before = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      before(fake);
+      fake.operation("op-1", { kind: { name: kind } });
+      fake.timeouts.set("system.status", 1);
+    };
+  }, kind);
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存");
+}
+const endOpened = (page: Page) =>
+  page.evaluate((status) => {
+    window.fake.operation(
+      "op-1",
+      { status },
+      {
+        name: "import.open",
+        value: {
+          import: "i-1" as never,
+          file_name: "刷新前.docx",
+          title: "刷新前",
+          converted: false,
+          chapters: 3,
+          paragraphs: 6,
+          characters: 40,
+          revisions: 0,
+          comments: 0,
+          own_comments: 0,
+          issues: 1,
+          items: [],
+        },
+      },
+    );
+  }, ENDED);
+/** 状态读成过了：刷新以前的那一件，这边知道了。 */
+const known = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.app.operations.all.value.map(({ late }) => late),
+      ),
+    )
+    .toEqual([true]);
+
+for (const already of [true, false]) {
+  test(`刷新以后头一次读状态超时，再读时${already ? "已经读好" : "还在读、后来才读好"}：预览照样取回来`, async ({
+    page,
+  }) => {
+    await refreshedLate(page, "import.open");
+    if (already) await endOpened(page);
+    await known(page);
+    await toImport(page);
+    if (!already) {
+      await expect(page.getByText("刷新前.docx")).toHaveCount(0);
+      await endOpened(page);
+    }
+    await expect(page.getByText("刷新前.docx")).toBeVisible();
+    await expect(chapters(page)).toHaveCount(3);
+    expect(await calls(page, "import.open")).toHaveLength(0);
+  });
+}
+
+test("刷新以后头一次读状态超时，刷新前确认的那次导入：回执照样取回来，不再导一次", async ({
+  page,
+}) => {
+  await refreshedLate(page, "import.confirm");
+  await page.evaluate((status) => {
+    window.fake.operation(
+      "op-1",
+      { status },
+      {
+        name: "import.confirm",
+        value: {
+          book: window.fake.books[1]!.summary.id,
+          manuscript: window.fake.books[1]!.summary.manuscript,
+          round: "r-1" as never,
+          chapters: 3,
+          paragraphs: 6,
+          characters: 40,
+          suggestions: 0,
+          comments: 0,
+          items: [],
+        },
+      },
+    );
+  }, ENDED);
+  await known(page);
+  await toImport(page);
+  await expect(page.getByText("导进来了")).toHaveCount(1);
+  expect(await calls(page, "import.confirm")).toHaveLength(0);
+});
+
+test("状态还没读成时本页自己开的导入，不当成刷新以前要的", async ({ page }) => {
+  await page.addInitScript(() => {
+    const before = window.beforeOpen!;
+    window.beforeOpen = (fake) => {
+      before(fake);
+      fake.timeouts.set("system.status", 1);
+    };
+  });
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存");
+  await page.evaluate(() => {
+    window.fake.hold("import.open");
+    const params = { import: "i-9", token: "t-1" } as never;
+    void window.app.client.act({ name: "import.open", params });
+    window.fake.operation("op-9", {});
+  });
+  await expect
+    .poll(() => page.evaluate(() => !!window.app.operations.system.value))
+    .toBe(true);
+  const late = await page.evaluate(() =>
+    window.app.operations.all.value.map((one) => one.late),
+  );
+  expect(late).toEqual([false]);
+});
+
 test("调用方指定了空书，就导进那一本，不问书名", async ({ page }) => {
   await page.goto("/tests/import/target.html");
   await page.evaluate(() => {
