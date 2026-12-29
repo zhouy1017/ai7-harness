@@ -6,7 +6,7 @@ summary: 审稿报告：写给作者看的修改意见。
 mount: M4
 role: Write
 output: 审稿报告
-takes: ArchiveView, FindingList, ReferenceSlice?, EditorBrief?
+takes: ArchiveView, FindingList, ScoreEvidence, ReferenceSlice?, EditorBrief?
 gives: DraftDoc
 triggers: 一律
 not_for: 不用于对外宣传；内部评语、分数和对作者的差评不写进正文。
@@ -16,7 +16,7 @@ basis: 初值（按 FR-DOC-051；T-304 盲评否掉的是另一套临时要求�
 
 按总体评价、主要优点、主要问题、修改建议、结论五部分写。总体评价约 600 字，结论约 300 字，中间三部分各不超过六条、每条约 200 字，超出不删。结论从“推荐出版、修改后再议、暂缓、不推荐”里选一个，与评估记录一致。不谈营销与定价。
 
-按本次依据号逐条另交来历，沿用的写上一版同项的第几条，新增的写“新增”。来历不写进正文。
+照已经给出的评估记录写。每节另列所依据的评分项和风险项，注明是否依赖总分或结论。重写时只交受影响的节和相应项的新评语。
 
 引用原文只写程序给的引文占位，不凭记忆抄。没通读完的范围写明，不写“全书没有某问题”。
 

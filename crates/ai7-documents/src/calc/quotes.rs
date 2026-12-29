@@ -16,7 +16,12 @@ pub struct Filled {
     pub dropped: u32,
     /// 占位以外带引号、在原文里核不上的话。
     pub unverified: Vec<String>,
+    /// 短引号也可能是概念名，交给编辑看一眼。
+    pub review: Vec<String>,
 }
+
+/// 【初值】概念短语最长字数，带句末标点的仍按引文核对。
+const CONCEPT_LENGTH: usize = 8;
 
 /// 原话在核对稿里的记号。用私用区的字，模型写的里面先去掉。
 const MARK: char = '\u{E000}';
@@ -214,6 +219,18 @@ fn placeholder(text: &str, before: &str, follows: bool) -> Option<usize> {
     let lone = || broken_span(text).filter(|&end| follows || trails(before) || closed(end));
     if let Some(length) = numbered(text).or_else(lone) {
         return Some(length + braces_after(&text[length..]));
+    }
+    // 末组也被截断时，至少要有两道连字符和句号标记。孤立日期不算。
+    if text.starts_with(of_id) && !before.ends_with(of_id) {
+        let at = leading(text, of_id);
+        let id = &text[..at];
+        if id.matches('-').count() >= 2
+            && id.rsplit('-').next().is_some_and(|last| last.len() < 12)
+            && id.split('-').all(|group| !group.is_empty())
+            && let Some(n) = broken_span(&text[at..])
+        {
+            return Some(at + n + braces_after(&text[at + n..]));
+        }
     }
     let (open, braces) = run(text, opens);
     if open > 0 {
@@ -494,6 +511,7 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
     }
 
     let mut unverified = Vec::new();
+    let mut review = Vec::new();
     for span in quoted_spans(&marked) {
         if !span.contains(char::is_alphanumeric) {
             continue;
@@ -511,7 +529,14 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
-        if strict || !known {
+        if strict
+            && said.chars().count() <= CONCEPT_LENGTH
+            && !said.contains(['。', '！', '？', '…', '!', '?', '.'])
+        {
+            if !known {
+                review.push(said);
+            }
+        } else if strict || !known {
             unverified.push(said);
         }
     }
@@ -520,5 +545,6 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
         quotes,
         dropped,
         unverified,
+        review,
     }
 }

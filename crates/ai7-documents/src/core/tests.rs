@@ -532,10 +532,12 @@ fn shown(text: &str) -> Shown {
 fn prepared(lines: &[(&str, &str)]) -> super::PreparedDraft {
     super::prepare_draft(
         super::DraftReply {
+            comments: vec![],
             title: "测试".into(),
             sections: lines
                 .iter()
                 .map(|(key, text)| super::DraftSection {
+                    relies: Some(Default::default()),
                     key: key.to_string(),
                     title: None,
                     paragraphs: vec![text.to_string()],
@@ -582,11 +584,14 @@ fn document_refresh_and_local_rewrite_are_conservative() {
     assert_eq!(next.prepared.draft.body.sections.len(), 3);
     assert_eq!(next.prepared.draft.body.sections[2], old.body.sections[2]);
     assert!(
-        next.prepared.draft.body.sections[1]
-            .title
-            .as_ref()
-            .unwrap()
-            .contains("未复核")
+        next.prepared
+            .notices()
+            .iter()
+            .any(|one| one.section == "b" && one.reason.contains("未复核"))
+    );
+    assert_eq!(
+        next.prepared.draft.body.sections[1].title,
+        old.body.sections[1].title
     );
     let method = Method::builtin();
     let start = calc::score(&method, &calc::Answer::default(), None);
@@ -657,7 +662,17 @@ fn context() -> check::Article<'static> {
 }
 
 fn grade(method: &Method, p: &Shown, high: bool) -> super::ScoreReply {
+    let links: Vec<_> = method
+        .items
+        .iter()
+        .map(|one| super::EvidenceLink {
+            item: one.key.clone(),
+            number: 4,
+            origin: super::Origin::New,
+        })
+        .collect();
     super::ScoreReply {
+        links,
         items: method
             .items
             .iter()
@@ -725,7 +740,6 @@ fn document_score_and_version_are_one_write_and_clock_safe() {
             context: context(),
             spoiler_answers: &[],
             made: &made,
-            links: &links,
             rating: super::Rating::Rate {
                 method: &method,
                 reply: grade(&method, &samples[0], high),
@@ -786,11 +800,23 @@ fn document_score_and_version_are_one_write_and_clock_safe() {
             channel: Channel::Internal,
             read_through: true,
             materials: &[],
-            old: Some(&score),
             current: Some(&next),
             findings: &[],
         });
-        assert_eq!(input["previous_evidence"][0]["number"], 4);
+        assert!(input.get("previous_evidence").is_none());
+        let rating = super::score_request(
+            super::SCORE_INSTRUCTIONS,
+            &method,
+            super::ScoreInput {
+                notes: &[],
+                synopsis: "梗概",
+                samples: &samples,
+            },
+            Some(&score),
+        );
+        assert_eq!(rating["previous_evidence"][0]["number"], 4);
+        assert_eq!(rating["previous_evidence"][0]["says"], "依据");
+        assert_eq!(rating["previous_evidence"][0]["quotes"][0]["quote"], "甲。");
         Ok(())
     });
 }
@@ -802,7 +828,10 @@ fn document_window_full_step_and_checkpoint() {
         ops::findings::{CoverageStage, CoverageState, FindingCategory, Sureness},
         work::order::{GapWhy, WorkKind},
     };
-    scenario(|w, b, d, t| {
+    with_writer(|writer, b| {
+        let (manuscript,id)=writer.transaction(|w| {
+        let d=DocumentId::random();
+        let t=TaskId::random();
         order(w, d, t, "one", 0, "running")?;
         let manuscript = ManuscriptId::random();
         w.execute(
@@ -882,7 +911,24 @@ fn document_window_full_step_and_checkpoint() {
             ),
             1
         );
-        Ok(())
+        Ok((manuscript,ids[0]))
+    }).unwrap();
+        writer
+            .transaction(|w| {
+                let version = |w: &Write<'_>| {
+                    w.query_row(
+                        "SELECT version FROM partition_versions WHERE area='documents'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                };
+                let before = version(w);
+                super::dispose_finding(w, manuscript, id, &Disposal::Listed)?;
+                assert_eq!(version(w), before + 1);
+                Ok(())
+            })
+            .unwrap();
     });
 }
 
@@ -908,6 +954,11 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
     let cx = check::Article {
         channel: Channel::External,
         people: &[names],
+        sources: Some(check::Sources {
+            grounds: &[],
+            claims: &[],
+            answers: Some(&[]),
+        }),
         secrets: Some(check::Secrets {
             list: &[secret],
             chapters: &[chapter],
@@ -916,13 +967,23 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
     };
     let old = prepared(&[("a", "阿北回来了。真凶已经落网。")]);
     let checked = super::screen_draft(old.draft(), cx);
-    assert_eq!(checked.items[&check::Check::Grounds], check::State::NotDone);
+    assert!(matches!(
+        checked.items[&check::Check::Grounds],
+        check::State::Done(_)
+    ));
     let questions = super::spoiler_questions(old.draft(), cx, &checked);
     assert_eq!(questions.len(), 1);
     assert!(!questions[0].spots.is_empty());
     let next = prepared(&[("a", "阿北就是凶手。")]);
     let checked_next = super::screen_draft(next.draft(), cx);
     assert!(!checked_next.blocks.is_empty());
+    assert!(checked_next.blocks[0].says.contains("第1句"));
+    for people in [&[][..], &[names, names][..]] {
+        let screened = super::screen_draft(old.draft(), check::Article { people, ..cx });
+        assert!(
+            matches!(&screened.items[&check::Check::Spoilers],check::State::Partly(s) if s.contains("人物表"))
+        );
+    }
     assert_ne!(
         questions[0].id,
         super::spoiler_questions(next.draft(), cx, &checked_next)[0].id
@@ -949,7 +1010,7 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
             20,
         )?;
         let made = super::Made {
-            manuscript: None,
+            manuscript: Some((ai7_protocol::ids::RoundId::random(), VersionId::random())),
             used: &MadeWith {
                 task: t,
                 skills: vec![],
@@ -957,7 +1018,10 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
                 method: None,
             },
         };
-        let run = |w: &mut Write<'_>, draft: &super::PreparedDraft, answers: &[(String, bool)]| {
+        let submit = |cx: check::Article<'_>,
+                      w: &mut Write<'_>,
+                      draft: &super::PreparedDraft,
+                      answers: &[(String, bool)]| {
             super::publish(
                 w,
                 &started,
@@ -966,12 +1030,28 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
                     context: cx,
                     spoiler_answers: answers,
                     made: &made,
-                    links: &[],
                     rating: super::Rating::Keep,
                 },
                 21,
             )
         };
+        for missing in [
+            check::Article {
+                sources: None,
+                ..cx
+            },
+            check::Article {
+                secrets: None,
+                ..cx
+            },
+        ] {
+            assert!(
+                matches!(submit(missing,w,&old,&[])?,super::Published::Missing(m) if !m.is_empty())
+            );
+        }
+        let run = |w: &mut Write<'_>,
+                   prepared: &super::PreparedDraft,
+                   answers: &[(String, bool)]| submit(cx, w, prepared, answers);
         assert!(matches!(
             run(w, &old, &[])?,
             super::Published::ReviewNeeded(_)
@@ -986,10 +1066,30 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
             super::Published::ReviewNeeded(_)
         ));
         assert!(latest(w, d)?.is_none());
+        let incomplete = check::Article {
+            secrets: Some(check::Secrets {
+                list: &[secret],
+                chapters: &[],
+            }),
+            ..cx
+        };
         assert!(matches!(
-            run(w, &old, &answers)?,
+            submit(incomplete, w, &old, &answers)?,
+            super::Published::ReviewNeeded(_)
+        ));
+        let checked = super::screen_draft(old.draft(), incomplete);
+        let questions = super::spoiler_questions(old.draft(), incomplete, &checked);
+        assert_eq!(questions.len(), 1);
+        assert!(matches!(
+            submit(incomplete, w, &old, &[(questions[0].id.clone(), false)])?,
             super::Published::Written { .. }
         ));
+        let id = versions(w, d)?[0].id;
+        let saved = super::read_checks(w, id)?.unwrap();
+        assert!(saved.lines.iter().any(|s| s.contains("缺揭底章，未查全")));
+        assert_eq!(saved.spoiler_reviews, 1);
+        let n:i64=w.query_row("SELECT count(*) FROM checks c JOIN document_versions v ON c.digest=v.digest AND c.version=v.version WHERE v.id=?1",[id.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
+        assert_eq!(n, 3);
         Ok(())
     });
 }
@@ -1014,7 +1114,6 @@ fn document_writing_filters_channels_and_rejects_forged_quotes() {
             channel,
             read_through: false,
             materials: &materials,
-            old: None,
             current: None,
             findings: &[],
         });
@@ -1024,8 +1123,10 @@ fn document_writing_filters_channels_and_rejects_forged_quotes() {
         );
     }
     let reply = super::DraftReply {
+        comments: vec![],
         title: "标题".into(),
         sections: vec![super::DraftSection {
+            relies: Some(Default::default()),
             key: "a".into(),
             title: None,
             paragraphs: vec!["“这是原话。”".into()],
@@ -1073,7 +1174,10 @@ fn document_new_piece_is_independent_and_scoring_has_no_writing_inputs() {
             synopsis: "梗概",
             samples: &sample,
         },
+        None,
     );
+    assert_eq!(request["grades"].as_object().unwrap().len(), 5);
+    assert_eq!(request["fine"].as_object().unwrap().len(), 3);
     let keys: std::collections::BTreeSet<_> = request["material"]
         .as_object()
         .unwrap()
@@ -1102,15 +1206,6 @@ fn submit(
 ) -> Result<Written, ServiceError> {
     let method = Method::builtin();
     let sample = [shown("甲。")];
-    let links: Vec<_> = method
-        .items
-        .iter()
-        .map(|one| super::EvidenceLink {
-            item: one.key.clone(),
-            number: 4,
-            origin: super::Origin::New,
-        })
-        .collect();
     let made = MadeWith {
         task: started.task(),
         skills: vec![],
@@ -1125,7 +1220,6 @@ fn submit(
             manuscript: None,
             used: &made,
         },
-        links: &links,
         rating: super::Rating::Rate {
             method: &method,
             reply: grade(&method, &sample[0], false),
@@ -1395,4 +1489,338 @@ fn review_manual_score_survives_publishing_second_version() {
         assert_eq!(saved.sheet.total, score.sheet.total);
         Ok(())
     });
+}
+
+#[test]
+fn review_short_concepts_are_not_failed_quotes() {
+    let short = prepared(&[("a", "结论为“修改后再议”。")]);
+    assert!(short.retry_sections().is_empty());
+    assert!(short.notices().iter().any(|n| n.reason.contains("看一眼")));
+    assert_eq!(
+        prepared(&[("b", "“不符合要求的长引文内容”")]).retry_sections(),
+        ["b"]
+    );
+}
+
+#[test]
+fn review_repeated_grouping_is_idempotent_and_survives_revision() {
+    let ids = [FindingId::random(), FindingId::random()];
+    let groups = [calc::Point {
+        title: "a".into(),
+        ids: vec![ids[0]],
+    }];
+    let grouped = super::group_findings(prepared(&[("a", "旧稿")]), &ids, &groups).unwrap();
+    let next = super::group_findings(grouped, &ids, &groups).unwrap();
+    let count = |draft: &Draft| {
+        draft
+            .body
+            .sections
+            .iter()
+            .flat_map(|s| &s.entry)
+            .flat_map(|e| &e.findings)
+            .count()
+    };
+    assert_eq!(count(next.draft()), 2);
+    let changed = super::revise(
+        next.draft(),
+        &[],
+        &[("a".into(), calc::Update::Revise)],
+        prepared(&[("a", "新稿")]),
+    );
+    assert_eq!(count(changed.prepared.draft()), 2);
+}
+
+#[test]
+fn review_remaining_sections_lose_stale_verification() {
+    let p = shown("天亮了。");
+    let quote = format!("{{{{quote:{}:s1}}}}", p.paragraph());
+    let old = super::prepare_draft(
+        super::DraftReply {
+            comments: vec![],
+            title: "报告".into(),
+            sections: vec![super::DraftSection {
+                relies: Some(Default::default()),
+                key: "a".into(),
+                title: None,
+                paragraphs: vec![quote, "全书没有某个问题。".into()],
+            }],
+        },
+        std::slice::from_ref(&p),
+        true,
+    );
+    let mut reply = prepared(&[]);
+    reply.read_through = false;
+    let next = super::revise(
+        old.draft(),
+        &[super::ChangedParagraph {
+            old: Some(&p),
+            new: None,
+        }],
+        &[("a".into(), calc::Update::Keep)],
+        reply,
+    );
+    assert!(matches!(
+        next.prepared.draft().body.sections[0].blocks[0],
+        Block::Quote {
+            verified: false,
+            ..
+        }
+    ));
+    assert_eq!(next.prepared.retry_sections(), ["a"]);
+    let mut editor = old.draft;
+    editor.body.sections[0].set_by = SetBy::Editor;
+    let mut answer = prepared(&[]);
+    answer.read_through = false;
+    let result = super::revise(
+        &editor,
+        &[super::ChangedParagraph {
+            old: Some(&p),
+            new: None,
+        }],
+        &[("a".into(), calc::Update::Withdraw)],
+        answer,
+    );
+    assert!(result.prepared.retry_sections().is_empty());
+    assert!(result.editor_kept.contains("a"));
+    assert!(
+        result
+            .prepared
+            .notices()
+            .iter()
+            .any(|n| n.section == "a" && n.reason.contains("引文核不上") && !n.sentence.is_empty())
+    );
+    assert!(
+        matches!(&result.prepared.draft().body.sections[0].blocks[0],Block::Quote{verified:false,text,..} if text=="天亮了。")
+    );
+    assert!(
+        result.prepared.draft().body.sections[0].blocks[1] == editor.body.sections[0].blocks[1]
+    );
+    let replaced = super::revise(
+        next.prepared.draft(),
+        &[],
+        &[("a".into(), calc::Update::Revise)],
+        prepared(&[("a", "新结论")]),
+    );
+    assert!(replaced.prepared.notices().is_empty());
+    assert!(replaced.prepared.draft().body.sections[0].title.is_none());
+}
+
+#[test]
+fn review_author_does_not_receive_evidence() {
+    let method = Method::builtin();
+    let p = shown("甲。");
+    let score = super::calculate(
+        &method,
+        grade(&method, &p, false),
+        &[p],
+        &Default::default(),
+        None,
+    );
+    let data = super::writing_material(super::WritingInput {
+        directions: "方向",
+        channel: Channel::Author,
+        read_through: true,
+        materials: &[],
+        current: Some(&score),
+        findings: &[],
+    });
+    assert!(data.get("previous_evidence").is_none() && data.get("current_evidence").is_none());
+    assert!(data.to_string().contains("文学品质"));
+    assert!(!data.to_string().contains("评语"));
+}
+
+#[test]
+fn review_id_fragments_with_short_last_group_do_not_survive() {
+    let result = calc::fill("见1234-abcd-abcd-12:s1尾", &Default::default());
+    assert_eq!(result.text, "见尾");
+    assert_eq!(result.dropped, 1);
+    let result = calc::fill("20261228：S1线", &Default::default());
+    assert_eq!(result.text, "20261228：S1线");
+}
+
+#[test]
+fn review_round_trip_dependencies_comments_conclusion_and_origins() {
+    scenario(|w, b, d, t| {
+        use super::{Published, Rating};
+        let one = order(w, d, t, "one", 0, "running")?;
+        let first = begin(w, b, t, &one, d, new_goal(), 1)?;
+        let method = Method::builtin();
+        let samples = [shown("甲。")];
+        let made = super::Made {
+            manuscript: None,
+            used: &MadeWith {
+                task: t,
+                model: "replay".into(),
+                skills: vec![],
+                method: None,
+            },
+        };
+        let run = |w: &mut Write<'_>,
+                   start: &super::Started,
+                   doc: &super::PreparedDraft,
+                   rating: Rating<'_>| {
+            super::publish(
+                w,
+                start,
+                super::Delivery {
+                    prepared: doc,
+                    context: context(),
+                    spoiler_answers: &[],
+                    made: &made,
+                    rating,
+                },
+                5,
+            )
+        };
+        let stale = Default::default();
+        let rate = |reply| Rating::Rate {
+            method: &method,
+            reply,
+            paragraphs: &samples,
+            stale: &stale,
+        };
+        let answer = || grade(&method, &samples[0], false);
+        let draft = |name: &str, first: &str| {
+            super::prepare_draft(serde_json::from_value(serde_json::json!({
+            "title":"报告",
+            "sections":[{"key":"a","paragraphs":[first],"relies":{"items":[name]}},
+                        {"key":"b","paragraphs":["未改"],"relies":{"items":[method.items[1].name]}}]
+        })).unwrap(),&[],true)
+        };
+        let name = &method.items[0].name;
+        let mut doc = draft(name, "推荐本书出版。");
+        let mut missing = draft(name, "评估");
+        missing.relies.remove("a");
+        assert!(
+            matches!(run(w,&first,&missing,rate(answer()))?,Published::RewriteNeeded(ns) if ns.iter().any(|n|n.section=="a"))
+        );
+        let mut r = answer();
+        r.links.pop();
+        assert!(matches!(
+            run(w, &first, &doc, rate(r))?,
+            Published::ScoreNeeded
+        ));
+        let mut r = answer();
+        r.items[0].evidence[0].says = "前句。这里有“不在稿件里的长引文内容”。".into();
+        assert!(
+            matches!(run(w,&first,&doc,rate(r))?,Published::ScoreCorrection(ns) if ns.iter().any(|n| n.sentence.starts_with("这里") &&n.reason.contains("引文")))
+        );
+        assert!(matches!(
+            run(w, &first, &draft("错项", "评估"), rate(answer()))?,
+            Published::RewriteNeeded(_)
+        ));
+        let revise = || super::ScoreReply {
+            conclusion: Some(Conclusion::ReviseFirst),
+            ..answer()
+        };
+        assert!(
+            matches!(run(w,&first,&doc,rate(revise()))?,Published::RewriteNeeded(ns) if ns.iter().any(|n|n.section=="a"))
+        );
+        let ids = [FindingId::random(), FindingId::random()];
+        doc = super::group_findings(
+            draft(name, "目前不能推荐出版。"),
+            &ids,
+            &[calc::Point {
+                title: "a".into(),
+                ids: vec![ids[0]],
+            }],
+        )
+        .unwrap();
+        let mut r = revise();
+        r.items[0].evidence[0].says = "可以叫作“转折”。".into();
+        assert!(
+            matches!(run(w,&first,&doc,rate(r))?,Published::Written{notices,..} if notices.iter().any(|n|n.reason.contains("看一眼")))
+        );
+        let id = versions(w, d)?[0].id;
+        let before = super::read_score(w, id)?.unwrap();
+        let item = &method.items[0].key;
+        assert!(before.relies["a"].items.contains(item));
+        let now = calc::change(
+            &method,
+            &before,
+            &[ai7_protocol::ops::documents::ScoreChange::Score {
+                item: item.clone(),
+                score: Some(105),
+            }],
+        )
+        .unwrap();
+        super::record_score(w, b, d, id, DocumentSource::Editor, &now, 6)?;
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1 AND key='one'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let two = order(w, d, t, "two", 1, "running")?;
+        let (at, old, _) = latest(w, d)?.unwrap();
+        let second = begin(w, b, t, &two, d, Goal::Revise(at), 7)?;
+        let mut reply = draft(name, "改后");
+        reply.draft.body.sections[1].blocks.clear();
+        reply.comments = vec![
+            (item.clone(), "新评语".into()),
+            (method.items[1].key.clone(), "不能带入".into()),
+        ];
+        let next = super::rewrite_comments(&old, &before.relies, &before, &now, reply);
+        assert!(next.retry_sections().is_empty());
+        assert!(matches!(
+            run(w, &second, &next, Rating::Keep)?,
+            Published::Written { .. }
+        ));
+        let saved = super::read_score(w, versions(w, d)?[1].id)?.unwrap();
+        assert!(saved.sheet.items[0].comment == "新评语");
+        assert!(saved.sheet.items[1] == before.sheet.items[1]);
+        let body = latest(w, d)?.unwrap().1.body;
+        assert!(body.sections[1] == old.body.sections[1]);
+        assert!(body.sections[0] != old.body.sections[0]);
+        assert_eq!(
+            body.sections
+                .iter()
+                .flat_map(|s| &s.entry)
+                .flat_map(|e| &e.findings)
+                .copied()
+                .collect::<Vec<_>>(),
+            ids
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn review_editor_section_with_different_conclusion_only_warns() {
+    scenario(|w, b, d, t| {
+        let key = order(w, d, t, "one", 0, "running")?;
+        let first = begin(w, b, t, &key, d, new_goal(), 1)?;
+        let method = Method::builtin();
+        let samples = [shown("甲。")];
+        let mut doc = prepared(&[("a", "目前不能推荐出版。")]);
+        doc.draft.body.sections[0].set_by = SetBy::Editor;
+        let result = super::publish(
+            w,
+            &first,
+            super::Delivery {
+                prepared: &doc,
+                context: context(),
+                spoiler_answers: &[],
+                made: &super::Made {
+                    manuscript: None,
+                    used: &MadeWith {
+                        task: t,
+                        model: "replay".into(),
+                        skills: vec![],
+                        method: None,
+                    },
+                },
+                rating: super::Rating::Rate {
+                    method: &method,
+                    reply: grade(&method, &samples[0], false),
+                    paragraphs: &samples,
+                    stale: &Default::default(),
+                },
+            },
+            2,
+        )?;
+        assert!(
+            matches!(result,super::Published::Written{notices,..} if notices.iter().any(|n|n.section=="a"&&n.reason.contains("结论")))
+        );
+        Ok(())
+    })
 }

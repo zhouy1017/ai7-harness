@@ -920,3 +920,32 @@ fn withdrawal_also_clears_the_same_unlisted_deduction() {
     let absent = rewrite(&answer(Grade::Good, Fine::Mid, cited(&[])), &withdrawn);
     assert!(!of(&rewrite(&single, &absent), FIRST).evidence[1].overruled);
 }
+
+#[test]
+fn review_withdrawing_unlisted_recalculates_immediately() {
+    let base = answer(Grade::Good, Fine::Mid, cited(&[2]));
+    let mut old = fresh(&base);
+    let denied = ai7_documents::calc::Cited::of(&old.sheet.items[0].evidence[1]);
+    old.states[0].rejected.insert(denied.clone());
+    old.sheet.items[0].evidence[1] = sibling(7, 2);
+    let method = Method::builtin();
+    let prior = change(&method, &old, &[]).unwrap();
+    let next = ai7_documents::calc::withdraw_rejected(&method, &prior, FIRST, &denied).unwrap();
+    let settled = change(&method, &next, &[]).unwrap();
+    assert_ne!(prior.sheet.total, settled.sheet.total);
+    assert_eq!(next.sheet.total, settled.sheet.total);
+}
+
+#[test]
+fn review_reused_number_does_not_clear_an_older_notice() {
+    let mut now = fresh(&answer(Grade::Good, Fine::Mid, cited(&[2])));
+    let old = Note::Unsure {
+        item: FIRST.into(),
+        number: 2,
+        current: ai7_documents::calc::Cited::of(&sibling(2, 2)),
+        prior: vec![],
+    };
+    now.pending.push(old.clone());
+    let changed = overrule(&now, &[2], true);
+    assert_eq!(changed.pending, [old]);
+}

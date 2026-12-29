@@ -1,6 +1,6 @@
 //! 写作办法可换。文章送审、引文和版本用同一条路径。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ai7_protocol::{
     ids::FindingId,
@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// 文章和判档各一份文字，跟随 core 编译，离线重放不依赖工作目录。
-/// T-419 可直接替换 article-default.md，或把选用的技能正文传给 WritingInput.directions。
+/// T-419 的写法放在 assets/writing/，经 WritingInput.directions 传入，不改这里的离线默认稿。
 /// 两份审稿报告沿用 assets/skills/report.*.md。写法变动不改组装、核对和存版。
 /// 出厂初稿写法，须同样例复核。【待验】
 pub const ARTICLE_DIRECTIONS: &str = include_str!("article-default.md");
@@ -44,7 +44,6 @@ pub struct WritingInput<'a> {
     pub channel: Channel,
     pub read_through: bool,
     pub materials: &'a [WritingMaterial<'a>],
-    pub old: Option<&'a Scored>,
     pub current: Option<&'a Scored>,
     pub findings: &'a [FindingId],
 }
@@ -62,33 +61,28 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
                 .then(|| json!({"id": id, "text": text})),
         })
         .collect();
-    // 只有内部起草能看到旧依据的说法。给作者用编号核对来历，不能带出内部评语。
     let report = matches!(input.channel, Channel::Internal | Channel::Author);
-    let numbered = |score: Option<&Scored>| {
-        score
-            .into_iter()
-            .filter(|_| report)
-            .flat_map(|s| &s.sheet.items)
-            .flat_map(|item| {
-                item.evidence.iter().map(|one| {
-                    let mut value = json!({"item":item.key,"number":one.number});
-                    if input.channel == Channel::Internal {
-                        value["says"] = json!(one.says);
-                        let places: Vec<_> = one.seen.iter().map(|q| q.at.paragraph).collect();
-                        value["paragraphs"] = json!(places);
-                    }
-                    value
-                })
-            })
-            .collect::<Vec<_>>()
-    };
+    let grades: Vec<_> = input
+        .current
+        .filter(|_| report)
+        .into_iter()
+        .flat_map(|s| &s.sheet.items)
+        .map(|one| {
+            let mut grade = json!({"name":one.name,"grade":one.grade});
+            if input.channel == Channel::Internal {
+                grade["key"] = json!(one.key);
+                grade["score"] = json!(one.edited.or(one.computed));
+                grade["comment"] = json!(one.comment);
+            }
+            grade
+        })
+        .collect();
     json!({
         "directions": input.directions,
         "channel": input.channel,
         "read_through": input.read_through,
         "materials": materials,
-        "previous_evidence": numbered(input.old),
-        "current_evidence":numbered(input.current),
+        "grades":grades,
         "conclusion":input.current.filter(|_|report).and_then(|s|s.sheet.conclusion),
         "findings":if report {input.findings}else{&[]},
     })
@@ -99,6 +93,8 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
 pub struct DraftReply {
     pub title: String,
     pub sections: Vec<DraftSection>,
+    #[serde(default)]
+    pub comments: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -107,9 +103,34 @@ pub struct DraftSection {
     pub key: String,
     pub title: Option<String>,
     pub paragraphs: Vec<String>,
+    #[serde(default)]
+    pub relies: Option<calc::Relies>,
+}
+
+/// 仅在文档里显示。含原句，不提供调试输出。
+#[derive(Clone, serde::Serialize, Deserialize)]
+pub struct Notice {
+    pub section: String,
+    pub sentence: String,
+    pub reason: String,
+}
+impl Notice {
+    pub(super) fn new(section: &str, sentence: &str, reason: &str) -> Self {
+        Self {
+            section: section.into(),
+            sentence: sentence.into(),
+            reason: reason.into(),
+        }
+    }
 }
 
 pub struct PreparedDraft {
+    /// 沿用的节沿用旧版评分依据。新写的节必须另交，不能照抄上次的关联。
+    pub(super) retained: BTreeSet<String>,
+    pub(super) relies: BTreeMap<String, calc::Relies>,
+    pub(super) comments: Vec<(String, String)>,
+    pub(super) changed_items: Option<BTreeSet<String>>,
+    pub(super) notices: Vec<Notice>,
     pub(super) draft: Draft,
     /// 这几节退回重写，不能把部分稿当成完整稿交付。
     pub(super) retry: Vec<String>,
@@ -118,6 +139,61 @@ pub struct PreparedDraft {
 }
 
 impl PreparedDraft {
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// 给程序组装的条目稿使用。公开块照常过交稿检查，内部块留在条目里，不发给模型。
+    pub fn structured(mut draft: Draft, shown: &[Shown], read_through: bool) -> Self {
+        let mut notices = Vec::new();
+        let mut retry = Vec::new();
+        let mut keys = BTreeSet::new();
+        for section in &mut draft.body.sections {
+            if section.key.is_empty() || !keys.insert(section.key.clone()) {
+                retry.push(section.key.clone());
+            }
+            for block in &mut section.blocks {
+                if let Block::Quote { text, at, verified } = block {
+                    *verified = at.is_some_and(|pos| {
+                        shown.iter().any(|p| {
+                            p.paragraph() == pos.paragraph
+                                && p.text().match_indices(text.as_str()).any(|(start, _)| {
+                                    let from = ai7_text::utf16_len(&p.text()[..start]);
+                                    p.place(ai7_text::TextRange::new(
+                                        from,
+                                        from + ai7_text::utf16_len(text),
+                                    ))
+                                    .ok()
+                                        == Some(pos)
+                                })
+                        })
+                    });
+                    if !*verified {
+                        *at = None;
+                        notices.push(Notice::new(&section.key, text, "引文核不上，未复核"));
+                        if section.set_by != SetBy::Editor {
+                            retry.push(section.key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let retry_title = draft.title.trim().is_empty();
+        let mut prepared = Self {
+            draft,
+            retry,
+            retry_title,
+            read_through,
+            notices,
+            retained: BTreeSet::new(),
+            relies: BTreeMap::new(),
+            comments: vec![],
+            changed_items: None,
+        };
+        super::revision::check_coverage(&mut prepared);
+        prepared
+    }
+
     pub fn draft(&self) -> &Draft {
         &self.draft
     }
@@ -129,24 +205,75 @@ impl PreparedDraft {
     }
 }
 
+pub(super) fn quote_issue<'a>(
+    key: &str,
+    text: &'a str,
+    filled: &calc::Filled,
+    notices: &mut Vec<Notice>,
+) -> Option<(&'a str, &'static str)> {
+    let sentence = |part: &str| {
+        ai7_text::sentences(text)
+            .into_iter()
+            .filter_map(|r| r.slice(text).ok())
+            .find(|s| s.contains(part))
+            .unwrap_or(text)
+    };
+    for word in &filled.review {
+        notices.push(Notice::new(
+            key,
+            sentence(word),
+            "引号里的话稿件里没有，看一眼",
+        ));
+    }
+    if filled.dropped > 0 {
+        Some((sentence("quote:"), "引文占位核不上，请重写这一节"))
+    } else if let Some(word) = filled.unverified.first() {
+        Some((sentence(word), "原文只能用核过的引文占位，请重写这一节"))
+    } else {
+        None
+    }
+}
+
 pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool) -> PreparedDraft {
     let source = Source::new(paragraphs);
     let mut retry = Vec::new();
     let mut sections = Vec::new();
     let mut keys = BTreeSet::new();
-    let check = |text: &str| {
+    let mut relies = BTreeMap::new();
+    let mut notices = Vec::new();
+    let mut check = |key: &str, text: &str| {
         let filled = source.fill(&text.replace("\r\n", "\n").replace('\r', "\n"));
-        let valid = filled.dropped == 0
-            && filled.unverified.is_empty()
-            && calc::absence_claims(&filled.text, read_through).is_empty();
-        valid.then_some(filled)
+        let reason = quote_issue(key, text, &filled, &mut notices).or_else(|| {
+            (!calc::absence_claims(&filled.text, read_through).is_empty())
+                .then_some((text, "没有通读完，不能断言全书没有"))
+        });
+        if let Some((line, why)) = reason {
+            notices.push(Notice::new(key, line, why));
+            None
+        } else {
+            Some(filled)
+        }
     };
+    let comments = reply
+        .comments
+        .into_iter()
+        .filter_map(|(key, text)| {
+            let value = check(&key, &text);
+            if value.is_none() {
+                retry.push(key.clone());
+            }
+            value.map(|f| (key, f.text))
+        })
+        .collect();
     for one in reply.sections {
+        if let Some(on) = one.relies {
+            relies.insert(one.key.clone(), on);
+        }
         if one.paragraphs.iter().all(|s| s.trim().is_empty()) {
             retry.push(one.key);
             continue;
         }
-        let title = match one.title.as_deref().map(check) {
+        let title = match one.title.as_deref().map(|text| check(&one.key, text)) {
             Some(None) => {
                 retry.push(one.key);
                 continue;
@@ -154,7 +281,11 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
             Some(Some(title)) => Some(title.text),
             None => None,
         };
-        let filled: Option<Vec<_>> = one.paragraphs.iter().map(|text| check(text)).collect();
+        let filled: Option<Vec<_>> = one
+            .paragraphs
+            .iter()
+            .map(|text| check(&one.key, text))
+            .collect();
         if let Some(filled) = filled.filter(|_| !one.key.is_empty() && keys.insert(one.key.clone()))
         {
             let mut entry = EntryDetail::default();
@@ -185,9 +316,10 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
             retry.push(one.key);
         }
     }
-    let title = check(&reply.title).filter(|one| !one.text.trim().is_empty());
+    let title = check("标题", &reply.title).filter(|one| !one.text.trim().is_empty());
     let retry_title = title.is_none();
     PreparedDraft {
+        retained: BTreeSet::new(),
         draft: Draft {
             title: title.map_or_else(String::new, |title| title.text),
             body: DocumentBody { sections },
@@ -195,6 +327,10 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
         retry,
         retry_title,
         read_through,
+        relies,
+        comments,
+        changed_items: None,
+        notices,
     }
 }
 
@@ -224,12 +360,12 @@ pub fn spoiler_questions<'a>(
         .enumerate()
         .filter_map(|(secret, one)| {
             // 即使关键词全换，仍交语义复核；已在揭底章以前写明的除外。
-            let reveal = chapter(one.reveal.chapter)?;
+            let reveal = chapter(one.reveal.chapter);
             if one
                 .told_in
                 .iter()
                 .filter_map(|id| chapter(*id))
-                .any(|at| at < reveal)
+                .any(|at| reveal.is_some_and(|reveal| at < reveal))
             {
                 return None;
             }
@@ -243,7 +379,10 @@ pub fn spoiler_questions<'a>(
                 .iter()
                 .filter(|b| b.why == check::BlockWhy::Spoiler { secret })
                 .flat_map(|b| &b.at);
-            let key = format!("{digest}/{secret}/{one:?}/{:?}", context.people);
+            let key = format!(
+                "{digest}/{secret}/{one:?}/{:?}/{:?}",
+                context.people, secrets.chapters
+            );
             Some(SpoilerQuestion {
                 id: format!("{:032x}", ai7_text::fingerprint(&key)),
                 secret,
@@ -256,24 +395,35 @@ pub fn spoiler_questions<'a>(
 pub(super) fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
     let mut found = vec![check::Passage::title(&draft.title)];
     for section in &draft.body.sections {
-        found.extend(section.title.as_deref().map(check::Passage::title));
-        for block in &section.blocks {
-            match block {
-                Block::Paragraph { text } | Block::Item { text, .. } => {
-                    found.push(check::Passage::text(text))
-                }
-                Block::List { items } => {
-                    found.extend(items.iter().map(|one| check::Passage::text(one)))
-                }
-                Block::Quote { text, .. } => found.push(check::Passage::quote(text)),
-                Block::Table { columns, rows } => {
-                    found.extend(
-                        columns
-                            .iter()
-                            .chain(rows.iter().flatten())
-                            .map(|one| check::Passage::text(one)),
-                    );
-                }
+        found.extend(section_passages(section));
+    }
+    found
+}
+
+pub(super) fn section_passages(section: &Section) -> Vec<check::Passage<'_>> {
+    let mut found = Vec::new();
+    found.extend(section.title.as_deref().map(check::Passage::title));
+    for block in &section.blocks {
+        match block {
+            Block::Paragraph { text } | Block::Item { text, .. } => {
+                found.push(check::Passage::text(text))
+            }
+            Block::List { items } => {
+                found.extend(items.iter().map(|one| check::Passage::text(one)))
+            }
+            Block::Quote {
+                text,
+                verified: true,
+                ..
+            } => found.push(check::Passage::quote(text)),
+            Block::Quote { text, .. } => found.push(check::Passage::text(text)),
+            Block::Table { columns, rows } => {
+                found.extend(
+                    columns
+                        .iter()
+                        .chain(rows.iter().flatten())
+                        .map(|one| check::Passage::text(one)),
+                );
             }
         }
     }
@@ -290,6 +440,7 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
         });
     };
     // 以归并后的人物表补齐每一个人的叫法，重名而无法唯一认人的不擅自合并。
+    let mut incomplete = context.people.is_empty();
     let people: Vec<Vec<_>> = secrets
         .list
         .iter()
@@ -303,7 +454,10 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
                         .filter(|person| who.names.iter().any(|name| person.names.contains(name)));
                     match (matched.next(), matched.next()) {
                         (Some(person), None) => *person,
-                        _ => *who,
+                        _ => {
+                            incomplete = true;
+                            *who
+                        }
                     }
                 })
                 .collect()
@@ -323,19 +477,41 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
         }),
         ..context
     });
-    if context.channel == Channel::External
-        && list
+    if context.channel == Channel::External {
+        for block in &mut report.blocks {
+            if matches!(block.why, check::BlockWhy::Spoiler { .. })
+                && let Some(at) = block.at.first()
+                && let Some(index) = ai7_text::sentences(passages[at.passage].text)
+                    .iter()
+                    .position(|s| s.start <= at.range.start && at.range.start < s.end)
+            {
+                block.says = format!(
+                    "第{}处文字第{}句，{}",
+                    at.passage + 1,
+                    index + 1,
+                    block.says
+                );
+            }
+        }
+        let mut details = Vec::new();
+        if incomplete {
+            details.push("人物表为空或称呼不能唯一认定，未查全");
+        }
+        if list
             .iter()
             .any(|s| !secrets.chapters.contains(&s.reveal.chapter))
-    {
-        let detail = match report.items.get(&check::Check::Spoilers) {
-            Some(check::State::Done(s) | check::State::Partly(s)) => s.as_str(),
-            _ => "",
-        };
-        report.items.insert(
-            check::Check::Spoilers,
-            check::State::Partly(format!("{detail}。缺揭底章，未查全。")),
-        );
+        {
+            details.push("缺揭底章，未查全");
+        }
+        if !details.is_empty() {
+            if let Some(check::State::Partly(s)) = report.items.get(&check::Check::Spoilers) {
+                details.push(s);
+            }
+            report.items.insert(
+                check::Check::Spoilers,
+                check::State::Partly(details.join("。")),
+            );
+        }
     }
     report
 }
@@ -384,16 +560,19 @@ mod tests {
         })];
         let sections = vec![
             DraftSection {
+                relies: Some(Default::default()),
                 key: "first".into(),
                 title: None,
                 paragraphs: vec![format!("{{{{quote:{id}:s1}}}}")],
             },
             DraftSection {
+                relies: Some(Default::default()),
                 key: "second".into(),
                 title: None,
                 paragraphs: vec![format!("{{{{quote:{id}:s9}}}}")],
             },
             DraftSection {
+                relies: Some(Default::default()),
                 key: "last".into(),
                 title: None,
                 paragraphs: vec!["全书没有某个问题。".into()],
@@ -401,6 +580,7 @@ mod tests {
         ];
         let prepared = prepare_draft(
             DraftReply {
+                comments: vec![],
                 title: "报告".into(),
                 sections,
             },

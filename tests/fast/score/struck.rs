@@ -575,7 +575,7 @@ fn a_legacy_overrule_keeps_its_origin_and_notice_until_handled() {
     assert!(handled.pending.is_empty());
     let unlisted = again.states.iter().find(|one| one.key == OTHER).unwrap();
     let chosen = unlisted.rejected.first().unwrap();
-    let recalled = ai7_documents::calc::withdraw_rejected(&again, OTHER, chosen).unwrap();
+    let recalled = ai7_documents::calc::withdraw_rejected(&renamed, &again, OTHER, chosen).unwrap();
     assert!(
         recalled
             .states

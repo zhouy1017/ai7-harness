@@ -1,8 +1,8 @@
 //! 小改沿用，大改交回通读。按改动更新和改分后重写都先拼成候选稿，再走统一交稿核对。
-use super::{ChangedParagraph, Draft, PreparedDraft, update_material};
+use super::{ChangedParagraph, Draft, Notice, PreparedDraft, update_material};
 use crate::calc::{self, Relies, Scored, Update};
 use ai7_archive::BookVerdict;
-use ai7_protocol::work::standard::SetBy;
+use ai7_protocol::{ops::documents::Block, work::standard::SetBy};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,13 +34,37 @@ pub fn rewrite_comments(
     now: &Scored,
     mut reply: PreparedDraft,
 ) -> PreparedDraft {
-    let wanted = calc::affected(&old.body, relies, &calc::changed(&before.sheet, &now.sheet));
+    let changes = calc::changed(&before.sheet, &now.sheet);
+    let mut wanted = calc::affected(&old.body, relies, &changes);
+    wanted.retain(|key| {
+        !old.body
+            .sections
+            .iter()
+            .any(|s| s.key == *key && super::scan::is_other(s))
+    });
+    reply.changed_items = Some(changes.items);
+    reply.relies.retain(|key, _| wanted.contains(key));
     splice(old, &wanted, &mut reply);
+    for (key, on) in relies {
+        if reply.retained.contains(key) {
+            reply.relies.insert(key.clone(), on.clone());
+        }
+    }
+    super::scan::regroup(old, &mut reply);
+    check_coverage(&mut reply);
     reply
 }
 
 fn splice(old: &Draft, wanted: &BTreeSet<String>, reply: &mut PreparedDraft) {
     let spliced = calc::splice(&old.body, wanted, &reply.draft.body.sections);
+    reply.retained = old
+        .body
+        .sections
+        .iter()
+        .filter(|s| !wanted.contains(&s.key))
+        .map(|s| s.key.clone())
+        .collect();
+    reply.relies.retain(|key, _| !reply.retained.contains(key));
     reply.retry.extend(spliced.missing);
     reply.draft = Draft {
         title: old.title.clone(),
@@ -81,8 +105,10 @@ pub fn revise(
     let mut wanted = BTreeSet::new();
     let mut withdrawn = BTreeSet::new();
     for one in &old.body.sections {
-        let changed_quote=one.entry.iter().flat_map(|entry|&entry.seen).any(|q|touched.contains(&q.at.paragraph))
-            || one.blocks.iter().any(|block|matches!(block,ai7_protocol::ops::documents::Block::Quote{at:Some(at),..} if touched.contains(&at.paragraph)));
+        let changed_quote = one.entry.iter().flat_map(|entry| &entry.seen)
+            .any(|q| touched.contains(&q.at.paragraph)) || one.blocks.iter().any(|block| {
+                matches!(block, Block::Quote { at: Some(at), .. } if touched.contains(&at.paragraph))
+            });
         let revise = settled.revised.contains(&one.key);
         let remove = settled.withdrawn.contains(&one.key);
         if one.set_by == SetBy::Editor && (revise || remove || changed_quote) {
@@ -112,17 +138,63 @@ pub fn revise(
         .retain(|s| !withdrawn.contains(&s.key));
     reply.draft.body.sections.extend(additions);
     for one in &mut reply.draft.body.sections {
-        if unreviewed.contains(&one.key) && one.set_by != SetBy::Editor {
-            let label = "沿用旧稿结论，未复核";
-            let title = one.title.get_or_insert_default();
-            if !title.starts_with(label) {
-                *title = format!("{label} {title}").trim_end().into();
+        if unreviewed.contains(&one.key) {
+            reply
+                .notices
+                .push(Notice::new(&one.key, "", "沿用旧稿结论，未复核"));
+            for block in &mut one.blocks {
+                if let Block::Quote { text, at, verified } = block
+                    && at.is_some_and(|p| touched.contains(&p.paragraph))
+                {
+                    *verified = false;
+                    *at = None;
+                    reply
+                        .notices
+                        .push(Notice::new(&one.key, text, "原文有变，引文核不上"));
+                }
+            }
+            if let Some(entry) = &mut one.entry {
+                entry.seen.retain(|q| {
+                    let keep = !touched.contains(&q.at.paragraph);
+                    if !keep {
+                        reply
+                            .notices
+                            .push(Notice::new(&one.key, &q.quote, "原文有变，引文核不上"));
+                    }
+                    keep
+                });
             }
         }
     }
+    super::scan::regroup(old, &mut reply);
+    check_coverage(&mut reply);
     Revision {
         prepared: reply,
         unreviewed,
         editor_kept,
+    }
+}
+
+pub(super) fn check_coverage(reply: &mut PreparedDraft) {
+    if reply.read_through {
+        return;
+    }
+    if !calc::absence_claims(&reply.draft.title, false).is_empty() {
+        reply.retry_title = true;
+    }
+    for section in &reply.draft.body.sections {
+        for line in super::writing::section_passages(section)
+            .iter()
+            .flat_map(|p| calc::absence_claims(p.text, false))
+        {
+            reply.notices.push(Notice::new(
+                &section.key,
+                &line,
+                "未通读，不能断言全书没有，未复核",
+            ));
+            if section.set_by != SetBy::Editor && !reply.retry.contains(&section.key) {
+                reply.retry.push(section.key.clone());
+            }
+        }
     }
 }

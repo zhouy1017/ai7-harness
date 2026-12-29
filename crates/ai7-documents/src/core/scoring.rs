@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::calc::{self, Answer, CrucialNo, Fine, ItemAnswer, Method, RiskAnswer, Scored};
 
-/// 只有这三种材料能进入打分请求。刻度表是方法说明，和材料分别发送。
+/// 评分仅使用这三种材料。重写另给上次已核的编号依据，来历由打分步骤回答。
 pub struct ScoreInput<'a> {
     pub notes: &'a [&'a str],
     pub synopsis: &'a str,
@@ -37,6 +37,7 @@ pub const SCORE_INSTRUCTIONS: &str = include_str!("score-direct.md");
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScoreReply {
+    pub links: Vec<EvidenceLink>,
     pub items: Vec<GradeReply>,
     pub risks: Vec<RiskReply>,
     pub conclusion: Option<Conclusion>,
@@ -137,7 +138,20 @@ pub fn calculate(
     stale: &BTreeSet<ParagraphId>,
     previous: Option<&Scored>,
 ) -> Scored {
+    assess(method, reply, paragraphs, stale, previous).0
+}
+
+pub(super) fn assess(
+    method: &Method,
+    reply: ScoreReply,
+    paragraphs: &[Shown],
+    stale: &BTreeSet<ParagraphId>,
+    previous: Option<&Scored>,
+) -> (Scored, Vec<super::Notice>, Vec<super::Notice>) {
+    let mut notices = Vec::new();
+    let mut corrections = Vec::new();
     let source = Source::new(paragraphs);
+    let mut reviews = Vec::new();
     let items = reply
         .items
         .into_iter()
@@ -169,7 +183,18 @@ pub fn calculate(
                         outdated.insert(one.number);
                     }
                     let says = source.fill(&one.says);
-                    let safe = says.dropped == 0 && says.unverified.is_empty();
+                    if !says.review.is_empty() {
+                        reviews.push(calc::Note::QuoteReview {
+                            item: item.key.clone(),
+                            number: one.number,
+                        });
+                    }
+                    let issue =
+                        super::writing::quote_issue(&item.key, &one.says, &says, &mut notices);
+                    if let Some((line, reason)) = issue {
+                        corrections.push(super::Notice::new(&item.key, line, reason));
+                    }
+                    let safe = issue.is_none();
                     if !safe {
                         unverified.insert(one.number);
                     }
@@ -231,7 +256,13 @@ pub fn calculate(
             .collect(),
         conclusion: reply.conclusion,
     };
-    calc::score(method, &answer, previous)
+    let mut scored = calc::score(method, &answer, previous);
+    scored.notes.extend(reviews);
+    if !reconcile(&mut scored, &reply.links) || !corrections.is_empty() {
+        scored.sheet.total = None;
+        scored.sheet.grade = None;
+    }
+    (scored, notices, corrections)
 }
 
 /// 任何被当成评语交出的文字都得过同一道覆盖检查。
@@ -253,8 +284,13 @@ pub(super) fn complete(score: &Scored, read_through: bool) -> bool {
                 .any(|one| one.level == RiskLevel::High && !one.reviewed))
 }
 
-/// 模板可以换。模型只看本次评估项、风险说明和三种评分材料，拿不到起草请求。
-pub fn score_request(instructions: &str, method: &Method, input: ScoreInput<'_>) -> Value {
+/// 模板可以换。评分请求仅带方案、三种材料和旧依据，不带起草请求。
+pub fn score_request(
+    instructions: &str,
+    method: &Method,
+    input: ScoreInput<'_>,
+    old: Option<&Scored>,
+) -> Value {
     let items: Vec<_> = method
         .items
         .iter()
@@ -265,10 +301,19 @@ pub fn score_request(instructions: &str, method: &Method, input: ScoreInput<'_>)
         .iter()
         .map(|one| json!({"key":one.key,"name":one.name}))
         .collect();
-    json!({"instructions":instructions,"items":items,"risks":risks,"material":score_material(input)})
+    // 只取上轮已核对的可见原话，排除编辑处置、内部理由和分数。
+    let previous: Vec<_> = old.into_iter().flat_map(|s| &s.sheet.items)
+        .flat_map(|item| {
+            item.evidence.iter().map(|one| {
+                json!({"item":item.key,"number":one.number,"says":one.says,"good":one.good,"quotes":one.seen})
+            })
+        }).collect();
+    json!({"instructions":instructions,"items":items,"risks":risks,"material":score_material(input),"previous_evidence":previous,
+        "grades":{"outstanding":"卓越，可作标杆","good":"优秀，少量修改即可","adequate":"合格，需常规修改","weak":"薄弱，需较大修改","unfit":"不宜，在这一项上不宜出版"},
+        "fine":{"low":"低","mid":"中","high":"高"}})
 }
 
-/// 报告起草自报的来历。“新增”也要明说，不能把漏答当成新增。
+/// 判档自报的来历。“新增”也要明说，不能把漏答当成新增。
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Origin {

@@ -123,3 +123,102 @@ fn review_detached_draft_kept_once_after_real_merge() {
         ["1"]
     );
 }
+
+#[test]
+fn review_structured_publication_keeps_internal_blocks_separate() {
+    use ai7_documents::check;
+    use ai7_protocol::{
+        ids::RoundId,
+        ops::documents::{EntryDetail, MadeWith},
+        work::terms::{Channel, DocumentKind},
+    };
+    let machine = Machine::with_two_books();
+    let doc = DocumentId::random();
+    let task = TaskId::random();
+    machine.edit(0,&format!(r#"INSERT INTO tasks(id,kind,title,state,frozen) VALUES('{task}','document','写稿','running','{{}}');
+        INSERT INTO work_orders(task,key,place,kind,target,state,body) VALUES('{task}','one',0,'report','{doc}','running','{{"target":{{"on":"document","document":"{doc}"}}}}');"#));
+    machine
+        .shelf()
+        .book(book(0))
+        .run(move |w| {
+            let started = core::begin(
+                w,
+                book(0),
+                task,
+                &OrderKey("one".into()),
+                doc,
+                Goal::New {
+                    kind: DocumentKind::Press,
+                    channel: Channel::External,
+                    audience: None,
+                },
+                1,
+            )?;
+            let entry = EntryDetail {
+                internal: vec![Block::Paragraph {
+                    text: "内部意见".into(),
+                }],
+                ..Default::default()
+            };
+            let draft = Draft {
+                title: "公开稿".into(),
+                body: DocumentBody {
+                    sections: vec![Section {
+                        key: "a".into(),
+                        title: None,
+                        set_by: SetBy::Ai7,
+                        blocks: vec![Block::Paragraph {
+                            text: "公开文字".into(),
+                        }],
+                        entry: Some(entry),
+                    }],
+                },
+            };
+            let prepared = core::PreparedDraft::structured(draft, &[], true);
+            let result = core::publish(
+                w,
+                &started,
+                core::Delivery {
+                    prepared: &prepared,
+                    spoiler_answers: &[],
+                    rating: core::Rating::Keep,
+                    context: check::Article {
+                        channel: Channel::External,
+                        passages: &[],
+                        people: &[],
+                        titles: &[],
+                        manuscript: Some(&[]),
+                        sources: Some(check::Sources {
+                            grounds: &[],
+                            claims: &[],
+                            answers: Some(&[]),
+                        }),
+                        secrets: Some(check::Secrets {
+                            list: &[],
+                            chapters: &[],
+                        }),
+                        materials: Some(&[]),
+                        examples: None,
+                    },
+                    made: &core::Made {
+                        manuscript: Some((RoundId::random(), VersionId::random())),
+                        used: &MadeWith {
+                            task,
+                            skills: vec![],
+                            model: "replay".into(),
+                            method: None,
+                        },
+                    },
+                },
+                2,
+            )?;
+            assert!(matches!(result, core::Published::Written { .. }));
+            let saved = core::latest(w, doc)?.unwrap().1;
+            assert!(saved.body == prepared.draft().body);
+            let checks = core::read_checks(w, core::versions(w, doc)?[0].id)?.unwrap();
+            assert!(checks.lines.iter().all(|s| !s.contains("内部意见")));
+            assert!(checks.lines.iter().any(|s| s.contains("未查全")));
+            Ok(())
+        })
+        .unwrap();
+}

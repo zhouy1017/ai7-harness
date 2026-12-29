@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 use ai7_protocol::{
     error::ServiceError,
     ids::ParagraphId,
-    ops::{documents::DocumentSource, findings::Finding},
+    ops::{
+        documents::{Conclusion, DocumentSource},
+        findings::Finding,
+    },
     work::terms::{Channel, DocumentKind},
 };
 use ai7_runtime::ops::shown::Shown;
@@ -17,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    Made, PreparedDraft, ScoreReply, Started, Written, calculate, itemized_report, read_score,
+    Made, Notice, PreparedDraft, ScoreReply, Started, Written, itemized_report, read_score,
     record_score, result_version, screen_draft, spoiler_questions, versions::finish,
 };
 
@@ -37,18 +40,20 @@ pub struct Delivery<'a> {
     /// 问题号照本次 spoiler_questions 的结果。true 表示已核实会泄底。
     pub spoiler_answers: &'a [(String, bool)],
     pub made: &'a Made<'a>,
-    pub links: &'a [super::EvidenceLink],
     pub rating: Rating<'a>,
 }
 
 pub enum Published {
-    RewriteNeeded,
+    RewriteNeeded(Vec<Notice>),
+    Missing(Vec<&'static str>),
     ScoreNeeded,
+    ScoreCorrection(Vec<Notice>),
     ReviewNeeded(check::Report),
     Blocked(check::Report),
     Written {
         outcome: Written,
         checked: check::Report,
+        notices: Vec<Notice>,
     },
 }
 
@@ -61,9 +66,10 @@ pub fn publish(
 ) -> Result<Published, ServiceError> {
     let (kind, channel) = started.destination(write)?;
     let prepared = delivery.prepared;
+    let mut notices = prepared.notices.clone();
     if prepared.draft.body.sections.is_empty() || prepared.retry_title || !prepared.retry.is_empty()
     {
-        return Ok(Published::RewriteNeeded);
+        return Ok(Published::RewriteNeeded(notices));
     }
     if kind == DocumentKind::ItemizedReport || delivery.made.used.task != started.task() {
         return Err(ai7_manuscript::record::refused(
@@ -74,6 +80,27 @@ pub fn publish(
         channel,
         ..delivery.context
     };
+    if channel == Channel::External {
+        let mut missing = Vec::new();
+        if context.manuscript.is_none() {
+            missing.push("核对引文用的稿件");
+        }
+        if context.sources.is_none() {
+            missing.push("逐句事实依据");
+        }
+        if context.secrets.is_none() {
+            missing.push("谜底清单");
+        }
+        if context.materials.is_none() {
+            missing.push("对内材料清单");
+        }
+        if delivery.made.manuscript.is_none() && started.from().is_none() {
+            missing.push("依据稿版本");
+        }
+        if !missing.is_empty() {
+            return Ok(Published::Missing(missing));
+        }
+    }
     let report = screen_draft(&prepared.draft, context);
     let questions = spoiler_questions(&prepared.draft, context, &report);
     // 确凿的拦截不允许凭模型答复放行。疑点必须逐条拿到这一稿的复核结果。
@@ -102,7 +129,11 @@ pub fn publish(
         .map(|id| read_score(write, id))
         .transpose()?
         .flatten();
-    let score = match delivery.rating {
+    let old_relies = previous
+        .as_ref()
+        .map(|s| s.relies.clone())
+        .unwrap_or_default();
+    let mut score = match delivery.rating {
         Rating::Keep => previous,
         Rating::Rate {
             method,
@@ -110,8 +141,13 @@ pub fn publish(
             paragraphs,
             stale,
         } => {
-            let mut scored = calculate(method, reply, paragraphs, stale, previous.as_ref());
-            if !super::scoring::reconcile(&mut scored, delivery.links)
+            let (scored, reviews, corrections) =
+                super::scoring::assess(method, reply, paragraphs, stale, previous.as_ref());
+            if !corrections.is_empty() {
+                return Ok(Published::ScoreCorrection(corrections));
+            }
+            notices.extend(reviews);
+            if scored.sheet.total.is_none()
                 || method.risks.iter().any(|spec| {
                     !scored
                         .sheet
@@ -129,45 +165,165 @@ pub fn publish(
         kind,
         DocumentKind::EditorialReport | DocumentKind::AuthorReport
     ) {
-        let Some(score) = &score else {
+        let Some(score) = &mut score else {
             return Ok(Published::ScoreNeeded);
         };
-        let sheet = &score.sheet;
+        if let Some(changed) = &prepared.changed_items {
+            let (sheet, missing) =
+                crate::calc::recomment(&score.sheet, changed, &prepared.comments);
+            if !missing.is_empty() {
+                return Ok(Published::RewriteNeeded(
+                    missing
+                        .iter()
+                        .map(|key| Notice::new(key, "", "缺少本项的新评语"))
+                        .collect(),
+                ));
+            }
+            score.sheet = sheet;
+        }
         if !super::scoring::complete(score, prepared.read_through) {
             return Ok(Published::ScoreNeeded);
         }
-        if sheet.conclusion != Some(ai7_protocol::ops::documents::Conclusion::Recommend)
-            && super::writing::passages(&prepared.draft).iter().any(|one| {
-                one.text
-                    .split_whitespace()
-                    .collect::<String>()
-                    .replace("不推荐出版", "")
-                    .contains("推荐出版")
-            })
-        {
-            return Ok(Published::RewriteNeeded);
+        let mut retry = false;
+        let mut relies = std::collections::BTreeMap::new();
+        for section in &prepared.draft.body.sections {
+            if let Some(mut on) = prepared.relies.get(&section.key).cloned().or_else(|| {
+                old_relies
+                    .get(&section.key)
+                    .filter(|_| prepared.retained.contains(&section.key))
+                    .cloned()
+            }) {
+                let valid = normalize(
+                    &mut on.items,
+                    score.sheet.items.iter().map(|i| (&i.key, &i.name)),
+                ) && normalize(
+                    &mut on.risks,
+                    score.sheet.risks.iter().map(|r| (&r.key, &r.name)),
+                );
+                if !valid {
+                    notices.push(Notice::new(
+                        &section.key,
+                        "",
+                        "评分项或风险项对不上，请核对项名",
+                    ));
+                    retry = true;
+                }
+                relies.insert(section.key.clone(), on);
+            } else if section.set_by != ai7_protocol::work::standard::SetBy::Editor
+                && !prepared.retained.contains(&section.key)
+                && !super::scan::is_other(section)
+            {
+                notices.push(Notice::new(
+                    &section.key,
+                    "",
+                    "请写明这一节所依据的评分项和风险项",
+                ));
+                retry = true;
+            }
+            for passage in super::writing::section_passages(section) {
+                if let Some(line) = contradiction(passage.text, score.sheet.conclusion) {
+                    notices.push(Notice::new(
+                        &section.key,
+                        line,
+                        "正文和评估结论不一致，请核对",
+                    ));
+                    retry |= section.set_by != ai7_protocol::work::standard::SetBy::Editor;
+                }
+            }
         }
+        if retry {
+            return Ok(Published::RewriteNeeded(notices));
+        }
+        score.relies = relies;
     }
+    let already = result_version(write, started)?.is_some();
     let outcome = finish(write, started, &prepared.draft, Some(delivery.made), now)?;
-    if !matches!(outcome, Written::Closed)
-        && let Some(score) = score
-        && let Some(version) = result_version(write, started)?
-        && read_score(write, version.id)?.is_none()
-    {
-        record_score(
-            write,
-            started.book(),
-            started.document(),
-            version.id,
-            DocumentSource::Ai7,
-            &score,
-            now,
-        )?;
+    if !already && !matches!(outcome, Written::Closed) {
+        let version =
+            result_version(write, started)?.ok_or_else(ai7_manuscript::record::corrupt)?;
+        if let Some(basis) = version.version.manuscript_version {
+            let saved = super::SavedChecks {
+                lines: report.lines(),
+                notices: notices.clone(),
+                spoiler_reviews: questions.len(),
+            };
+            super::checks::stamp(write, version.id, basis, &report, &saved)?;
+        } else if channel == Channel::External {
+            return Err(ai7_manuscript::record::refused(
+                "缺少依据稿版本，请重新选择稿件",
+            ));
+        }
+        if let Some(score) = score {
+            record_score(
+                write,
+                started.book(),
+                started.document(),
+                version.id,
+                DocumentSource::Ai7,
+                &score,
+                now,
+            )?;
+        }
     }
     Ok(Published::Written {
         outcome,
         checked: report,
+        notices,
     })
+}
+
+fn normalize<'a>(
+    keys: &mut BTreeSet<String>,
+    allowed: impl Iterator<Item = (&'a String, &'a String)> + Clone,
+) -> bool {
+    let mut normalized = BTreeSet::new();
+    for key in keys.iter() {
+        let mut matches = allowed
+            .clone()
+            .filter(|(id, name)| key == *id || key == *name);
+        let Some((id, _)) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() {
+            return false;
+        }
+        normalized.insert(id.clone());
+    }
+    *keys = normalized;
+    true
+}
+
+fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
+    ai7_text::sentences(text)
+        .into_iter()
+        .filter_map(|r| r.slice(text).ok())
+        .find(|line| {
+            let s = line.split_whitespace().collect::<String>();
+            let negative = [
+                "不能推荐",
+                "不推荐",
+                "暂不推荐",
+                "不宜推荐",
+                "无法推荐",
+                "不建议出版",
+                "不予推荐",
+            ]
+            .iter()
+            .any(|p| s.contains(p));
+            if negative {
+                return expected == Some(Conclusion::Recommend);
+            }
+            if s.contains("修改后再议") {
+                return expected != Some(Conclusion::ReviseFirst);
+            }
+            if s.contains("暂缓出版") {
+                return expected != Some(Conclusion::Postpone);
+            }
+            expected != Some(Conclusion::Recommend)
+                && (s.contains("建议出版")
+                    || s.split_once("推荐")
+                        .is_some_and(|(_, tail)| tail.contains("出版")))
+        })
 }
 
 /// 条目式专项报告只能给编辑，直接用同一清单生成正文和统计。

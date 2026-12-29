@@ -444,8 +444,8 @@ fn sound_recipes_pass() {
         "step: archive | fetch.archive
          step: marks | fetch.marks
          step: sample | fetch.paragraphs
-         step: write | llm.run_skill | takes=archive,marks | {report.author}
          step: rate | llm.run_skill | takes=archive,sample | {outside}
+         step: write | llm.run_skill | takes=archive,marks,rate | {report.author}
          step: scan | check.fact_scan | takes=write,archive
          step: fix | control.repair_once | takes=scan
          step: again | check.fact_scan | takes=fix,archive
@@ -657,7 +657,7 @@ step: marks | fetch.marks
 step: taste | fetch.experience
 step: sample | fetch.paragraphs
 step: rate | llm.run_skill | takes=archive,sample | {outside}
-step: write | llm.run_skill | takes=archive,marks,taste | {report.author}
+step: write | llm.run_skill | takes=archive,marks,rate,taste | {report.author}
 step: scan | check.fact_scan | takes=write,archive
 step: doc | emit.document | takes=scan,rate";
     let problems = recipe_from(&report_library(), "Report", extra).unwrap_err();

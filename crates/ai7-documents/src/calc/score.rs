@@ -163,6 +163,8 @@ pub enum Note {
         claimed: Option<u32>,
         recognized: Option<u32>,
     },
+    /// 依据里用了未在稿件找到的短引号。
+    QuoteReview { item: String, number: u32 },
     /// 旧版未复核的高风险，这次没再报为高风险。
     PriorHighRisk { key: String, name: String },
     /// 高风险或风险没标全，撤掉了“推荐出版”。
@@ -181,6 +183,9 @@ pub struct Scored {
     /// 本次编号和程序认到的上次编号，按项取。
     #[serde(default)]
     pub origins: Vec<(String, u32, Option<u32>)>,
+    /// 报告每节所依据的项，跟整份评分一起写入 scores.body。
+    #[serde(default)]
+    pub relies: std::collections::BTreeMap<String, super::Relies>,
 }
 
 impl Scored {
@@ -192,6 +197,7 @@ impl Scored {
             notes: Vec::new(),
             pending: Vec::new(),
             origins: Vec::new(),
+            relies: Default::default(),
         }
     }
 
@@ -468,6 +474,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         notes,
         pending,
         origins,
+        relies: Default::default(),
     };
     settle(method, &mut scored);
     scored
@@ -585,14 +592,19 @@ pub fn change(
 }
 
 /// 撤回当前评分里已不列出的那一条推翻。
-pub fn withdraw_rejected(current: &Scored, key: &str, cited: &Cited) -> Option<Scored> {
+pub fn withdraw_rejected(
+    method: &Method,
+    current: &Scored,
+    key: &str,
+    cited: &Cited,
+) -> Option<Scored> {
     let mut next = current.clone();
     let state = next
         .states
         .iter_mut()
         .find(|one| one.key == key && one.rejected.contains(cited))?;
     clear_rejected(state, cited);
-    Some(next)
+    change(method, &next, &[]).ok()
 }
 
 fn clear_rejected(state: &mut ItemState, cited: &Cited) {

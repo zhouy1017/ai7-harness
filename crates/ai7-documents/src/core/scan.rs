@@ -75,13 +75,8 @@ pub fn dispose_finding(
     disposal: &Disposal,
 ) -> Result<(), ServiceError> {
     findings::dispose(write, manuscript, finding, disposal)?;
-    if matches!(
-        disposal,
-        Disposal::Withdrawn { .. } | Disposal::Dropped { .. } | Disposal::Merged { .. }
-    ) {
-        let book = book_of(write, manuscript)?;
-        write.touch(book, Area::Documents)?;
-    }
+    // 重新列出已撤销的依据，同样要让打开着的文档重读。
+    write.touch(book_of(write, manuscript)?, Area::Documents)?;
     Ok(())
 }
 
@@ -182,8 +177,21 @@ pub fn group_findings(
     known: &[FindingId],
     groups: &[crate::calc::Point<FindingId>],
 ) -> Result<super::PreparedDraft, crate::calc::PlacedTwice<FindingId>> {
+    regroup_body(&mut prepared.draft, known, groups)?;
+    Ok(prepared)
+}
+
+fn regroup_body(
+    draft: &mut Draft,
+    known: &[FindingId],
+    groups: &[crate::calc::Point<FindingId>],
+) -> Result<(), crate::calc::PlacedTwice<FindingId>> {
     let merged = crate::calc::merge(known, groups)?;
-    let sections = &mut prepared.draft.body.sections;
+    let sections = &mut draft.body.sections;
+    sections.retain(|section| !is_other(section));
+    for entry in sections.iter_mut().filter_map(|s| s.entry.as_mut()) {
+        entry.findings.clear();
+    }
     let mut missing = merged.other;
     for group in merged.points {
         if let Some(section) = sections.iter_mut().find(|one| one.key == group.title) {
@@ -214,5 +222,36 @@ pub fn group_findings(
             }),
         });
     }
-    Ok(prepared)
+    Ok(())
+}
+
+pub(super) fn is_other(s: &Section) -> bool {
+    s.set_by == SetBy::Ai7
+        && s.key.starts_with("other")
+        && s.title.as_deref() == Some("其他（归并时漏列）")
+}
+
+/// 整稿拼好以后按照原先的归属重排。撤掉的一节也不能带走它的发现。
+pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
+    let mut known = Vec::new();
+    let mut groups = Vec::new();
+    for section in &old.body.sections {
+        if let Some(entry) = &section.entry
+            && !entry.findings.is_empty()
+        {
+            known.extend_from_slice(&entry.findings);
+            if !is_other(section) {
+                groups.push(crate::calc::Point {
+                    title: section.key.clone(),
+                    ids: entry.findings.clone(),
+                });
+            }
+        }
+    }
+    if known.is_empty() {
+        return;
+    }
+    if regroup_body(&mut reply.draft, &known, &groups).is_err() {
+        reply.retry.push("发现归并".into());
+    }
 }
