@@ -36,6 +36,23 @@ pub struct RecipeStep {
     pub skill: Option<(String, Digest)>,
 }
 
+impl RecipeStep {
+    /// 条件步还不知道会走哪一支，按所有候选材料计算出口标签。
+    /// 选一支不会把原文变成转述，不能直接用模型改写后的标签。
+    pub fn branch_tags(choices: &[&Tags]) -> Tags {
+        Tags::of(Tag::ALL.into_iter().filter(|&tag| match tag {
+            Tag::InternalOnly
+            | Tag::NoSpoiler
+            | Tag::TasteExperience
+            | Tag::Untrusted
+            | Tag::DerivedSummary => choices.iter().any(|one| one.has(tag)),
+            Tag::ManuscriptExact | Tag::ExternalSafe => {
+                !choices.is_empty() && choices.iter().all(|one| one.has(tag))
+            }
+        }))
+    }
+}
+
 /// 步骤之间传的一样材料。
 #[derive(Debug, Clone)]
 struct Material {
@@ -568,6 +585,18 @@ fn outputs(
         Operator::FetchMarks => fetched(Tag::InternalOnly),
         Operator::FetchExperience => Tags::of([Tag::TasteExperience]),
         Operator::FetchReference => fetched(Tag::Untrusted),
+        Operator::ControlWhen => {
+            // 条件步没有普通输入端口。逐支读原始产出，不能从已去重的稿子里取标签。
+            let empty = Tags::of([]);
+            let mut choices = Vec::new();
+            for branch in sources {
+                if branch.is_empty() {
+                    choices.push(&empty);
+                }
+                choices.extend(branch.iter().map(|one| &one.tags));
+            }
+            RecipeStep::branch_tags(&choices)
+        }
         _ if model => Tags::after_model(&tags),
         _ => Tags::of(
             Tag::ALL
@@ -614,7 +643,10 @@ fn outputs(
                 }
             }
             Gives::LastOfBranch => {
-                out.extend(sources.last().into_iter().flat_map(|one| one.to_vec()));
+                // 沿用原来的输出端口，每份产物都带上各支合并后的标签。
+                if let Some(last) = sources.last() {
+                    out.extend(last.iter().map(carried));
+                }
             }
         }
     }

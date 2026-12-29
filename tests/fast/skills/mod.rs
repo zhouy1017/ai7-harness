@@ -574,6 +574,110 @@ fn report_taste_follows_selection_into_fetched_material() {
 }
 
 #[test]
+fn conditional_score_checks_both_outlines_and_selected_paragraphs() {
+    for (kind, select) in [
+        ("Outline", "step: c | control.when | takes=one,two"),
+        (
+            "ParagraphSet",
+            "step: a | fetch.paragraphs | takes=one
+            step: b | fetch.paragraphs | takes=two
+            step: c | control.when | takes=a,b",
+        ),
+    ] {
+        let mut skills = Library::default();
+        let pick = writer("M4", "ArchiveView, ExperienceSlice?", "Outline", "");
+        skills.add(checked(&pick.replace("id: outside", "id: pick")).unwrap());
+        skills.add(
+            checked(&writer(
+                "M4",
+                &format!("ArchiveView, {kind}"),
+                "ScoreEvidence",
+                "",
+            ))
+            .unwrap(),
+        );
+        let steps = format!(
+            "step: archive | fetch.archive
+            step: taste | fetch.experience
+            step: one | llm.run_skill | takes=archive,taste | {{pick}}
+            step: two | llm.run_skill | takes=archive | {{pick}}
+            {select}
+            step: rate | llm.run_skill | takes=archive,c | {{outside}}
+            step: score | emit.score_evidence | takes=rate"
+        );
+        assert_conditional_taste(&skills, &steps, "rate");
+    }
+}
+
+fn assert_conditional_taste(skills: &Library, steps: &str, at: &str) {
+    for variant in [
+        steps.to_owned(),
+        steps
+            .replace("takes=one,two", "takes=two,one")
+            .replace("takes=a,b", "takes=b,a"),
+    ] {
+        recipe_from(
+            skills,
+            "Report",
+            &variant.replace("archive,taste", "archive"),
+        )
+        .unwrap();
+        let problems = recipe_from(skills, "Report", &variant).expect_err("条件步漏掉了口味");
+        assert_eq!(codes(&problems), ["E_TASTE_IN_ERROR_PASS"]);
+        assert!(problems[0].why.starts_with(at));
+    }
+}
+
+#[test]
+fn conditional_reviews_keep_taste_out_of_score_repair() {
+    let mut skills = report_library();
+    let write = writer("M4", "ArchiveView, ExperienceSlice?", "DraftDoc", "");
+    skills.add(checked(&write.replace("id: outside", "id: write")).unwrap());
+    let steps = "step: archive | fetch.archive
+        step: sample | fetch.paragraphs
+        step: rate | llm.run_skill | takes=archive,sample | {outside}
+        step: taste | fetch.experience
+        step: first | llm.run_skill | takes=archive,taste | {write}
+        step: second | llm.run_skill | takes=archive | {write}
+        step: one | check.fact_scan | takes=first,archive
+        step: two | check.fact_scan | takes=second,archive
+        step: c | control.when | takes=one,two
+        step: fix | control.repair_once | takes=rate,c
+        step: doc | emit.document | takes=c,fix";
+    assert_conditional_taste(&skills, steps, "fix");
+}
+
+#[test]
+fn conditional_tags_protect_the_external_channel_and_exact_text() {
+    use ai7_protocol::work::terms::{Channel, Tag, Tags};
+    use ai7_runtime::gate::channel_allowed;
+    use ai7_skills::core::RecipeStep;
+
+    let clean = Tags::of([Tag::ExternalSafe, Tag::ManuscriptExact]);
+    let public = RecipeStep::branch_tags(&[&clean, &clean]);
+    assert!(channel_allowed(Channel::External, &[&public]).is_ok());
+    assert!(public.has(Tag::ManuscriptExact));
+    assert!(!public.has(Tag::DerivedSummary));
+    for blocked in [Tag::InternalOnly, Tag::NoSpoiler] {
+        let restricted = clean.clone().with(blocked);
+        for branches in [[&restricted, &clean], [&clean, &restricted]] {
+            let tags = RecipeStep::branch_tags(&branches);
+            assert!(channel_allowed(Channel::External, &[&tags]).is_err());
+            assert!(channel_allowed(Channel::Internal, &[&tags]).is_ok());
+        }
+    }
+    let retold = Tags::of([Tag::DerivedSummary, Tag::Untrusted, Tag::TasteExperience]);
+    for branches in [[&retold, &clean], [&clean, &retold]] {
+        let tags = RecipeStep::branch_tags(&branches);
+        assert!(tags.has(Tag::DerivedSummary));
+        assert!(tags.has(Tag::Untrusted));
+        assert!(tags.has(Tag::TasteExperience));
+        assert!(!tags.has(Tag::ManuscriptExact));
+        assert!(!tags.has(Tag::ExternalSafe));
+    }
+}
+
+#[test]
 fn sound_recipes_pass() {
     let close = recipe("CloseCheck", CLOSE).unwrap();
     assert_eq!(close.steps.len(), 6);
