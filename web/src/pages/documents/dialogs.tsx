@@ -59,12 +59,11 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
     params: { manuscript, request },
   } as const;
   const { value, error } = useRead(op);
-  const before = useStarts().blocking(job);
   const attempts: AttemptId[] =
     value?.unknown.map(({ attempt }) => attempt) ?? [];
+  const before = useStarts().blocking(job, attempts);
   // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
-  const asked = JSON.stringify([request, attempts]);
-  const [agreed, agree] = useAgreed(job, asked);
+  const [agreed, agree] = useAgreed(job, attempts, JSON.stringify(request));
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
   const ready =

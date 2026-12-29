@@ -4,7 +4,9 @@
 // 才能“不查了”。放在页面之外：收了提示、切页、换书再回来都一样。
 
 import { useRef, useState } from "preact/hooks";
+import type { AttemptId } from "../../generated/AttemptId";
 import type { BookId } from "../../generated/BookId";
+import type { BookSummary } from "../../generated/BookSummary";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentKind } from "../../generated/DocumentKind";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
@@ -58,13 +60,35 @@ export interface Job {
   book: BookId;
   /** 书名：任务页上各本书的摆在一起，要认得出是哪一本。 */
   title: string | undefined;
+  /** 手里有的这本书的书目。没有给的，看书打没打开。 */
+  known?: BookSummary | undefined;
+  /**
+   * 同意重发了哪几次。这几次没有查清以前，别处带着其中一次的也不能交：不管叫它做的是哪一件，花的是
+   * 同一份钱。
+   */
+  attempts?: readonly AttemptId[];
   /** 重发的怎么看办成没有，看不出来的抛错。没有给的是开始一个任务，看有没有那个任务。 */
   went?: () => Promise<Went>;
+}
+
+/**
+ * 认得出是哪一本：书名，和手里有的作者、社里的书号。书名一样、做的也一样的，靠后面这两样分。手里没有的
+ * 就不写，不为它去读。
+ */
+function bookName(title: string | undefined, known?: BookSummary): string {
+  if (!title) return "";
+  const number = known?.info.number;
+  const apart = [
+    ...(known?.authors ?? []),
+    ...(number ? [`书号 ${number}`] : []),
+  ];
+  return `《${title}》${apart.length > 0 ? `（${apart.join("、")}）` : ""}：`;
 }
 
 /** 交出去的一次开始。 */
 export class Start implements Handed {
   readonly job: string;
+  readonly attempts: readonly AttemptId[];
   readonly book: BookId;
   readonly library: number;
   readonly #name: string;
@@ -76,13 +100,14 @@ export class Start implements Handed {
   constructor(
     private readonly app: App,
     private readonly starts: Starts,
-    { job, what, book, title, went }: Job,
+    { job, what, book, title, known, attempts = [], went }: Job,
     readonly task: TaskId,
   ) {
     this.job = job;
+    this.attempts = attempts;
     this.book = book;
     this.library = libraryOf(app);
-    this.#name = title ? `《${title}》：` : "";
+    this.#name = bookName(title, app.session(book)?.book.value ?? known);
     this.#what = what;
     this.#went = went;
   }
@@ -157,7 +182,7 @@ export class Start implements Handed {
   /** 编辑认了可能花两份钱，不查了：放开。 */
   drop(): void {
     this.over();
-    this.starts.dropped(this.job);
+    this.starts.dropped(this);
     this.#lost?.dropped?.();
   }
 
@@ -185,7 +210,7 @@ export class Start implements Handed {
 export class Starts {
   readonly tick = new Store(0);
   #all: readonly Start[] = [];
-  /** 各件说过几次“不查了”。 */
+  /** 各件、各次外发，说过几次“不查了”。 */
   readonly #drops = new Map<string, number>();
 
   constructor(private readonly app: App) {
@@ -197,24 +222,35 @@ export class Starts {
       this.changed();
     };
     app.operations.all.subscribe(look);
+    app.operations.judged.subscribe(look);
     app.reopening.subscribe(look);
   }
 
   /**
-   * 占着同样的一件的那一次，有它就不能再交。中间换过书库的也照样占着：在换上来的库里找不到它，不等于
+   * 占着同样的一件、或者带着 `attempts` 里哪一次外发的那一次，有它就不能再交。中间换过书库的也照样占着：在换上来的库里找不到它，不等于
    * 没有发出去、没有花钱。
    */
-  blocking(job: string): Start | undefined {
-    return this.#all.find((one) => one.job === job);
+  blocking(
+    job: string,
+    attempts: readonly AttemptId[] = [],
+  ): Start | undefined {
+    return this.#all.find(
+      (one) =>
+        one.job === job || one.attempts.some((each) => attempts.includes(each)),
+    );
   }
 
-  /** 这一件说过几次“不查了”。以前勾的“同意重发”，说过一次就不算了。 */
-  drops(job: string): number {
-    return this.#drops.get(job) ?? 0;
+  /**
+   * 这一件、这几次外发，一共说过几次“不查了”。以前勾的“同意重发”，说过一次就不算了，不管是从哪一处交的。
+   */
+  drops(...of: readonly string[]): number {
+    return of.reduce((sum, one) => sum + (this.#drops.get(one) ?? 0), 0);
   }
 
-  dropped(job: string): void {
-    this.#drops.set(job, this.drops(job) + 1);
+  dropped({ job, attempts }: Start): void {
+    for (const one of [job, ...attempts]) {
+      this.#drops.set(one, this.drops(one) + 1);
+    }
     this.changed();
   }
 
@@ -259,23 +295,24 @@ export function movedSince(app: App, library: number): string {
 
 /**
  * 开着的确认框用的：打开时记下是第几个书库，交出去以前叫 `same` 核一次。换过、正在换的返回假，不要开始，
- * 框和填的都留着，`why` 摆在框里。编辑看过缘由再点的，照换过以后的书库算。
+ * 框和填的都留着，`why` 摆在框里。编辑看过缘由再点的，照换过以后的书库算。`not` 是没有做什么、接着怎么办，
+ * `swapped` 是说过换了书库、现在照的不是打开时的那个了。
  */
-export function useSameLibrary(): { same: () => boolean; why: string } {
+export function useSameLibrary(
+  not = "AI 没有开始。填的都还在，看看现在的样子，要做就再点一次。",
+): { same: () => boolean; why: string; swapped: boolean } {
   const app = useApp();
   const seen = useRef<number>(undefined);
   seen.current ??= libraryOf(app);
+  const [opened] = useState(seen.current);
   const [why, setWhy] = useState("");
   const same = (): boolean => {
     const moved = movedSince(app, seen.current!);
     seen.current = libraryOf(app);
-    setWhy(
-      moved &&
-        `${moved}，AI 没有开始。填的都还在，看看现在的样子，要做就再点一次。`,
-    );
+    setWhy(moved && `${moved}，${not}`);
     return !moved;
   };
-  return { same, why };
+  return { same, why, swapped: seen.current !== opened };
 }
 
 const all = new WeakMap<App, Starts>();
@@ -294,14 +331,16 @@ export function useStarts(): Starts {
 }
 
 /**
- * 勾没勾“同意重发”。认的是看着的 `asked` 那几次；同样的一件又交过一笔、说了“不查了”的，哪怕还是那几次，
- * 也要重新勾。
+ * 勾没勾“同意重发”。认的是看着的 `attempts` 那几次；同样的一件、同样的几次又交过一笔、说了“不查了”的，
+ * 哪怕还是那几次，也要重新勾。`more` 也变了的也要。
  */
 export function useAgreed(
   job: string,
-  asked: string,
+  attempts: readonly AttemptId[],
+  more = "",
 ): [agreed: boolean, agree: (yes: boolean) => void] {
-  const now = `${useStarts().drops(job)} ${asked}`;
+  const drops = useStarts().drops(job, ...attempts);
+  const now = `${drops} ${[...attempts].sort().join()} ${more}`;
   const [to, setTo] = useState<string>();
   return [to === now, (yes) => setTo(yes ? now : undefined)];
 }

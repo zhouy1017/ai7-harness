@@ -27,7 +27,7 @@ import {
 } from "./dialogs";
 import { type Listing, pageOf, usePaged } from "./paged";
 import { Row } from "./row";
-import { BookUsage } from "./usage";
+import { BOOKS, BookUsage } from "./usage";
 import { GROUPS } from "./words";
 import "./tasks.css";
 
@@ -63,6 +63,8 @@ export function Page() {
   const offline = useStore(app.link).state !== "ready";
   const route = useStore(app.route);
   const counts = useRead(COUNTS);
+  /** 下面的用量本来就读着的书目：两本书名一样的，靠它分得开。 */
+  const books = useRead(BOOKS).value?.items;
   const lists = {
     needs_editor: usePaged("needs_editor"),
     running: usePaged("running"),
@@ -131,6 +133,12 @@ export function Page() {
   };
 
   /** 要花钱、没有查清以前不能再来一次的：补查、重发。别的不花第二份钱，不占。 */
+  const attemptsOf = (op: WriteOp, one?: TaskChange): readonly AttemptId[] =>
+    op.name === "tasks.start"
+      ? op.params.resend
+      : one?.kind === "resend"
+        ? one.attempts
+        : [];
   const jobFor = (task: TaskSummary, op: WriteOp, one?: TaskChange) =>
     op.name === "tasks.start"
       ? jobOf.review(task.manuscript)
@@ -145,7 +153,7 @@ export function Page() {
   const write = (task: TaskSummary, op: WriteOp, one?: TaskChange): boolean => {
     if (acting.current.has(task.task)) return false;
     const job = jobFor(task, op, one);
-    const before = job && starts.blocking(job);
+    const before = job && starts.blocking(job, attemptsOf(op, one));
     if (before) {
       before.remind();
       return false;
@@ -188,6 +196,8 @@ export function Page() {
                 : `重发“${task.title}”里结果不明的那几次`,
               book: task.book,
               title: task.book_title,
+              attempts: attemptsOf(op, one),
+              known: books?.find(({ id }) => id === task.book),
               ...(!starting && { went }),
             },
             starting ? op.params.task : id,

@@ -81,8 +81,12 @@ export function useActions() {
   };
 
   /** 同样的一件还占着：说清楚，不再交。 */
-  const blocked = (job: string, rail?: DocumentId): boolean => {
-    const before = startsOf(app).blocking(job);
+  const blocked = (
+    job: string,
+    resend: readonly AttemptId[],
+    rail?: DocumentId,
+  ): boolean => {
+    const before = startsOf(app).blocking(job, resend);
     if (!before) return false;
     if (rail) desk.say(rail, { from: "ai", text: before.words });
     before.remind();
@@ -276,7 +280,10 @@ export function useActions() {
     // 一次一个号：连着说了两遍的，后一遍开始了，前一遍有没有开始还得查。
     const of = `start ${task}`;
     const title = app.session(book)?.book.value.info.title;
-    const mine = startsOf(app).begin({ job, what, book, title }, task);
+    const mine = startsOf(app).begin(
+      { job, what, book, title, attempts: resend },
+      task,
+    );
     const none = `查过了，没有开始。${again}`;
     const over = () => {
       mine.over();
@@ -349,7 +356,8 @@ export function useActions() {
   ): Promise<boolean | "unsure" | { resend: DocumentAt }> => {
     const { manuscript, document } = where;
     const job = jobOf.revise(document);
-    if (blocked(job, document)) return false;
+    if (blocked(job, resend, document)) return false;
+    const drops = startsOf(app).drops(job, ...resend);
     // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
     const again =
       how.kind === "continue"
@@ -430,6 +438,15 @@ export function useActions() {
         if (!still(now, { version: next, edits: 0 })) return false;
         kept = `你的手改先存成了第 ${next} 版。`;
       }
+      // 等着读、等着存的时候，同样的几次外发可能在别处交过；又不查了的，框里那时的同意就不算了。
+      if (blocked(job, resend, document)) return false;
+      if (startsOf(app).drops(job, ...resend) !== drops) {
+        refuse(
+          `${kept}“${title}”要重发的那几次，刚才在别处交过、又没有查清，可能已经发出去了，AI 没有开始改。${again}`,
+          document,
+        );
+        return false;
+      }
       const base = atOf(now);
       const request = { kind: "revise", document, base, how } as const;
       const said = `${kept}在“${title}”第 ${base.version} 版上${what}，写完另出一版，原来的各版不动。`;
@@ -477,7 +494,7 @@ export function useActions() {
     lost: Lost,
   ): Promise<DocumentId | "unsure" | false> => {
     const job = jobOf.write(where.book, wanted.what);
-    if (blocked(job, from)) return false;
+    if (blocked(job, resend, from)) return false;
     // 框里点的，框自己核过了；右栏里说的，正在换的时候也不能开始。
     const moved = movedSince(app, libraryOf(app));
     if (moved) {

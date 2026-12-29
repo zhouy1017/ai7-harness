@@ -151,10 +151,10 @@ export function useAct(book: BookId): Act {
       turn.current = mine;
       const send = (made: WriteOp) => {
         if (made.name === "tasks.start") {
-          const { manuscript, task } = made.params;
+          const { manuscript, task, resend } = made.params;
           const starts = startsOf(app);
           const job = jobOf.review(manuscript);
-          const before = starts.blocking(job);
+          const before = starts.blocking(job, resend);
           if (before) {
             release();
             return before.remind();
@@ -164,7 +164,10 @@ export function useAct(book: BookId): Act {
             request.kind === "review" && request.range.kind === "gaps";
           const what = gaps ? "补查缺口" : "审阅这本书";
           const title = app.session(book)?.book.value.info.title;
-          mine.start = starts.begin({ job, what, book, title }, task);
+          mine.start = starts.begin(
+            { job, what, book, title, attempts: resend },
+            task,
+          );
         }
         mine.sent = true;
         setState("sending");

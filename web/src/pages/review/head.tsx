@@ -15,6 +15,7 @@ import {
   TASK_ACTIONS,
 } from "../../features/why/words";
 import type { Session } from "../manuscript/session";
+import { useSameLibrary } from "../tasks/starts";
 import { timeOf } from "../versions/state";
 import type { Act } from "./act";
 import {
@@ -284,20 +285,39 @@ function Running({
         ))}
       </div>
       {sure && (
-        <p role="group" aria-label="确认取消">
-          取消以后，这个任务不再往下做；已经查出来的照样留着。
-          <button
-            type="button"
-            disabled={act.state !== "idle"}
-            onClick={() => change("cancel")}
-          >
-            确定取消任务
-          </button>
-          <button type="button" onClick={() => setSure(false)}>
-            不取消
-          </button>
-        </p>
+        <Cancel
+          busy={act.state !== "idle"}
+          onSure={() => change("cancel")}
+          onClose={() => setSure(false)}
+        />
       )}
     </>
+  );
+}
+
+/** 取消以前问一声。开着的时候换过书库的，看过现在的样子再点才算。 */
+function Cancel({
+  busy,
+  onSure,
+  onClose,
+}: {
+  busy: boolean;
+  onSure: () => void;
+  onClose: () => void;
+}) {
+  const { same, why } = useSameLibrary(
+    "没有取消。看看任务现在的样子，要取消就再点一次。",
+  );
+  return (
+    <p role="group" aria-label="确认取消">
+      取消以后，这个任务不再往下做；已经查出来的照样留着。正在发的请求可能照样计费。
+      {why}
+      <button type="button" disabled={busy} onClick={() => same() && onSure()}>
+        确定取消任务
+      </button>
+      <button type="button" onClick={onClose}>
+        不取消
+      </button>
+    </p>
   );
 }

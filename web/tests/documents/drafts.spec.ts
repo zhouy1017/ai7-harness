@@ -1777,7 +1777,7 @@ for (const [what, state, words] of [
     await lookFirst(page);
     await list(page).getByRole("button", { name: "查一下" }).click();
     await expect(notice(page)).toContainText(
-      `《桂花巷》：刚才叫 AI 写新闻稿，查到它开始过。中间恢复或者合并过备份，它现在是“${words}”，到任务页去看。`,
+      `《桂花巷》（样例作者）：刚才叫 AI 写新闻稿，查到它开始过。中间恢复或者合并过备份，它现在是“${words}”，到任务页去看。`,
     );
     await expect(list(page)).not.toContainText("有没有开始还说不准");
     await expect(button(page, "查一下结果")).toHaveCount(0);
@@ -1865,15 +1865,19 @@ for (const first of ["桂花巷", "渡口"] as const) {
     });
     const held = page.locator(".ai7-tasks").getByRole("status");
     await expect(held).toHaveCount(2);
-    const that = held.filter({ hasText: "《渡口》：刚才叫 AI 写新闻稿" });
+    const that = held.filter({
+      hasText: "《渡口》（样例作者）：刚才叫 AI 写新闻稿",
+    });
     await expect(that).toHaveCount(1);
     await that.getByRole("button", { name: "不查了" }).click();
     await expect(that).toContainText(
-      "《渡口》：叫 AI 写新闻稿的那一次，不查了吗",
+      "《渡口》（样例作者）：叫 AI 写新闻稿的那一次，不查了吗",
     );
     await that.getByRole("button", { name: "认了，不查了" }).click();
     await expect(held).toHaveCount(1);
-    await expect(held).toContainText("《桂花巷》：刚才叫 AI 写新闻稿");
+    await expect(held).toContainText(
+      "《桂花巷》（样例作者）：刚才叫 AI 写新闻稿",
+    );
     await visit("桂花巷");
     await startNew(page, "新闻稿");
     await expect(created(page)).toContainText("sample-small");
@@ -2025,4 +2029,92 @@ test("右栏另写一篇，正在换书库：不开始，说清楚，话还在",
   expect(await calls(page, "tasks.start")).toEqual([]);
   await expect(talk(page)).toContainText("正在恢复备份");
   await expect(chat(page)).toHaveValue("要突出校注");
+});
+
+/** 到任务页把结果不明的头一次重发，服务也说不准发没发。返回任务页上待查的那一条。 */
+const resendElsewhere = async (page: Page) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    const waiting = fake.reply("tasks.page", "needs_editor");
+    const unknown = fake.reply("tasks.preview", "sent_before_and_unknown");
+    fake.on("tasks.page", ({ group }) => ({
+      items:
+        group === "needs_editor"
+          ? [{ ...waiting.items[0]!, actions: ["resend" as const] }]
+          : [],
+      unreadable: [],
+      next: null,
+    }));
+    fake.on("tasks.sends", () => ({
+      items: unknown.unknown.slice(0, 1),
+      unreadable: [],
+      next: null,
+    }));
+    fake.on("tasks.change", () => {
+      throw window.failure({
+        code: "OUTCOME_UNKNOWN",
+        reason: { kind: "no_receipt" },
+      });
+    });
+    fake.change("tasks", null);
+    window.app.go({ page: "tasks" });
+  });
+  const tasks = page.locator(".ai7-tasks");
+  await tasks.getByRole("button", { name: "看说明，再决定重发" }).click();
+  await page.getByRole("button", { name: "看过了，重发这 1 次" }).click();
+  const held = tasks.getByRole("status").filter({ hasText: "还没查清" });
+  await expect(held).toHaveCount(1);
+  return held;
+};
+const sentBefore = (page: Page) =>
+  page.evaluate(() => {
+    const { fake } = window;
+    const sample = fake.reply("tasks.preview", "sent_before_and_unknown");
+    fake.on("tasks.preview", () => ({ ...sample, review: null }));
+  });
+
+test("任务页重发的那一次没查清：“新建”里的同意重发带着它，也先不让交，框里能查、能不查了", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await sentBefore(page);
+  await resendElsewhere(page);
+  await backTo(page);
+  await startNew(page, "新闻稿");
+  await created(page).getByRole("checkbox").check();
+  await expect(goOn(page)).toBeDisabled();
+  const inBox = created(page).getByRole("status");
+  await expect(inBox).toContainText("里结果不明的那几次");
+  await inBox.getByRole("button", { name: "不查了" }).click();
+  await inBox.getByRole("button", { name: "认了，不查了" }).click();
+  await expect(created(page).getByRole("checkbox")).not.toBeChecked();
+  await expect(goOn(page)).toBeDisabled();
+  await created(page).getByRole("checkbox").check();
+  await expect(goOn(page)).toBeEnabled();
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+test("整篇重写同意了重发、正等着读，那一次在任务页交过又不查了：不拿旧的同意开始", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿（二）");
+  await sentBefore(page);
+  await button(page, "整篇重写").click();
+  const box = page.getByRole("dialog");
+  await box.getByRole("checkbox").check();
+  await page.evaluate(() => window.fake.hold("documents.one"));
+  const before = (await calls(page, "documents.one")).length;
+  await box.getByRole("button", { name: /^开始/ }).click();
+  await expect
+    .poll(async () => (await calls(page, "documents.one")).length)
+    .toBeGreaterThan(before);
+  const held = await resendElsewhere(page);
+  await held.getByRole("button", { name: "不查了" }).click();
+  await held.getByRole("button", { name: "认了，不查了" }).click();
+  await backTo(page);
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect(talk(page)).toContainText("刚才在别处交过、又没有查清");
+  expect(await calls(page, "tasks.start")).toEqual([]);
 });

@@ -81,13 +81,16 @@ const ALL_BOOKS: Omit<ReadBooks, "after"> = {
   shelf: "in_use",
 };
 
+/** 书目的头一页。任务页上别处也看它，只问一次。 */
+export const BOOKS = {
+  name: "library.books",
+  params: { ...ALL_BOOKS, after: null },
+} as const;
+
 /** 按书看用量。 */
 export function BookUsage() {
   const { client } = useApp();
-  const op = {
-    name: "library.books",
-    params: { ...ALL_BOOKS, after: null },
-  } as const;
+  const op = BOOKS;
   const { whole, error } = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );

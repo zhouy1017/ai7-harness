@@ -20,7 +20,13 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
-import { jobOf, useAgreed, useSameLibrary } from "../tasks/starts";
+import {
+  Blocked,
+  jobOf,
+  useAgreed,
+  useSameLibrary,
+  useStarts,
+} from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
 import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
@@ -70,6 +76,9 @@ export function StartBox(props: Props) {
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
   const [unsaved, setUnsaved] = useState(false);
+  /** 等存盘的时候，同样的一件在别处说了“不查了”。 */
+  const [dropped, setDropped] = useState(false);
+  const starts = useStarts();
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
   const settings = useRead({ name: "settings.read" }).value;
@@ -128,10 +137,10 @@ export function StartBox(props: Props) {
   const unknown = seen?.unknown ?? [];
   const resend = unknown.map(({ attempt }) => attempt);
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
-  const [allowed, allow] = useAgreed(
-    jobOf.review(manuscript),
-    [...resend].sort().join(),
-  );
+  const job = jobOf.review(manuscript);
+  const [allowed, allow] = useAgreed(job, resend);
+  /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
+  const held = blocked ? undefined : starts.blocking(job, resend);
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
@@ -158,15 +167,24 @@ export function StartBox(props: Props) {
       },
     };
     setUnsaved(false);
+    setDropped(false);
+    const drops = starts.drops(job, ...resend);
     // 按钮要变灰了，焦点留在框里，Esc 才还管用。
     place.current!.focus();
     act.run(
       async () => {
         await session.settle(SETTLE_MS);
-        // 存好了、要交了才核：等存盘的时候也可能换。
-        if (!session.unsaved) return same() ? op : undefined;
-        setUnsaved(true);
-        return undefined;
+        if (session.unsaved) {
+          setUnsaved(true);
+          return undefined;
+        }
+        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件、又不查了，
+        // 那时的同意就不算了。
+        if (starts.drops(job, ...resend) !== drops) {
+          setDropped(true);
+          return undefined;
+        }
+        return same() ? op : undefined;
       },
       (says) => {
         close();
@@ -358,7 +376,14 @@ export function StartBox(props: Props) {
           )}
         </>
       )}
+      {held && !locked && <Blocked key={held.task} start={held} />}
       {why && <p role="alert">{why}</p>}
+      {dropped && (
+        <p role="alert">
+          等手头的字存好的时候，同样的一件在别处交过、又说了“不查了”，那一次可能已经开始了，所以这次
+          AI 没有开始。要做就重新看过，再点一次。
+        </p>
+      )}
       {unsaved && (
         <p role="alert">
           手头还有字没有存好，先没有开始。等右上角写着“已保存”，再来一次。
@@ -369,7 +394,7 @@ export function StartBox(props: Props) {
           <button
             type="button"
             class="primary"
-            disabled={!ready || locked || blocked}
+            disabled={!ready || locked || blocked || !!held}
             onClick={go}
           >
             {range === "gaps" ? "开始补查" : "开始审阅"}

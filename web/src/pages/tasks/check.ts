@@ -31,6 +31,7 @@ const GONE =
   "中间恢复或者合并过备份，换过书库，现在的书库里没有这一次，它可能已经发出去、花过钱。";
 const LOST =
   "有几次外发的记录读不出来，看不出重发了没有。先看看发送明细，不要急着再点。";
+const MOVED = "正查着又变了，没有查全。先别再重发，过一会儿再查。";
 
 /**
  * 查了一次、没有查出来的缘由，接在“还不知道”那句后面说。只说碰到了什么：失败的影响和怎么办说的是这次读，
@@ -105,20 +106,27 @@ export async function taskNow(
  * 交出去的那次开始，查到了没有。查到了就是开始了，`says` 是换过书库的另外怎么说：恢复回来的可能早就停下了，
  * 照查到的样子说。没有换过书库、又说准了没有这个任务，才算没有开始，返回空。别的都看不出来，抛出来：
  * 换过书库的，没有它不等于没有开始。
+ *
+ * 查的途中换了书库的，答的是原来那个库，只说明开始过，不能说成现在的样子：在换上来的库里再查一次。
  */
 export async function startedNow(
   app: App,
   { book, task, library }: Handed,
 ): Promise<{ says?: string } | undefined> {
   let now: TaskDetail | undefined;
-  try {
-    const params = { book, task };
-    now = (await app.client.read({ name: "tasks.one", params }))!.value;
-  } catch (caught) {
-    if (!isMissing(caught)) throw caught;
-  }
-  if (swapping(app)) throw new CannotTell(SWAPPED);
-  if (library === libraryOf(app)) return now && {};
+  let asked: number;
+  do {
+    asked = libraryOf(app);
+    now = undefined;
+    try {
+      const params = { book, task };
+      now = (await app.client.read({ name: "tasks.one", params }))!.value;
+    } catch (caught) {
+      if (!isMissing(caught)) throw caught;
+    }
+    if (swapping(app)) throw new CannotTell(SWAPPED);
+  } while (asked !== libraryOf(app));
+  if (library === asked) return now && {};
   if (!now) throw new CannotTell(GONE);
   return {
     says: `查到它开始过。中间恢复或者合并过备份，它现在是“${stateWords(now.summary)}”，到任务页去看。`,
@@ -131,25 +139,33 @@ function isMissing(caught: unknown): boolean {
   return code === "NOT_FOUND" && reason.kind === "task";
 }
 
-/** 那几次结果不明的外发，还有没有等着处理的。 */
+/**
+ * 那几次结果不明的外发，还有没有等着处理的。命中一次不算查完：别的几次可能在读不出来的里面，也可能在后面。
+ * 同一个版本从头读到底、每一条都读得出来，才说得准；不然抛出来，还算没查清。
+ */
 async function anyUnsent(
   app: App,
   { book, task, library }: Handed,
   attempts: readonly string[],
 ): Promise<boolean> {
   let after: Cursor | null = null;
+  let version: unknown;
+  let found = false;
   do {
     const params: ReadSends = { book, task, unknown_only: true, after };
     const read = await app.client.read({ name: "tasks.sends", params });
     // 命中了也要先看还是不是那个书库：换过的，那里面的说的是早先。
     sameLibrary(app, library);
+    // 两页对不上，中间挪了位置的可能正好漏过。
+    version ??= read!.version;
+    if (version !== read!.version) throw new CannotTell(MOVED);
     const { items, unreadable, next }: Page<SendRecord> = read!.value;
-    if (items.some(({ attempt }) => attempts.includes(attempt))) return true;
+    found ||= items.some(({ attempt }) => attempts.includes(attempt));
     // 读不出来的里面可能就有它，看不出来。
     if (unreadable.length > 0) throw new CannotTell(LOST);
     after = next;
   } while (after !== null);
-  return false;
+  return found;
 }
 
 const sameRoute = (one: Route | null | undefined, other: Route | null) =>
