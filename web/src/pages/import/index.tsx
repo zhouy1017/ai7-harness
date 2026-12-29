@@ -53,13 +53,15 @@ export function ImportPage({
       result?.name === "import.open" &&
       (!into || mine.current.has(result.value.import)),
   );
+  // 手里正有另一份的，不去换掉它：没有收的回执角上会说，等手里的办完再摆。
   useEffect(() => {
+    if (step.at !== "choose") return;
     if (finished?.result?.name === "import.confirm") {
       const receipt = finished.result.value;
       setStep({ at: "done", receipt });
       app.operations.dismiss(finished.operation.id);
-      forget();
-    } else if (opened?.result?.name === "import.open" && step.at === "choose") {
+      forget(receipt);
+    } else if (opened?.result?.name === "import.open") {
       const preview = opened.result.value;
       if (!dropped.current.has(preview.import)) {
         setStep({ at: "preview", preview });
@@ -67,11 +69,15 @@ export function ImportPage({
     }
   }, [finished?.operation.id, opened?.operation.id, step.at]);
 
-  /** 读文件的那几条结果用完了，刷新以后不再翻出来。 */
-  const forget = (): void => {
-    for (const { operation } of app.operations.all.value) {
+  /** 读文件的那几条结果用完了，刷新以后不再翻出来。带着回执的，只收它自己那一份：稿次号就是导入号。 */
+  const forget = (receipt?: ImportReceipt): void => {
+    for (const { operation, result } of app.operations.all.value) {
       const { kind, status, id } = operation;
-      if (kind.name === "import.open" && status.state === "ended") {
+      const other =
+        receipt &&
+        result?.name === "import.open" &&
+        String(result.value.import) !== String(receipt.round);
+      if (kind.name === "import.open" && status.state === "ended" && !other) {
         app.operations.dismiss(id);
       }
     }
