@@ -30,6 +30,11 @@ missing: Array<Need>,
  */
 unknown: Array<SendRecord>, 
 /**
+ * 这次要重新发的里头，有几处是从备份恢复回来、当时没做完的。备份以后可能已经做过、付过钱，库里
+ * 看不出来，`unknown` 里也没有。编辑认了，照 [`StartTask::saw_restored`] 带上。没有是空的。
+ */
+restored?: number, 
+/**
  * 审阅才有：更新几章、重读几章、沿用几章。
  */
 review: ReviewScope | null, 

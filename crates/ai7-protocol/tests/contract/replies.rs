@@ -559,6 +559,7 @@ fn previews() -> Vec<(&'static str, TaskPreview)> {
         others: vec![route("sample-other")],
         missing: vec![],
         unknown: vec![],
+        restored: None,
         review: Some(scope(true)),
         sending: None,
         search: None,
@@ -602,6 +603,14 @@ fn previews() -> Vec<(&'static str, TaskPreview)> {
             "sent_before_and_unknown",
             TaskPreview {
                 unknown,
+                ..review.clone()
+            },
+        ),
+        (
+            "restored_and_unfinished",
+            TaskPreview {
+                restored: Some(2),
+                review: again(false),
                 ..review.clone()
             },
         ),
@@ -1885,6 +1894,7 @@ pub fn failures() -> Vec<ErrorKind> {
         K::TaskRefused(T::AlreadyEnded),
         K::TaskRefused(T::PlanMoved),
         K::TaskRefused(T::ResendUnconfirmed { sends: 2 }),
+        K::TaskRefused(T::RestoredUnconfirmed),
         K::TaskRefused(T::NoModel {
             tier: ModelTier::High,
         }),
@@ -2046,7 +2056,13 @@ pub fn calls() -> Vec<(&'static str, Call)> {
         ("start_asking_about_the_book", ask(AskAbout::Book {})),
     ];
     let changes = [
-        ("task_continue", TaskChange::Continue {}),
+        ("task_continue", TaskChange::Continue { saw_restored: None }),
+        (
+            "task_continue_restored",
+            TaskChange::Continue {
+                saw_restored: Some(true),
+            },
+        ),
         (
             "task_continue_now",
             TaskChange::ContinueNow { plan: n(0x5001) },
@@ -2395,6 +2411,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
             request,
             routes: vec![],
             resend: vec![],
+            saw_restored: None,
         };
         (name, W::StartTask(start))
     });

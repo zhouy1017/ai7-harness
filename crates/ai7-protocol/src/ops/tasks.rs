@@ -266,6 +266,11 @@ pub struct TaskPreview {
     pub missing: Vec<Need>,
     /// 同一件事上次发过、结果不明的。编辑看过、同意重发，才能放进 [`StartTask::resend`]。
     pub unknown: Vec<SendRecord>,
+    /// 这次要重新发的里头，有几处是从备份恢复回来、当时没做完的。备份以后可能已经做过、付过钱，库里
+    /// 看不出来，`unknown` 里也没有。编辑认了，照 [`StartTask::saw_restored`] 带上。没有是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restored: Option<u32>,
     /// 审阅才有：更新几章、重读几章、沿用几章。
     pub review: Option<ReviewScope>,
     /// 要发给模型的是哪几类内容、各多少字。发给谁看 `routes`。算不出来是空的。
@@ -303,6 +308,11 @@ pub struct StartTask {
     pub routes: Vec<TierRoute>,
     /// 编辑看过说明、同意重发的那几次。还有别的结果不明的，报 `TASK_REFUSED` 的 `resend_unconfirmed`。
     pub resend: Vec<AttemptId>,
+    /// 编辑看过说明，知道 [`TaskPreview::restored`] 那几处可能重复计费，同意照做。有那几处而没有带上的，
+    /// 报 `TASK_REFUSED` 的 `restored_unconfirmed`，什么也不发。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saw_restored: Option<bool>,
 }
 
 /// 要做什么。
@@ -434,7 +444,14 @@ pub struct ChangeTask {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskChange {
     /// 接着做没做完的。做完的不重做，结果不明的不重发。
-    Continue {},
+    ///
+    /// 从备份恢复回来的（`why` 是 `restored`），备份以后可能已经做过、付过钱：编辑看过说明、同意照做的才带
+    /// `saw_restored`，没有带上的报 `TASK_REFUSED` 的 `restored_unconfirmed`，什么也不发。
+    Continue {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        saw_restored: Option<bool>,
+    },
     /// 不等到点，现在就继续。和到点触发抢同一把锁，只会发一条探路。
     ContinueNow {
         plan: PlanId,

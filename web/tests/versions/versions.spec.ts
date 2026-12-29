@@ -784,6 +784,34 @@ test("版本清单重读没读成：手里的照旧摆着，也说没读成；�
   await expect(button(page, /^收到第 2 稿/)).toBeVisible();
 });
 
+test("版本清单有两页：读后一页时清单变了、通知没有到，自己从头读齐", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { book } = window;
+    const [one, two] = book.versions.map(({ shown }) => shown);
+    const state = { name: "变以前的", turned: false };
+    book.on("versions.list", ({ round, after }) => {
+      const page = (items: unknown[], next: string | null) =>
+        ({ items, unreadable: [], next }) as never;
+      if (round !== two!.round) return page(round ? [] : [two, one], null);
+      if (!after) return page([two], "后面");
+      // 后一页算好以前，清单刚好变了一次，这一次不通知。
+      if (!state.turned) {
+        state.turned = true;
+        state.name = "变以后的";
+        book.change("versions", "first", false);
+      }
+      const id = "00000000-0000-4000-8000-0000000000aa";
+      return page([{ ...two, id, name: state.name }], null);
+    });
+    book.change("versions", "first");
+  });
+  await expect(button(page, /^变以后的/)).toBeVisible();
+  await expect(button(page, /^收到第 2 稿/)).toBeVisible();
+  await expect(panel(page).locator(".ai7-failed")).toHaveCount(0);
+});
+
 test("版本清单有两页：重读时不先变空；后一页没读成，重试只读那一页", async ({
   page,
 }) => {

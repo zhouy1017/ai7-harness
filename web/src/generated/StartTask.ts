@@ -16,4 +16,9 @@ routes: Array<TierRoute>,
 /**
  * 编辑看过说明、同意重发的那几次。还有别的结果不明的，报 `TASK_REFUSED` 的 `resend_unconfirmed`。
  */
-resend: Array<AttemptId>, };
+resend: Array<AttemptId>, 
+/**
+ * 编辑看过说明，知道 [`TaskPreview::restored`] 那几处可能重复计费，同意照做。有那几处而没有带上的，
+ * 报 `TASK_REFUSED` 的 `restored_unconfirmed`，什么也不发。
+ */
+saw_restored?: boolean, };
