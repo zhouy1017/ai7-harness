@@ -145,6 +145,13 @@ const SEEN_MS = 3000;
 
 const FILTER: MarkFilter = { states: ["open"], kinds: [], origins: [] };
 
+/** 还在列出来的时候那一处。 */
+const sameSpot = (one: Mark, other: Mark): boolean =>
+  one.placed === other.placed &&
+  one.position.paragraph === other.position.paragraph &&
+  one.position.start === other.position.start &&
+  one.position.end === other.position.end;
+
 export class Model {
   readonly state = new Store<State>({
     counts: undefined,
@@ -995,7 +1002,8 @@ export class Model {
    * 处置和改动，一次写。`seen` 是编辑看着点的那几条：轮到它时再读一次，和看到的不一样了就不做。
    * `places` 是点下去时选中的，轮到它时还认得准才做，`changes` 拿到的是那时的位置。`id` 是写好的字
    * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。`sent` 拿到这一步
-   * 的号，以后单退这一步要用；做成以前可能重交，以最后一次给的为准。做成了返回 `true`。
+   * 的号，以后单退这一步要用；做成以前可能重交，以最后一次给的为准。`listed` 是先列出来、照着清单做的：
+   * 位置也要和列的时候一样，换了地方就不是编辑看过的那一处。做成了返回 `true`。
    */
   async change(
     changes: (places: readonly HalfPlace[]) => MarkChange[],
@@ -1004,18 +1012,20 @@ export class Model {
       places = [],
       id,
       verb = "",
+      listed = false,
       sent,
     }: {
       places?: readonly HalfPlace[];
       id?: string;
       verb?: string;
+      listed?: boolean;
       sent?: (intent: string) => void;
     } = {},
   ): Promise<boolean> {
     const what = verb ? seen.map((one) => `${verb} ${one.id}`) : [];
     return this.#write(
       async (base, text) => {
-        if (await this.#rewritten(seen)) {
+        if (await this.#rewritten(seen, listed)) {
           this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
           return undefined;
         }
@@ -1097,8 +1107,8 @@ export class Model {
     return now;
   }
 
-  /** 这几条，服务里的改法、原文和处置还是不是编辑看到的那样。 */
-  async #rewritten(seen: readonly Mark[]): Promise<boolean> {
+  /** 这几条，服务里的改法、原文和处置还是不是编辑看到的那样。`listed` 连位置也比，见 `change`。 */
+  async #rewritten(seen: readonly Mark[], listed: boolean): Promise<boolean> {
     if (seen.length === 0) return false;
     // 刚拆过、并过段的，标记可能换到了旁边的段上，眼前的几段也一起问。
     const around = this.text?.visible() ?? [];
@@ -1131,7 +1141,8 @@ export class Model {
         found.kind !== one.kind ||
         found.quote !== one.quote ||
         found.replacement !== one.replacement ||
-        found.state !== one.state
+        found.state !== one.state ||
+        (listed && !sameSpot(found, one))
       );
     });
   }

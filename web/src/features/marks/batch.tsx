@@ -116,8 +116,8 @@ export function Batch({
   const { counts } = model.state.value;
   const shown = useShown();
   useEffect(() => {
-    // 切走了不发请求，回来再读一遍。
-    if (!shown) return;
+    // 切走了不发请求，回来再读一遍。读回来以前，走时列的那份不给按。
+    if (!shown) return setFound(undefined);
     let gone = false;
     const { origins } = model.state.value.filter;
     void model
@@ -140,7 +140,7 @@ export function Batch({
   const word = verb === "accepted" ? "接受" : "拒绝";
   const run = async (take: readonly Mark[]) => {
     const changes = () => decisions(take, verb);
-    const done = await model.change(changes, take, { verb });
+    const done = await model.change(changes, take, { verb, listed: true });
     if (done) onDone();
     else setRound(round + 1);
   };
