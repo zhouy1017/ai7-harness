@@ -426,6 +426,78 @@ fn report_library() -> Library {
 }
 
 #[test]
+fn report_taste_declaration_checks_both_score_ports() {
+    for evidence in ["ScoreEvidence", "ScoreEvidence?"] {
+        let takes = format!("ArchiveView, {evidence}, ExperienceSlice?");
+        assert_eq!(
+            checked(&writer("M4", &takes, "DraftDoc", "")).unwrap_err(),
+            ["E_TASTE_IN_ERROR_PASS"]
+        );
+        checked(&writer("M5", &takes, "DraftDoc", "")).unwrap();
+    }
+    assert_eq!(
+        checked(&writer(
+            "M4",
+            "ArchiveView, ExperienceSlice",
+            "ScoreEvidence",
+            ""
+        ))
+        .unwrap_err(),
+        ["E_TASTE_IN_ERROR_PASS"]
+    );
+}
+
+#[test]
+fn report_taste_request_checks_the_skill_mount() {
+    use ai7_protocol::work::terms::{Tag, Tags};
+    use ai7_runtime::gate::taste_allowed;
+    let taste = Tags::after_model(&[&Tags::of([Tag::TasteExperience])]);
+    let clean = Tags::of([Tag::DerivedSummary]);
+    for evidence in ["ScoreEvidence", "ScoreEvidence?"] {
+        let report = checked(&writer("M4", evidence, "DraftDoc", "")).unwrap();
+        let article = checked(&writer("M5", evidence, "DraftDoc", "")).unwrap();
+        let allowed = |work, skill: &Skill, tags: &Tags| {
+            taste_allowed(work, Operator::LlmRunSkill, &[skill], &[tags]).is_ok()
+        };
+        assert!(!allowed(WorkKind::Report, &report, &taste));
+        assert!(!allowed(WorkKind::DerivedDocument, &report, &taste));
+        assert!(allowed(WorkKind::Report, &report, &clean));
+        assert!(allowed(WorkKind::DerivedDocument, &article, &taste));
+    }
+}
+
+#[test]
+fn report_taste_recipe_blocks_an_outline_carrying_taste() {
+    let mut skills = report_library();
+    let pick = writer("M4", "ArchiveView, ExperienceSlice?", "Outline", "");
+    let write = writer("M4", "Outline, ScoreEvidence?", "DraftDoc", "");
+    skills.add(checked(&pick.replace("id: outside", "id: pick")).unwrap());
+    skills.add(checked(&write.replace("id: outside", "id: write")).unwrap());
+    let steps = "step: archive | fetch.archive
+        step: sample | fetch.paragraphs
+        step: rate | llm.run_skill | takes=archive,sample | {outside}
+        step: taste | fetch.experience
+        step: pick | llm.run_skill | takes=archive,taste | {pick}
+        step: write | llm.run_skill | takes=pick,rate | {write}
+        step: scan | check.fact_scan | takes=write,archive
+        step: doc | emit.document | takes=scan,rate";
+    recipe_from(
+        &skills,
+        "Report",
+        &steps.replace("archive,taste", "archive"),
+    )
+    .unwrap();
+    for variant in [
+        steps.to_owned(),
+        steps.replace("takes=pick,rate", "takes=pick"),
+    ] {
+        let problems = recipe_from(&skills, "Report", &variant).unwrap_err();
+        assert_eq!(codes(&problems), ["E_TASTE_IN_ERROR_PASS"]);
+        assert!(problems[0].why.contains("write"));
+    }
+}
+
+#[test]
 fn sound_recipes_pass() {
     let close = recipe("CloseCheck", CLOSE).unwrap();
     assert_eq!(close.steps.len(), 6);

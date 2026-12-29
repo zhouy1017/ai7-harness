@@ -263,7 +263,7 @@ fn order(
     place: u32,
     state: &str,
 ) -> Result<OrderKey, ServiceError> {
-    w.execute("INSERT OR IGNORE INTO tasks (id, kind, title, state, frozen) VALUES (?1, 'document', '测试', 'running', '{}')",[t.to_string()]).map_err(not_written)?;
+    w.execute("INSERT INTO tasks (id, kind, title, state, frozen) VALUES (?1, 'document', '测试', 'running', '{}') ON CONFLICT(id) DO NOTHING",[t.to_string()]).map_err(not_written)?;
     w.execute("INSERT INTO work_orders (task,key,place,kind,target,state,body) VALUES (?1,?2,?3,'report',?4,?5,?6)",params![t.to_string(),key,place,doc.to_string(),state,serde_json::json!({"target":{"on":"document","document":doc}}).to_string()]).map_err(not_written)?;
     Ok(OrderKey(key.into()))
 }
