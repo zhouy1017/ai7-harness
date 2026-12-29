@@ -54,8 +54,11 @@ export function Chat(props: ChatProps) {
   if (doc.read_only) {
     return <p>这一篇是旧版带来的，只能看。要接着写，就新写一篇。</p>;
   }
-  /** 改这一篇的，正在写、上一件还没有回话时不收；另写一篇不碍着它。 */
-  const waits = () => !desk.draft(doc.id) && (writing || desk.busy(doc.id));
+  // 头一版没有写成就停下了的，没有哪一版可以改。
+  const nothing = doc.at.version === 0;
+  /** 改这一篇的，正在写、还没有写成过、上一件还没有回话时不收；另写一篇不碍着它。 */
+  const waits = () =>
+    !desk.draft(doc.id) && (writing || nothing || desk.busy(doc.id));
   const send = (byKey: boolean) => {
     // 现取：打完马上按回车时，画面还没有重画。
     const text = desk.typed(doc.id).trim();
@@ -118,6 +121,14 @@ export function Chat(props: ChatProps) {
         {writing && !draft && (
           <p>这一篇正在写。写完或者取消以后，再说怎么改。</p>
         )}
+        {!writing && nothing && !draft && (
+          <p>
+            这一篇还没有写成任何一版，没有可以改的。
+            <button type="button" onClick={() => props.onDraft("start", true)}>
+              另写一篇
+            </button>
+          </p>
+        )}
         <textarea
           aria-label="和 AI 改这一篇"
           placeholder={
@@ -127,7 +138,9 @@ export function Chat(props: ChatProps) {
           }
           rows={2}
           value={typed}
-          onInput={(event) => desk.type(doc.id, event.currentTarget.value)}
+          onInput={(event) =>
+            desk.type(book, doc.id, event.currentTarget.value)
+          }
           onKeyDown={(event) => {
             // 输入法组字时的回车是选字。
             if (event.key !== "Enter" || event.shiftKey) return;

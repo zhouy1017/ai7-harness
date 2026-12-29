@@ -5,6 +5,7 @@
 import type { DocumentBody } from "../../src/generated/DocumentBody";
 import type { DocumentSummary } from "../../src/generated/DocumentSummary";
 import type { DocumentVersion } from "../../src/generated/DocumentVersion";
+import type { ScoreSheet } from "../../src/generated/ScoreSheet";
 import type { StartTask } from "../../src/generated/StartTask";
 import type { TaskDetail } from "../../src/generated/TaskDetail";
 import type { App } from "../../src/shell/app";
@@ -13,7 +14,12 @@ import { FakeService, failure, madeUpBook } from "../support/fakeService";
 
 interface Doc {
   summary: DocumentSummary;
-  versions: { meta: DocumentVersion; title: string; body: DocumentBody }[];
+  versions: {
+    meta: DocumentVersion;
+    title: string;
+    body: DocumentBody;
+    score?: ScoreSheet | undefined;
+  }[];
   /** 最新一版上的手改。 */
   working?: { title: string; body: DocumentBody };
   manuscript: string;
@@ -25,8 +31,10 @@ export interface Server {
   tasks: Map<string, TaskDetail>;
   /** 任务做完：在那一篇上出一版。 */
   finish(task: string, text?: string): void;
-  /** 别处（或者 AI）改了这一篇。 */
-  elsewhere(id: string, text: string): void;
+  /** 别处（或者 AI）改了这一篇，出了新的一版。`tell` 为假的，画面还不知道。 */
+  elsewhere(id: string, text: string, tell?: boolean): void;
+  /** 别处在同一版上又改了几个字：版没有变，改过几次变了。 */
+  retouched(id: string, text: string, tell?: boolean): void;
   doc(id: string): Doc;
 }
 
@@ -35,6 +43,7 @@ declare global {
     app: App;
     fake: FakeService;
     server: Server;
+    failure: typeof failure;
   }
 }
 
@@ -49,7 +58,7 @@ export const body = (first: string): DocumentBody => ({
         {
           kind: "quote",
           text: "船要绕到对岸才能靠",
-          at: { paragraph: "first-p0" as never, start: 0, end: 4 },
+          at: { paragraph: "first-p1" as never, start: 0, end: 9 },
           verified: true,
         },
         { kind: "quote", text: "核不上的一句", at: null, verified: false },
@@ -149,6 +158,8 @@ function add(one: Doc, meta: Partial<DocumentVersion>, from = current(one)) {
     meta: { ...version(number, "editor"), ...meta, number },
     title: from.title,
     body: from.body,
+    // 新的一版接着用上一版的分，编辑定的都带过来。
+    score: latest(one)?.score,
   });
   delete one.working;
   refresh(one, meta.source ?? "editor");
@@ -180,10 +191,17 @@ const server: Server = {
   started: [],
   tasks: new Map(),
   doc: find,
-  elsewhere(id, text) {
+  elsewhere(id, text, tell = true) {
     const one = find(id);
     add(one, { source: "ai7" }, { title: one.summary.title, body: body(text) });
-    changed();
+    if (tell) changed();
+  },
+  retouched(id, text, tell = true) {
+    const one = find(id);
+    const { at } = one.summary;
+    one.working = { title: current(one).title, body: body(text) };
+    one.summary = { ...one.summary, at: { ...at, edits: at.edits + 1 } };
+    if (tell) changed();
   },
   finish(task, text = "AI 写的新一版。") {
     const { request } = server.started.find((one) => one.task === task)!;
@@ -213,6 +231,7 @@ const server: Server = {
   },
 };
 window.server = server;
+window.failure = failure;
 
 fake.on("documents.page", ({ manuscript }) => ({
   items: server.docs
@@ -230,7 +249,7 @@ fake.on("documents.one", ({ document, version: wanted }) => {
     version: chosen.meta,
     edits: wanted === null ? one.summary.at.edits : 0,
     body: content.body,
-    score: null,
+    score: chosen.score ?? null,
   };
 });
 fake.on("documents.versions", ({ document }) => ({
@@ -259,6 +278,11 @@ fake.on("versions.rounds", () => ({
 fake.touches("documents.save", () => [["documents", "first"]]);
 fake.on("documents.save", ({ document, base, title, body }) => {
   const one = find(document);
+  const task = one.summary.writing;
+  if (task) {
+    const reason = { kind: "writing" as const, task };
+    throw failure({ code: "DOCUMENT_REFUSED", reason });
+  }
   checkBase(one, base);
   one.working = { title, body };
   one.summary = { ...one.summary, at: { ...base, edits: base.edits + 1 } };
@@ -272,6 +296,63 @@ fake.on("documents.save_version", ({ document, base, name }) => {
     throw fake.refusal("DOCUMENT_REFUSED", "nothing_changed");
   }
   add(one, { source: "editor", name });
+});
+// 假的评分服务，只为了页面照它答的摆。规则照 `crates/ai7-documents` 的 `calc/score.rs`（T-435）：编辑定的分
+// 优先，空的退回程序算的；先改分、依据、复核，最后定结论；高风险没有复核的不能推荐出版。推翻一条扣分依据还
+// 几分，真的要照要害问题和档位算，这里一律当成两分。真的服务由 T-429 接上再验。
+const DEDUCTED = 20;
+const FLOORS = [
+  [90, "outstanding"],
+  [70, "good"],
+  [50, "adequate"],
+  [30, "weak"],
+  [0, "unfit"],
+] as const;
+fake.touches("documents.score", () => [["documents", "first"]]);
+fake.on("documents.score", ({ document, base, changes }) => {
+  const one = find(document);
+  checkBase(one, base);
+  const next = structuredClone(latest(one).score!);
+  const itemOf = (key: string) => next.items.find((item) => item.key === key)!;
+  for (const change of changes) {
+    if (change.kind === "score") {
+      itemOf(change.item).edited = change.score;
+    } else if (change.kind === "evidence") {
+      const item = itemOf(change.item);
+      const found = item.evidence.find((it) => it.number === change.number)!;
+      if (found.overruled !== change.overruled && item.computed !== null) {
+        item.computed += change.overruled ? DEDUCTED : -DEDUCTED;
+      }
+      found.overruled = change.overruled;
+    } else if (change.kind === "risk") {
+      const risk = next.risks.find(({ key }) => key === change.risk)!;
+      risk.reviewed = change.reviewed;
+    }
+  }
+  const high = next.risks.some((it) => it.level === "high" && !it.reviewed);
+  for (const change of changes) {
+    if (change.kind !== "conclude") continue;
+    if (change.conclusion === "recommend" && high) {
+      throw fake.refusal("DOCUMENT_REFUSED", "risk_not_reviewed");
+    }
+    next.conclusion = change.conclusion;
+    next.concluded_by = "editor";
+  }
+  if (next.conclusion === "recommend" && high) {
+    next.conclusion = null;
+    next.concluded_by = "ai7";
+  }
+  const all = next.items.map(({ edited, computed }) => edited ?? computed);
+  next.total = all.includes(null)
+    ? null
+    : all.reduce<number>((sum, score) => sum + score!, 0);
+  const full = next.items.reduce((sum, item) => sum + item.full, 0);
+  const { total } = next;
+  next.grade =
+    total === null
+      ? null
+      : FLOORS.find(([floor]) => total * 100 >= full * floor)![1];
+  latest(one).score = next;
 });
 fake.touches("documents.restore", () => [["documents", "first"]]);
 fake.on("documents.restore", ({ document, base, version: from }) => {
