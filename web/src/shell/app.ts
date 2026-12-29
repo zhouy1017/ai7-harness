@@ -78,6 +78,11 @@ interface Asked {
   closing: boolean;
   /** 问着的时候，有一样没存的不是存成的，见 `App.gaveUp`。这时不能说都存好了。 */
   dropped: boolean;
+  /**
+   * 稿件那边已经照编辑选的保住了，只差哪一页上填了没存的，正接着问那几样。里面是他选的时候还没做成、
+   * 没存的，见 `App.#leave`。
+   */
+  kept?: ReadonlySet<Step | Unstored>;
 }
 
 /** 一页上填了还没有存、本机也没有记着的东西。每改一下换一个新的，见 `App.holdUnstored`。 */
@@ -940,7 +945,7 @@ export class App {
       const left = this.#left;
       if (this.#allStored) return await this.#leave();
       await this.host.answerClose(false);
-      if (left.length > 0) {
+      if (left.length > 0 && !this.#onlyPages) {
         const { current } = this;
         const at = current && left.includes(current) ? current : left[0]!;
         this.open(at.book.value, "manuscript");
@@ -992,6 +997,7 @@ export class App {
   /** 关窗口以前问什么：照现在手里还有什么没存好来定。按下去也照按的那一刻来做。 */
   #question(): Notice {
     const [left, half] = [this.#left, this.#half];
+    if (this.#onlyPages) return this.#aboutPages();
     if (left.length > 0) return this.#aboutText(left, half);
     if (half.length > 0) return this.#aboutCards(half);
     if (this.#unstored.size > 0) return this.#aboutPages();
@@ -1005,7 +1011,56 @@ export class App {
     );
   }
 
-  /** 稿件和批注都存好了，只剩哪一页上填了没存的。 */
+  /**
+   * 稿件的字、写到一半的批注，关了窗口找不找得回：另存成文件的不算，别的看本机记得怎么样。
+   */
+  get #keptSafe(): Kept {
+    const left = this.#left.filter(({ copied }) => !copied);
+    return worst([keptOf(this.#half), ...left.map(({ left }) => left!.kept)]);
+  }
+
+  /**
+   * 稿件那边照编辑选的保住了，只差各页没存的要接着问。后来又写了字没记下来的、又点了一步的，他没有
+   * 说过怎么办，不算。
+   */
+  get #onlyPages(): boolean {
+    const kept = this.#asked?.kept;
+    if (!kept || this.#unstored.size === 0) return false;
+    const steps = [...this.#sessions.values()].flatMap(
+      ({ unsettled }) => unsettled.steps,
+    );
+    return this.#keptSafe !== "lost" && steps.every((one) => kept.has(one));
+  }
+
+  /**
+   * 编辑选的是保住：稿件那边办好了，各页还有没存的就不关，接着问，不能跟着窗口没了。`decided` 是他选的
+   * 时候还没做成、没存的。
+   */
+  async #leaveKeeping(decided: ReadonlySet<Step | Unstored>): Promise<void> {
+    if (this.#unstored.size === 0) return this.#leave(decided);
+    this.#asked!.kept = decided;
+    this.#askAgain();
+  }
+
+  /** 各页没存的，编辑说了不要：稿件那边没有还没说到的就关。刚打的字先等本机记下来。 */
+  async #dropPages(): Promise<void> {
+    const asked = this.#asked;
+    if (!asked || asked.closing) return;
+    if (this.#left.length + this.#half.length === 0) return this.#leave();
+    if (!this.#onlyPages) return this.#askAgain();
+    asked.closing = true;
+    const decided = this.#unkept;
+    try {
+      await this.#recorded();
+      if (this.#asked !== asked) return;
+      if (this.#keptSafe !== "stored") return this.#askAgain();
+      await this.#leave(decided);
+    } finally {
+      asked.closing = false;
+    }
+  }
+
+  /** 稿件和批注都存好了，或者照编辑选的保住了，只剩哪一页上填了没存的。 */
   #aboutPages(): Notice {
     const { page } = this.route.value!;
     const all = [...this.#unstored.values()];
@@ -1019,16 +1074,10 @@ export class App {
       at.open?.();
     };
     return {
-      text: `${this.#aboutUnstored}${shut ? "书库现在打不开，这些先存不进去。" : ""}窗口先没有关。`,
+      text: `${this.#onlyPages ? "稿件那边已经照你选的留好了。" : ""}${this.#aboutUnstored}${shut ? "书库现在打不开，这些先存不进去。" : ""}窗口先没有关。`,
       buttons: [
         ...(shut ? [] : [["回去接着填", back] satisfies Button]),
-        [
-          "不要这些改动，直接关",
-          () =>
-            this.#left.length + this.#half.length > 0
-              ? this.#askAgain()
-              : this.#leave(),
-        ],
+        ["不要这些改动，直接关", () => this.#dropPages()],
         ["先不关", () => this.#keepOpen()],
       ],
     };
@@ -1086,7 +1135,7 @@ export class App {
                 "先关，下次接着写",
                 unless(
                   () => more() || keptOf(this.#half) !== "stored",
-                  () => this.#leave(),
+                  () => this.#leaveKeeping(this.#unkept),
                 ),
               ] satisfies Button,
             ]
@@ -1187,7 +1236,8 @@ export class App {
     };
     /**
      * 文件里有了正文，窗口还不一定能关：批注不在里面，要本机记下了；存的时候又打的字也不在里面。
-     * 正在记的等一等，没记成就不关，这条话照最新的重说。等的时候点了“先不关”，就不关了。
+     * 正在记的等一等，没记成就不关，这条话照最新的重说。等的时候点了“先不关”，就不关了。书目这些
+     * 填了没存的，文件里、本机都没有，接着问。
      */
     const saveAndClose = async (): Promise<void> => {
       const asked = this.#asked;
@@ -1201,12 +1251,9 @@ export class App {
         }
         await this.#recorded();
         if (this.#asked !== asked) return;
-        const lost = this.#left.some(
-          ({ copied, left }) => !copied && left!.kept !== "stored",
-        );
-        if (lost || keptOf(this.#half) !== "stored") return this.#askAgain();
+        if (this.#keptSafe !== "stored") return this.#askAgain();
         // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
-        await this.#leave(decided);
+        await this.#leaveKeeping(decided);
       } finally {
         asked.closing = false;
       }
