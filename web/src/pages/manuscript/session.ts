@@ -173,8 +173,8 @@ export class Session {
   #merging = false;
   /** 上回另存成文件的字。改过稿件就没有了。 */
   #copy: string | undefined;
-  /** 撤销、采纳这一类，点了还没有做完的有几步。 */
-  #performing = 0;
+  /** 撤销、采纳这一类改稿件的，点了还没有做完的有几步。 */
+  #rewriting = 0;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -306,7 +306,7 @@ export class Session {
     // 正在写的不动那一笔：可能是新打的，也可能是盘上本来就有、再写一遍的。
     // 点了还没轮到做的，本机不记，做完以前也算没记下。
     if (this.kept === "lost") this.#unrecorded.begin();
-    else if (this.kept === "stored" && this.#performing === 0) {
+    else if (this.kept === "stored" && this.#rewriting === 0) {
       this.#unrecorded.end();
     }
     this.#toldKept = now;
@@ -610,7 +610,7 @@ export class Session {
             },
           };
         },
-        { toChange: true },
+        { toChange: true, rewrites: true },
       );
       if (!receipt && !this.#unsent && !this.#abandoned) {
         const word = which === "undo" ? "撤销" : "重做";
@@ -626,22 +626,28 @@ export class Session {
    *
    * 手头的字先交，排在它前面；写下以后把稿件换成新的，再轮到后面打的字。`make` 轮到它时才叫，
    * 那时 `version` 才是对的；返回空的就是没有可做的。做不成抛 `ServiceFailure`，可以交给 `fail`。
+   * `rewrites` 是改不改稿件的字：改的做完以前就没了，下次要说；不改的，像记下批注、存版本，写的字本机另记着。
    */
   async perform(
     make: () => Promise<WriteOp | undefined>,
-    { toChange = false } = {},
+    { toChange = false, rewrites = false } = {},
   ): Promise<WriteReceipt | undefined> {
     const open = this.#open;
     if (!open) return undefined;
-    this.#performing += 1;
-    this.typed();
+    if (rewrites) {
+      this.#rewriting += 1;
+      this.typed();
+    } else {
+      this.app.edited();
+      this.goOn();
+    }
     try {
       open.editor.flush();
       if (open.editor.hasPending) await open.editor.settle();
       const done = () => this.#followOwn(open, toChange);
       return await open.drafts.perform(make, done);
     } finally {
-      this.#performing -= 1;
+      if (rewrites) this.#rewriting -= 1;
       this.tellKept();
     }
   }

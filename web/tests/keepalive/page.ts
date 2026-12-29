@@ -326,6 +326,16 @@ class Service extends FakeService {
       }
     });
     this.on("library.shelve_book", () => {});
+    this.on("manuscript.find", ({ manuscript, find: { text } }) => {
+      const { paragraphs } = this.#of(manuscript);
+      const items = paragraphs.flatMap(({ id: paragraph, text: all }) => {
+        const start = all.indexOf(text);
+        const position = { paragraph, start, end: start + text.length };
+        return start < 0 ? [] : [{ position, before: "", text, after: "" }];
+      });
+      const page = { items, unreadable: [], next: null };
+      return { total: items.length, page } as never;
+    });
     // 收下就算，字不动：用例只看交没交。
     this.on("manuscript.undo", () => {});
     this.on("marks.decisions", none);

@@ -972,7 +972,7 @@ export class Model {
         };
         return { name: "marks.change", params };
       },
-      { id, what },
+      { id, what, rewrites: verb === "accepted" },
     );
   }
 
@@ -1005,7 +1005,7 @@ export class Model {
         };
         return { name: "marks.add", params };
       },
-      { id, what },
+      { id, what, rewrites: false },
     );
   }
 
@@ -1092,11 +1092,15 @@ export class Model {
 
   /**
    * 一次只写一下。前一下还在写，后点的排着，照点的先后接着做；等久了就说清楚没有做，不悄悄丢掉。
-   * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。
+   * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。`rewrites` 见 `Session.perform`。
    */
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
-    { id = "", what }: { id: string | undefined; what: readonly string[] },
+    {
+      id = "",
+      what,
+      rewrites,
+    }: { id: string | undefined; what: readonly string[]; rewrites: boolean },
   ): Promise<boolean> {
     this.session.app.edited();
     if (this.#doing) {
@@ -1137,16 +1141,19 @@ export class Model {
         session.say("还有字没有存好，这一步先没做。等显示“已保存”以后再试。");
         return false;
       }
-      const receipt = await session.perform(async () => {
-        const read = await session.app.client.read({
-          name: "marks.counts",
-          params: { manuscript: this.#manuscript },
-        });
-        const text = session.version;
-        if (!read || text === undefined) return undefined;
-        if (this.#withdrawn.has(id)) return undefined;
-        return make(read.version as never, text as never);
-      });
+      const receipt = await session.perform(
+        async () => {
+          const read = await session.app.client.read({
+            name: "marks.counts",
+            params: { manuscript: this.#manuscript },
+          });
+          const text = session.version;
+          if (!read || text === undefined) return undefined;
+          if (this.#withdrawn.has(id)) return undefined;
+          return make(read.version as never, text as never);
+        },
+        { rewrites },
+      );
       return !!receipt;
     } catch (caught) {
       const { code } = toFailure(caught).error;

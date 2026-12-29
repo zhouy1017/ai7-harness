@@ -348,6 +348,10 @@ test.describe("改稿的每一条路，没记下来就没了都要说", () => {
     撤销: (page) => button(page, "撤销").click(),
     重做: (page) => button(page, "重做").click(),
     采纳建议: (page) => button(page, "接受").first().click(),
+    全部替换: async (page) => {
+      await button(page, "全部替换").click();
+      await button(page, "换掉这 1 处").click();
+    },
   };
 
   for (const [way, act] of Object.entries(WAYS)) {
@@ -356,6 +360,12 @@ test.describe("改稿的每一条路，没记下来就没了都要说", () => {
         await page.evaluate(() => window.library.suggest(0, 1, "改成这样"));
         await rail(page);
         await expect(button(page, "接受").first()).toBeVisible();
+      }
+      if (way === "全部替换") {
+        await button(page, "查找替换").click();
+        await page.getByLabel("查找内容").fill("甲书第3段");
+        await page.getByLabel("替换成").fill("换成的");
+        await expect(button(page, "全部替换")).toBeEnabled();
       }
       await close(page);
       await closed(page);
@@ -398,6 +408,43 @@ test.describe("改稿的每一条路，没记下来就没了都要说", () => {
     await expect(status(next)).toHaveText("已保存");
     await expect(notice(next)).toBeHidden();
   });
+});
+
+test("正存着一版就没了：没有改稿件，不用说", async ({ page }) => {
+  await page.evaluate(() => {
+    window.library.hold("versions.save");
+    void window.app.current!.perform(async () => ({
+      name: "versions.save",
+      params: {} as never,
+    }));
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.library.calls.some(({ op }) => op.name === "versions.save"),
+      ),
+    )
+    .toBe(true);
+  await quietly(await crash(page));
+});
+
+test("批注本机记着、点了“记下”没等到回音就没了：不用说，批注还在", async ({
+  page,
+}) => {
+  await begin(page, "记着的批注");
+  await written(page, "记着的批注");
+  await page.evaluate(() => window.library.hold("marks.add"));
+  await button(page, "记下").click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.library.calls.some(({ op }) => op.name === "marks.add"),
+      ),
+    )
+    .toBe(true);
+  const next = await crash(page);
+  await expect(box(next)).toHaveValue("记着的批注");
+  await quietly(next);
 });
 
 test.describe("只有批注没有记下来，要放掉这本书", () => {
