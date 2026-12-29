@@ -67,15 +67,22 @@ export class SureWriter {
     const nth = (this.#writes += 1);
     const over = () => told.gone || this.#dropped.get(of) !== dropped;
     let unknown: unknown;
+    /** “还不知道”已经摆出去过。 */
+    let asked = false;
     /** 还不知道写没写下：给个办法查，编辑已经离开的只说一声。 */
     const unsure = async (): Promise<void> => {
       // 只读不写的，后来又写成了一次，这一次就不用再问了。
       if (after.check && this.#has(of, nth)) return;
       // 说了不要的，不再回到“还不知道”：那一处已经放开让编辑接着填了。
-      if (over()) return void app.failAs(unknown, after.unsure);
+      if (over()) {
+        // 摆出去过、他看了才说不要的，查的那一次晚到没查成，也不再说一遍。
+        if (asked && !told.gone) return;
+        return void app.failAs(unknown, after.unsure);
+      }
       const look = after.check ? check : send;
       const notice = app.fail(unknown, { check_result: look }, after.doubt);
       told.notice = notice;
+      asked = true;
       const doubts = this.#doubts.get(of) ?? [];
       this.#doubts.set(of, [...doubts, { nth, notice }]);
       await after.unknown?.();
