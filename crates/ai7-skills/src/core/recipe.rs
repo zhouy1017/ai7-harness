@@ -36,6 +36,23 @@ pub struct RecipeStep {
     pub skill: Option<(String, Digest)>,
 }
 
+impl RecipeStep {
+    /// 条件步还不知道会走哪一支，按所有候选材料计算出口标签。
+    /// 选一支不会把原文变成转述，不能直接用模型改写后的标签。
+    pub fn branch_tags(choices: &[&Tags]) -> Tags {
+        Tags::of(Tag::ALL.into_iter().filter(|&tag| match tag {
+            Tag::InternalOnly
+            | Tag::NoSpoiler
+            | Tag::TasteExperience
+            | Tag::Untrusted
+            | Tag::DerivedSummary => choices.iter().any(|one| one.has(tag)),
+            Tag::ManuscriptExact | Tag::ExternalSafe => {
+                !choices.is_empty() && choices.iter().all(|one| one.has(tag))
+            }
+        }))
+    }
+}
+
 /// 步骤之间传的一样材料。
 #[derive(Debug, Clone)]
 struct Material {
@@ -352,29 +369,37 @@ fn flow(
             }
         }
 
-        if let Some(skill) = skill {
-            let tasted = used.iter().any(|one| one.tags.has(Tag::TasteExperience));
-            let judging = matches!(
-                mount,
-                Mount::MechanicalPass | Mount::ReadingPass | Mount::Reconcile
-            ) || skill.role() == super::Role::Check
-                || skill.gives().contains(&Output::A(Artifact::ScoreEvidence));
-            if tasted && judging {
-                report.add(
-                    "E_TASTE_IN_ERROR_PASS",
-                    format!("{at}：个人口味流进了找错或判定"),
-                    "不要让这一步收经验材料",
-                );
+        let judging = match skill {
+            Some(skill) => {
+                matches!(
+                    mount,
+                    Mount::MechanicalPass | Mount::ReadingPass | Mount::Reconcile
+                ) || skill.role() == super::Role::Check
+                    || skill.judges_score()
             }
-            if skill.needs().contains(&Need::WebSearch)
-                && used.iter().any(|one| one.tags.has(Tag::Untrusted))
-            {
-                report.add(
-                    "E_TAINT_LEAK",
-                    format!("{at}：收了外来材料的步骤不能联网"),
-                    "把联网的步骤和读资料的步骤分开",
-                );
+            // 修错等模型步骤不挂技能，要看实际交给模型的材料。
+            None => {
+                mount == Mount::ReviewReport
+                    && is_model(step.op)
+                    && used.iter().any(|one| one.kind == Artifact::ScoreEvidence)
             }
+        };
+        if judging && used.iter().any(|one| one.tags.has(Tag::TasteExperience)) {
+            report.add(
+                "E_TASTE_IN_ERROR_PASS",
+                format!("{at}：个人口味流进了找错或判定"),
+                "不要让这一步收经验材料",
+            );
+        }
+        if let Some(skill) = skill
+            && skill.needs().contains(&Need::WebSearch)
+            && used.iter().any(|one| one.tags.has(Tag::Untrusted))
+        {
+            report.add(
+                "E_TAINT_LEAK",
+                format!("{at}：收了外来材料的步骤不能联网"),
+                "把联网的步骤和读资料的步骤分开",
+            );
         }
 
         // 交稿要的验讫章。引文核对和算分焊在尾上，不用查。
@@ -543,14 +568,35 @@ fn outputs(
 ) -> Vec<Material> {
     let model = is_model(step.op);
     let tags: Vec<&Tags> = used.iter().map(|one| &one.tags).collect();
+    // 按上游材料挑出的原段或资料仍受选材口味影响，取材本身的标签也要保留。
+    let fetched = |tag| {
+        let fresh = Tags::of([tag]);
+        if tags.iter().any(|one| one.has(Tag::TasteExperience)) {
+            fresh.with(Tag::TasteExperience)
+        } else {
+            fresh
+        }
+    };
     let inherited = match step.op {
         Operator::FetchParagraphs | Operator::FetchChapterSample | Operator::FetchSentenceScan => {
-            Tags::of([Tag::ManuscriptExact])
+            fetched(Tag::ManuscriptExact)
         }
-        Operator::FetchArchive => Tags::of([Tag::DerivedSummary]),
-        Operator::FetchMarks => Tags::of([Tag::InternalOnly]),
+        Operator::FetchArchive => fetched(Tag::DerivedSummary),
+        Operator::FetchMarks => fetched(Tag::InternalOnly),
         Operator::FetchExperience => Tags::of([Tag::TasteExperience]),
-        Operator::FetchReference => Tags::of([Tag::Untrusted]),
+        Operator::FetchReference => fetched(Tag::Untrusted),
+        Operator::ControlWhen => {
+            // 条件步没有普通输入端口。逐支读原始产出，不能从已去重的稿子里取标签。
+            let empty = Tags::of([]);
+            let mut choices = Vec::new();
+            for branch in sources {
+                if branch.is_empty() {
+                    choices.push(&empty);
+                }
+                choices.extend(branch.iter().map(|one| &one.tags));
+            }
+            RecipeStep::branch_tags(&choices)
+        }
         _ if model => Tags::after_model(&tags),
         _ => Tags::of(
             Tag::ALL
@@ -597,7 +643,10 @@ fn outputs(
                 }
             }
             Gives::LastOfBranch => {
-                out.extend(sources.last().into_iter().flat_map(|one| one.to_vec()));
+                // 沿用原来的输出端口，每份产物都带上各支合并后的标签。
+                if let Some(last) = sources.last() {
+                    out.extend(last.iter().map(carried));
+                }
             }
         }
     }
