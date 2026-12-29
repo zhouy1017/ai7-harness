@@ -341,6 +341,12 @@ export class FakeService implements Host {
     this.event({ kind: "operation", value: operation });
   }
 
+  /** 服务只留最近几件长操作，这一件被挤掉了：状态里再也没有它，也不通知。 */
+  evict(id: string): void {
+    const at = this.#operations.findIndex((one) => one.operation.id === id);
+    this.#operations.splice(at, 1);
+  }
+
   askToClose(): void {
     this.#onCloseAsked();
   }

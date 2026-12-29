@@ -74,11 +74,9 @@ export class SureWriter {
       // 只读不写的，后来又写成了一次，这一次就不用再问了。
       if (after.check && this.#has(of, nth)) return;
       // 说了不要的，不再回到“还不知道”：那一处已经放开让编辑接着填了。
-      if (over()) {
-        // 摆出去过、他看了才说不要的，查的那一次晚到没查成，也不再说一遍。
-        if (asked && !told.gone) return;
-        return void app.failAs(unknown, after.unsure);
-      }
+      // 摆出去过、他看了才说不要的，查的那一次晚到没查成，也不再说一遍。
+      if (asked && this.#dropped.get(of) !== dropped) return;
+      if (over()) return void app.failAs(unknown, after.unsure);
       const look = after.check ? check : send;
       const notice = app.fail(unknown, { check_result: look }, after.doubt);
       told.notice = notice;
