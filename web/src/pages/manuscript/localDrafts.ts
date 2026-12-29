@@ -5,6 +5,13 @@ import type { MarkId } from "../../generated/MarkId";
 import type { Position } from "../../generated/Position";
 import type { WriteId } from "../../generated/WriteId";
 
+/** 手里的字在这台电脑上记得怎么样：记着了；正在记，还没有结果；没有记下来。 */
+export type Kept = "stored" | "storing" | "lost";
+
+/** 几样合起来说，照最差的那一样。 */
+export const worst = (all: readonly Kept[]): Kept =>
+  (["lost", "storing"] as const).find((one) => all.includes(one)) ?? "stored";
+
 /**
  * 写到一半、还没交出去的一条批注。和草稿放在一处，格式不同，互相不认。
  */

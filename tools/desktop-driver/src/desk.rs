@@ -3,10 +3,19 @@
 //! 键盘鼠标都走系统的输入接口，和人按下去是同一条路。每一次按键之前都核对：桌面没有锁、
 //! 前台就是要输入的那个窗口。有一样不对就报“无法输入”，一个键也不发。
 
+#[cfg(any(target_os = "macos", test))]
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+};
 use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
+
+use crate::bench::UNVERIFIED;
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -16,6 +25,67 @@ mod win;
 pub use mac::*;
 #[cfg(windows)]
 pub use win::*;
+
+/// 跑一个命令，拿回它的编号和打出来的。没跑起来、退出码不是 0、过了 `limit` 还没完，都是没读到：
+/// 打了一半的不能当成全的用。没完的结束掉，不一直等。
+#[cfg(any(target_os = "macos", test))]
+fn printed(command: &mut Command, limit: Duration) -> Option<(u32, Vec<u8>)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let itself = child.id();
+    let mut out = child.stdout.take()?;
+    // 另起一个线程读：打得多了没人读，它会卡在那里。
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let mut all = Vec::new();
+        let read = out.read_to_end(&mut all);
+        let _ = tell.send(read.ok().map(|_| all));
+    });
+    let until = Instant::now() + limit;
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < until => sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !ended {
+        return None;
+    }
+    // 它退了，它拉起来的还占着管道的话，也只等到这时候。
+    let left = until.saturating_duration_since(Instant::now());
+    let all = told
+        .recv_timeout(left.max(Duration::from_millis(100)))
+        .ok()??;
+    Some((itself, all))
+}
+
+/// 各个进程占的字节，加起来是多少兆。一个进程也没有、有一个读不到、合计是 0，都是没量出来，不是占得少。
+fn added_mb(each: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    let each: Vec<u64> = each.into_iter().collect::<Option<_>>()?;
+    Some(each.iter().sum::<u64>() / 1024 / 1024).filter(|all| *all > 0)
+}
+
+/// 要等一家子全退出的，先得列得出来：软件还开着，单子至少有它自己，空的就是没读到。
+/// 拿空单子去等，一个也没看着就算退完了。
+pub fn whole_family(pid: u32) -> Done<Vec<Process>> {
+    listed(family(pid))
+}
+
+fn listed(all: Vec<Process>) -> Done<Vec<Process>> {
+    if all.is_empty() {
+        return Err(format!("{UNVERIFIED}列不出软件的进程，看不了它们退没退"));
+    }
+    Ok(all)
+}
 
 /// 键盘上的一个键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,5 +150,58 @@ pub fn wait<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -
             return Err(format!("等了 {seconds} 秒，没等到：{what}"));
         }
         pause(30);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 照平台的写法跑一句命令行。
+    fn shell(windows: &str, unix: &str) -> Command {
+        let (program, flag, line) = if cfg!(windows) {
+            ("cmd", "/c", windows)
+        } else {
+            ("/bin/sh", "-c", unix)
+        };
+        let mut command = Command::new(program);
+        command.args([flag, line]);
+        command
+    }
+
+    #[test]
+    fn half_a_listing_is_no_listing() {
+        let long = Duration::from_secs(20);
+        let (_, whole) = printed(&mut shell("echo all", "echo all"), long).unwrap();
+        assert_eq!(String::from_utf8(whole).unwrap().trim(), "all");
+        // 打了一半就出错的。
+        let half = printed(&mut shell("echo half& exit 1", "echo half; exit 1"), long);
+        assert_eq!(half, None);
+        assert_eq!(printed(&mut Command::new("没有这个程序"), long), None);
+        // 打了一半就不动了的，到时候就算了。
+        let begun = Instant::now();
+        let stuck = &mut shell(
+            "echo half& ping -n 30 127.0.0.1 >nul",
+            "echo half; exec sleep 30",
+        );
+        assert_eq!(printed(stuck, Duration::from_millis(500)), None);
+        assert!(begun.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_empty_family_is_not_one_that_left() {
+        assert!(listed(Vec::new()).unwrap_err().starts_with(UNVERIFIED));
+        let own = std::process::id();
+        let all = whole_family(own).unwrap();
+        assert!(all.iter().any(|one| one.pid == own));
+    }
+
+    #[test]
+    fn memory_counts_only_when_every_process_was_read() {
+        let mb = |all: u64| Some(all * 1024 * 1024);
+        assert_eq!(added_mb([mb(300), mb(500)]), Some(800));
+        assert_eq!(added_mb([mb(300), None]), None);
+        assert_eq!(added_mb([]), None);
+        assert_eq!(added_mb([Some(0), Some(0)]), None);
     }
 }

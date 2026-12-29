@@ -41,9 +41,13 @@ use crate::{
     record::{self, FETCH, Page, expect, json, known_format, name, named},
 };
 
-/// 一页最多多少段、多少字节文字。先到哪个算哪个，但至少有一段。
-const PAGE_PARAGRAPHS: u32 = 200;
-const PAGE_BYTES: usize = 1024 * 1024;
+/// 一页最多多少段、写成 JSON 以后多少字节。先到哪个算哪个，但至少有一段。
+///
+/// 好几段的一页，整个应答不超过 512 KB（quality.md 的 NFR-PERF-03），差的那些留给外面那一层和段间的
+/// 逗号。一段自己就超过的拆不开，单独一页，这一页可以比 512 KB 大：通道真正的上限是一帧 8 MiB
+/// （`ai7_protocol::frame::MAX_FRAME_BYTES`），导入的一段最多 8000 字，到不了。
+const PAGE_PARAGRAPHS: u32 = 1000;
+const PAGE_BYTES: usize = 384 * 1024;
 
 /// 书目上编辑能改的。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -473,18 +477,20 @@ pub fn paragraphs(
     let mut bytes = 0;
     while let Some(row) = rows.next().map_err(unreadable)? {
         let one = paragraphs::read(row)?;
-        bytes += one.text.len();
-        if bytes > PAGE_BYTES && !found.is_empty() {
-            break;
-        }
-        found.push(Paragraph {
+        let one = Paragraph {
             id: one.id,
             anchors: one.anchors()?,
             cell: one.cell()?,
             level: one.level,
             chapter: one.chapter,
             text: one.text,
-        });
+        };
+        // 只数文字不够：引号、控制符要转义，锚点和表格位置常比文字还长。
+        bytes += serde_json::to_vec(&one).expect("段落都能写成 JSON").len();
+        if bytes > PAGE_BYTES && !found.is_empty() {
+            break;
+        }
+        found.push(one);
     }
     let paragraphs = found;
     Ok((ParagraphPage { total, paragraphs }, version))
