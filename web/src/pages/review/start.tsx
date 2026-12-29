@@ -2,12 +2,12 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AttemptId } from "../../generated/AttemptId";
 import type { BriefNow } from "../../generated/BriefNow";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
 import type { Reread } from "../../generated/Reread";
 import type { ReviewRange } from "../../generated/ReviewRange";
+import type { Route } from "../../generated/Route";
 import type { SchemeId } from "../../generated/SchemeId";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
@@ -19,9 +19,22 @@ import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
+import { idOf, nameOf, OnlyThisTime, useRoutesMoved } from "../tasks/routes";
+import { gotOf, lookOf, useLibrary, useNow } from "../tasks/now";
+import { useRenewed } from "../tasks/dialogs";
+import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
+import { isRestored, useSawRestored } from "../tasks/sawRestored";
+import {
+  Blocked,
+  jobOf,
+  useAgreed,
+  useLook,
+  useSameLibrary,
+  useStarts,
+} from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
-import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
+import { type Got, inHand, type Review, useFresh } from "./reads";
 import { Say } from "./say";
 import { LEVELS, TIERS } from "./words";
 
@@ -52,21 +65,51 @@ interface Props {
   reviews: Got<Review>;
   brief: Got<BriefNow>;
   act: Act;
+  /** 上一次审阅、补查还占着，见 `tasks/starts.tsx`。 */
+  blocked: boolean;
   close: () => void;
 }
 
 export function StartBox(props: Props) {
-  const { session, preset, chapters, reviews, brief, act, close } = props;
+  const { session, preset, chapters, reviews, brief, act, blocked, close } =
+    props;
+  const app = useApp();
   const { manuscript, id: book, info } = useStore(session.book);
   const [range, setRange] = useState(preset.range);
   const [picked, setPicked] = useState<ChapterId[]>(preset.chapters ?? []);
   const [scheme, setScheme] = useState<SchemeId>();
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
-  // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
-  const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
-  const schemes = useGot({ name: "review.schemes", params: { book } });
+  /** 等存盘的时候，同样的一件在别处交过：交过，还是交过又说了“不查了”。 */
+  const [elsewhere, setElsewhere] = useState<"handed" | "dropped">();
+  const starts = useStarts();
+  const { same, why } = useSameLibrary();
+  const [other, setOther] = useState("");
+  const { library, unsettled } = useLibrary();
+  const settingsOp = { name: "settings.read" } as const;
+  const providersOp = { name: "settings.providers" } as const;
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  const name = (route: Route) => nameOf(route, settings.value, providers.value);
+  const schemesNow = useNow({ name: "review.schemes", params: { book } });
+  const schemes = gotOf(schemesNow);
+  // 停着的审阅里有没有恢复回来的，和页头看的是同一份。
+  const haltedOp = {
+    name: "tasks.page",
+    params: { book, group: "needs_editor", after: null },
+  } as const;
+  const halted = useNow(haltedOp);
+  // 换过书库的，这几样要是现在的才能开始。没有换过的，名字没读到也照样能开始。
+  const renewed = useRenewed(
+    library > 0
+      ? [
+          [settingsOp, settings],
+          [providersOp, providers],
+          [haltedOp, halted],
+        ]
+      : [],
+  );
   const choices = inHand(schemes)?.value;
   // 摆得出来的才交：选过的方案、勾过的章后来没有了，就不算选了。
   const chosen =
@@ -106,24 +149,73 @@ export function StartBox(props: Props) {
   // 别的任务往下走一步，任务那几组也会重读，不为它重算。
   const mine = JSON.stringify(inHand(reviews)?.value.task);
   const preview = useFresh(
-    request && { name: "tasks.preview", params: { manuscript, request } },
-    [brief, schemes, chapters, mine, act.settled],
+    request && !(library > 0 && unsettled)
+      ? { name: "tasks.preview", params: { manuscript, request } }
+      : undefined,
+    [
+      brief,
+      schemesNow.value,
+      schemesNow.version,
+      schemesNow.error,
+      chapters,
+      mine,
+      act.settled,
+      library,
+    ],
   );
   const seen = preview.state === "sure" ? preview.value : undefined;
   const scope = seen?.review;
+  const only = seen?.others.find((route) => idOf(route) === other);
   // 头一次审没有旧结果，用不着问重不重读。重算的时候照上一次的，免得勾选框闪一下。
   const first = useRef(true);
   if (scope) first.current = scope.first;
   const major = !!scope?.major && !all;
   const unknown = seen?.unknown ?? [];
   const resend = unknown.map(({ attempt }) => attempt);
-  const allowed =
-    agreed?.length === resend.length &&
-    resend.every((one) => agreed.includes(one));
+  // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
+  const job = jobOf.review(manuscript);
+  // 编辑自己选的几样，点一下就算；照它读到的，读回来再比。还没读准的不能勾。
+  const choice = JSON.stringify([
+    range,
+    picked,
+    scheme,
+    everything,
+    big,
+    other,
+  ]);
+  const look = useLook({ job, manuscript, attempts: resend }, [
+    choice,
+    lookOf(seen, request, only),
+  ]);
+  const [allowed, allow] = useAgreed(look);
+  const routesMoved = useRoutesMoved(choice, seen && (only ?? seen.routes));
+  const sure = renewed.sure && (library === 0 || schemesNow.sure);
+  /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
+  const held = blocked ? undefined : starts.blocking(job, resend);
+  // 服务说过有没认的，就一直问，不看这一页看没看出来。
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (act.unasked) setRefused(true);
+  }, [act.unasked]);
+  const restored = useSawRestored(
+    !!seen &&
+      (refused ||
+        !!seen.restored ||
+        !!halted.value?.items.some(
+          (one) =>
+            one.kind === "review" &&
+            one.manuscript === manuscript &&
+            isRestored(one),
+        )),
+    look,
+    locked || !sure,
+  );
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
     !!scope &&
+    sure &&
+    restored.ready &&
     !nothing &&
     (!major || !!big) &&
     (resend.length === 0 || allowed);
@@ -138,22 +230,44 @@ export function StartBox(props: Props) {
         task: randomId(),
         manuscript,
         request: major ? { ...request, reread: big! } : request,
-        routes: [],
+        // 只管这一次，不改设置。
+        routes: only
+          ? seen!.routes.map(({ tier }) => ({ tier, route: only }))
+          : [],
         resend,
+        ...restored.saw,
       },
     };
     setUnsaved(false);
+    setElsewhere(undefined);
+    const drops = starts.drops(job, ...resend);
+    // 编辑认过的只管一笔。没有要认的，别处交过由服务说。
+    const handed = () =>
+      resend.length > 0 || restored.asks
+        ? starts.handed(job, manuscript, resend)
+        : 0;
+    const before = handed();
     // 按钮要变灰了，焦点留在框里，Esc 才还管用。
     place.current!.focus();
     act.run(
       async () => {
         await session.settle(SETTLE_MS);
-        if (!session.unsaved) return op;
-        setUnsaved(true);
-        return undefined;
+        if (session.unsaved) {
+          setUnsaved(true);
+          return undefined;
+        }
+        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件，那时的同意就
+        // 不算了。
+        const dropped = starts.drops(job, ...resend) !== drops;
+        if (dropped || handed() !== before) {
+          setElsewhere(dropped ? "dropped" : "handed");
+          return undefined;
+        }
+        return same() ? op : undefined;
       },
-      () => {
+      (says) => {
         close();
+        if (says) return void app.tell(says);
         session.say("审阅开始了。批注会边查边出来，可以先去读稿。");
       },
     );
@@ -273,7 +387,21 @@ export function StartBox(props: Props) {
           )}
           <div class="ai7-scope">
             {request && <Say got={preview} of="preview" />}
-            {seen && <Seen preview={seen} range={range} />}
+            {seen && (
+              <Seen preview={seen} range={range} only={only} name={name}>
+                {seen.others.length > 0 && (
+                  <OnlyThisTime
+                    others={seen.others}
+                    picked={only}
+                    name={name}
+                    disabled={locked}
+                    onPick={setOther}
+                  />
+                )}
+              </Seen>
+            )}
+            {routesMoved}
+            {renewed.says}
           </div>
           {nothing && <p>没有要补的缺口。</p>}
           {major && (
@@ -320,14 +448,25 @@ export function StartBox(props: Props) {
                 <input
                   type="checkbox"
                   checked={allowed}
-                  disabled={locked}
-                  onChange={() => setAgreed(allowed ? undefined : resend)}
+                  disabled={locked || !sure}
+                  onChange={() => allow(!allowed)}
                 />
                 我看过了，同意重发，可能多算一次钱
               </label>
             </div>
           )}
+          {restored.box}
         </>
+      )}
+      {held && !locked && <Blocked key={held.task} start={held} />}
+      {why && <p role="alert">{why}</p>}
+      {elsewhere && (
+        <p role="alert">
+          等手头的字存好的时候，同样的一件在别处交过
+          {elsewhere === "dropped" && "、又说了“不查了”"}
+          ，那一次可能已经开始了，所以这次 AI
+          没有开始。要做就重新看过，再点一次。
+        </p>
       )}
       {unsaved && (
         <p role="alert">
@@ -339,7 +478,7 @@ export function StartBox(props: Props) {
           <button
             type="button"
             class="primary"
-            disabled={!ready || locked}
+            disabled={!ready || locked || blocked || !!held}
             onClick={go}
           >
             {range === "gaps" ? "开始补查" : "开始审阅"}
@@ -360,9 +499,28 @@ export function StartBox(props: Props) {
 }
 
 /** 这一次要做多少、用什么、缺什么。 */
-function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
+function Seen({
+  preview,
+  range,
+  only,
+  name,
+  children,
+}: {
+  preview: TaskPreview;
+  range: Range;
+  /** 只这一次改用的那一个。 */
+  only: Route | undefined;
+  name: (route: Route) => string;
+  children: ComponentChildren;
+}) {
   const app = useApp();
-  const { review: scope, routes, missing } = preview;
+  const { review: scope } = preview;
+  const routes = preview.routes.map(({ tier, route }) => ({
+    tier,
+    route: only ?? route,
+  }));
+  // 缺什么是照设置里的模型说的，改用别的就不算数了。
+  const missing = only ? [] : preview.missing;
   const unset = routes.filter((one) => !one.route);
   return (
     <>
@@ -381,10 +539,11 @@ function Seen({ preview, range }: { preview: TaskPreview; range: Range }) {
           {scope.standard.set_by === "editor" ? "你定的" : "AI7 判断的"}）
         </p>
       )}
+      {children}
       <ul>
         {routes.map(({ tier, route }) => (
           <li key={tier}>
-            {TIERS[tier]}：{route ? route.model : "还没有配模型"}
+            {TIERS[tier]}：{route ? name(route) : "还没有配模型"}
           </li>
         ))}
       </ul>
@@ -431,38 +590,46 @@ function ResumeTask({
 }) {
   const task = useLatest(read);
   const plan = task.plan?.plan;
-  const change = task.actions.includes("continue")
-    ? ({ kind: "continue" } as const)
+  const goingOn = useAskRestored();
+  const how: GoOn | undefined = task.actions.includes("continue")
+    ? { kind: "continue" }
     : task.actions.includes("continue_now") && plan
-      ? ({ kind: "continue_now", plan } as const)
+      ? { kind: "continue_now", plan }
       : undefined;
-  if (!change) return <>{none}</>;
+  // 问着的时候任务变了，框还要在：由它说清楚。
+  if (!how) {
+    return (
+      <>
+        {none}
+        {goingOn.box}
+      </>
+    );
+  }
+  const go = (change: GoOn) =>
+    act.run(
+      {
+        name: "tasks.change",
+        params: { manuscript: task.manuscript, task: task.task, change },
+      },
+      () => {
+        close();
+        session.say("接着审了。");
+      },
+    );
   return (
     <>
-      <p>接着做停下的那一次，做完的不重做。</p>
+      <p>{continueWords(task)}</p>
       <button
         type="button"
         class="primary"
         disabled={act.state !== "idle"}
         onClick={() =>
-          act.run(
-            {
-              name: "tasks.change",
-              params: {
-                manuscript: task.manuscript,
-                task: task.task,
-                change,
-              },
-            },
-            () => {
-              close();
-              session.say("接着审了。");
-            },
-          )
+          goingOn.ask({ book: task.book, task: task.task, read: task, how }, go)
         }
       >
-        {TASK_ACTIONS[change.kind]}
+        {TASK_ACTIONS[how.kind]}
       </button>
+      {goingOn.box}
     </>
   );
 }

@@ -4,10 +4,13 @@ import type { CoverageStage } from "../../generated/CoverageStage";
 import type { CoverageUnit } from "../../generated/CoverageUnit";
 import type { FindingCategory } from "../../generated/FindingCategory";
 import type { FindingFate } from "../../generated/FindingFate";
+import type { FindingOrigin } from "../../generated/FindingOrigin";
 import type { FindingView } from "../../generated/FindingView";
 import type { Level } from "../../generated/Level";
+import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
 import type { ModelTier } from "../../generated/ModelTier";
+import type { Standing } from "../../generated/Standing";
 import type { Sureness } from "../../generated/Sureness";
 import type { WholeBook } from "../../generated/WholeBook";
 
@@ -36,6 +39,29 @@ export const SURENESS: Record<Sureness, string> = {
   doubt: "存疑",
 };
 
+/** 谁找到的。 */
+export const ORIGINS: Record<FindingOrigin, string> = {
+  rules: "本地规则",
+  model: "模型",
+};
+
+/** 总览里挑来源的：没有对应发现的标记，还有编辑加的、作者带来的。 */
+export const SOURCES: Record<FindingOrigin | MarkOrigin, string> = {
+  ...ORIGINS,
+  editor: "编辑",
+  author: "作者",
+};
+
+/** 稿件改动以后，还要再看的那几条。照旧算数的不写。 */
+export const STANDINGS: Record<Standing, string> = {
+  keep: "",
+  update: "稿件改过，这一条要再看一遍",
+  redo: "稿件改动大，这一条要重新审",
+};
+
+/** 契约里空着只说没有比过，不猜会比成哪一种。 */
+export const NOT_COMPARED = "稿件改过以后还没比过";
+
 /** 没有转成批注的发现，现在是什么样。 */
 export const FATES: Record<FindingFate, string> = {
   open: "还没有定去向",
@@ -58,8 +84,8 @@ export const STAGES: Record<CoverageStage, string> = {
   local_check: "本地规则检查",
   recheck: "模型复审",
   close_check: "分段细查",
-  read: "通读：段落已读",
-  cross_check: "跨卷疑点已核",
+  read: "通读段落",
+  cross_check: "跨卷疑点核对",
   reconcile: "汇总和回读核对",
 };
 
@@ -130,5 +156,16 @@ export const READS = {
   whole: plain("全书查到了哪里"),
   gaps: plain("缺口", "处缺口"),
   findings: plain("批注", "条批注"),
+  marks: plain("稿件里的标记", "条标记"),
+  outline: {
+    ...plain("各章从哪里开始", "章"),
+    failed:
+      "各章从哪里开始没有读出来，作者和编辑加的标记说不上在哪一章，先没有摆。",
+  },
   counts: plain("条数"),
+  unreviewed: {
+    ...plain("旧版带来、没有经过复审的条数"),
+    reading: "正在读旧版带来的有几条…",
+    failed: "旧版带来、没有经过复审的有几条，没有读出来。",
+  },
 } satisfies Record<string, ReadWords>;
