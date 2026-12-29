@@ -92,8 +92,8 @@ impl Anchors {
             }
             _ => None,
         };
-        // 事实的值和时间分开核。事件本身写坏时，时间原话仍留着，但不能据此认定在场。
-        if valid_time && (attr.is_some() || !invalid) {
+        // 事实的值和时间分开核。事件格式写坏才舍弃时间，名单里有漏认的人不影响其他人。
+        if valid_time && (attr.is_some() || well_formed) {
             match self.range(&raw["time"], kind, index) {
                 Ok(Some((a, b))) => {
                     time.from = Some(a.to_string());

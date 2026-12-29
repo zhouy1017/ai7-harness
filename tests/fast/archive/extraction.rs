@@ -205,6 +205,35 @@ fn stored(d: &Draft, a: Value) -> ai7_archive::Reconciliation {
 }
 
 #[test]
+fn an_unknown_participant_does_not_hide_a_known_person_at_the_scene() {
+    let d = Draft::new(&["1937年小林死了，1938年小林出门。"]);
+    let mut death = life();
+    death["value"] = json!("死了");
+    death["quote"] = json!("死了");
+    death["time"] = absolute(1937);
+    let mut e = event("出门");
+    e["time"] = absolute(1938);
+    e["who"] = json!(["n1", "n9"]);
+    let reply = answer(vec![death], vec![e]);
+    let parsed = read_chapter_answer(&d.chapter(), &reply.to_string()).unwrap();
+    assert_eq!(parsed.receipt.invalid, 1);
+    let data = stored(&d, reply);
+    assert_eq!(data.facts[0].mention.number, 1);
+    assert_eq!(data.events[0].who, [data.facts[0].mention]);
+    let report = reconcile(&Input {
+        facts: &data.facts,
+        events: &data.events,
+        people: &data.people,
+        ..Default::default()
+    });
+    assert_eq!(report.candidates.len(), 1);
+    assert_eq!(
+        report.candidates[0].rule,
+        ai7_reading::candidates::Rule::Life
+    );
+}
+
+#[test]
 fn a_malformed_event_cannot_put_a_dead_person_at_the_scene() {
     let d = Draft::new(&["1937年小林死了，1938年小林出门。"]);
     let mut death = life();
@@ -245,8 +274,9 @@ fn unrelated_unresolved_facts_do_not_change_an_existing_candidate_key() {
         f
     };
     let extra = unknown("丙", "另有一人");
-    let check = |mut facts: Vec<Value>| {
+    let check = |mut facts: Vec<Value>, quote: &str| {
         let mut a = unknown("甲", "甲死在乙死后三天");
+        a["quote"] = json!(quote);
         let mut b = unknown("乙", "乙死在甲死后三天");
         a["time"] = relative(&format!("f{}", facts.len() + 2));
         b["time"] = relative(&format!("f{}", facts.len() + 1));
@@ -278,9 +308,11 @@ fn unrelated_unresolved_facts_do_not_change_an_existing_candidate_key() {
         );
         report.candidates[0].key.clone()
     };
-    let key = check(vec![]);
-    assert_eq!(key, check(vec![extra.clone()]));
-    assert_eq!(key, check(vec![extra.clone(), extra]));
+    let quote = "甲死在乙死后三天";
+    let key = check(vec![], quote);
+    assert_eq!(key, check(vec![extra.clone()], quote));
+    assert_eq!(key, check(vec![extra.clone(), extra], quote));
+    assert_eq!(key, check(vec![], "甲死在乙死后三天，"));
 }
 
 #[test]

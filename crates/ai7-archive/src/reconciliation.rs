@@ -1,6 +1,6 @@
 //! 把同一份现稿的章条目和归并结果交给对账。序号指下面两张扁平表，从 0 数。
 use crate::{
-    AgeBasis, Attribute, BookTime, Entry, EntryKind, Layer, MentionKey, Place, Structured, Table,
+    AgeBasis, Attribute, BookTime, Entry, EntryKind, Layer, MentionKey, Place, Table,
     names::{NameKind, classify, normal_name},
     normalize::location,
 };
@@ -125,9 +125,11 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
             let index = result.facts.len();
             let mut who = mention(f.mention);
             if !used.contains(&who.number) || who.number == 0 {
-                // 号码会进候选键，按位置和内容取，只有撞号（含完全重复的事实）才顺延。
-                let at = f.at.as_ref().map(|p| location('f', p));
-                let seed = serde_json::to_string(&(at, f.content())).expect("事实内容可序列化");
+                // 跟对账一样按段号、主体、属性和规范值认事实。相对时间的起点也含引文位置，不入键。
+                let paragraph = f.at.as_ref().map(|p| p.paragraph);
+                let seed =
+                    serde_json::to_string(&(paragraph, &f.subject, f.attribute, &f.normalized))
+                        .expect("事实内容可序列化");
                 let mut number = ai7_text::fingerprint(&seed) as u32;
                 while number == 0 || used.contains(&number) || !temporary.insert(number) {
                     number = number.wrapping_add(1);
