@@ -2,7 +2,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { disk, slowClear } from "../keepalive/support";
-import { button, openLibrary, sent, shelfOf } from "./open";
+import { button, HELD, ONLY, openLibrary, sent, shelfOf } from "./open";
 
 /** 一份整个书库的备份包，恢复做得成。 */
 function withPackage() {
@@ -1005,6 +1005,21 @@ test("要换掉的书还有没存好的字：先说出来，不恢复", async ({
   );
   expect(await sent(page, "backup.restore")).toEqual([]);
 });
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  test(`要换掉的书只有${what}：也先说出来，不恢复`, async ({ page }) => {
+    await openWithPackage(page);
+    await expect(bar(page)).toHaveText("已保存");
+    await leave(page);
+    await button(page, "书库").click();
+    await confirmRestore(page);
+    await expect(alert(page)).toContainText(
+      `《桂花巷》${HELD}，现在什么都没有动`,
+    );
+    expect(await sent(page, "backup.restore")).toEqual([]);
+    expect(await openHere(page)).toBe(true);
+  });
+}
 
 const openHere = (page: Page) =>
   page.evaluate(() => !!window.app.session("first" as never));

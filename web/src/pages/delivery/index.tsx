@@ -183,7 +183,10 @@ function Preview({
   waiting: boolean;
 }) {
   const { options } = useStore(exporting.view).choice;
-  const { left_out, lost, items, unplaced } = preview;
+  const { left_out, items, unplaced } = preview;
+  // 没有作者的是服务给编辑的提醒，不是谁写的批注。
+  const lost = preview.lost.filter(({ author }) => author);
+  const warnings = preview.lost.filter(({ author }) => !author);
   return (
     <section aria-label="带出去会怎样">
       <h3>带出去会怎样</h3>
@@ -222,6 +225,16 @@ function Preview({
               <li key={nth}>
                 {one.author}：{one.body}
               </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {warnings.length > 0 && (
+        <>
+          <h4>还有几处请看一眼（{warnings.length} 处）</h4>
+          <ul aria-label="请看一眼">
+            {warnings.map((one, nth) => (
+              <li key={nth}>{one.body}</li>
             ))}
           </ul>
         </>

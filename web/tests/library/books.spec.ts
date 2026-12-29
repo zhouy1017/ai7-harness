@@ -1,7 +1,8 @@
 // 找书、书目、删掉和找回、新建。
 
 import { expect, test } from "@playwright/test";
-import { button, openLibrary, sent, shelfOf } from "./open";
+import { slowClear } from "../keepalive/support";
+import { button, HELD, ONLY, openLibrary, sent, shelfOf } from "./open";
 
 test("搜索和筛选一起交给服务，没找到时照实说", async ({ page }) => {
   await openLibrary(page, () => {
@@ -518,4 +519,130 @@ test("找回来时断开：查一下结果有结果", async ({ page }) => {
   await button(page, "查一下结果").click();
   await expect(notice(page)).toBeHidden();
   await expect(shelfOf(page).getByText("没有删掉的书。")).toBeVisible();
+});
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  test(`要删的书只有${what}：先说出来，不删`, async ({ page }) => {
+    await openLibrary(page, writable);
+    await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+    await expect(page.locator(".ai7-bar").getByRole("status")).toHaveText(
+      "已保存",
+    );
+    await leave(page);
+    await button(page, "书库").click();
+    await remove(page);
+    await button(page, "确认删掉").click();
+    await expect(notice(page)).toContainText(`《渡口》${HELD}，没有删掉`);
+    expect(await sent(page, "library.shelve_book")).toEqual([]);
+  });
+}
+
+// 书目资料改了还没有点“存好修改”：本机没有记，关了窗口就没了。
+
+const DETAILS = "《渡口》的书目资料还没有存好";
+type Page = Parameters<typeof openLibrary>[0];
+const close = (page: Page) => page.evaluate(() => window.fake.askToClose());
+const answers = (page: Page, all: boolean[]) =>
+  expect
+    .poll(() => page.evaluate(() => window.fake.closeAnswers), {
+      timeout: 9000,
+    })
+    .toEqual(all);
+
+async function retitleUnsaved(page: Page): Promise<void> {
+  await openLibrary(page, writable);
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+}
+
+test("书目资料没存，点关闭：先问；回去接着填，字还在；说不要才关", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await button(page, "设置").click();
+  await close(page);
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(notice(page)).toContainText("关了窗口就没了");
+  await answers(page, [false]);
+  await button(page, "回去接着填").click();
+  await expect(notice(page)).toBeHidden();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await close(page);
+  await button(page, "不要这些改动，直接关").click();
+  await answers(page, [false, false, true]);
+});
+
+test("书目资料没存，问着的时候存好了：改口说都存好了；没改过的、改回去的不问", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await close(page);
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "存好修改").click();
+  await expect(notice(page)).toContainText("都存好了");
+  await button(page, "先不关").click();
+  await page.getByLabel("书名").fill("又改");
+  await page.getByLabel("书名").fill("渡口故人");
+  await close(page);
+  await answers(page, [false, true]);
+});
+
+test("书目资料没存，服务断开了：不说“没有还没保存的字”", async ({ page }) => {
+  await retitleUnsaved(page);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    // 断开马上就说，新的那个迟迟接不上。
+    window.fake.delay = 6000;
+  });
+  await expect(notice(page)).toContainText("后台服务断开了");
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(notice(page)).not.toContainText("没有还没保存的字");
+});
+
+test("稿件的字和书目资料都没存：两样都说；说了不要、正在清的时候又改了书目，重新问", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await page.evaluate(() => {
+    window.app.open(window.fake.books[0]!.summary);
+    window.fake.hold("manuscript.commit_edit");
+  });
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("还没存上的字");
+  await button(page, "书库").click();
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await close(page);
+  await expect(notice(page)).toContainText("《桂花巷》有 1 段还没保存", {
+    timeout: 9000,
+  });
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "书库").click();
+  await slowClear(page, 1500);
+  await button(page, "不保存，直接关").click();
+  await expect(notice(page)).toContainText("正在清掉");
+  await page.getByLabel("书名").fill("渡口故人又改");
+  await expect(notice(page)).toContainText(DETAILS);
+  await page.waitForTimeout(300);
+  await answers(page, [false]);
+  await button(page, "不保存，直接关").click();
+  await answers(page, [false, true]);
+});
+
+test("正要新建的书、正改的人名也算没存的", async ({ page }) => {
+  await openLibrary(page, writable);
+  await button(page, "新建一本书").click();
+  await close(page);
+  await answers(page, [true]);
+  await page.getByLabel("书名").fill("新来的书");
+  await close(page);
+  await expect(notice(page)).toContainText("正要新建的那本书还没有存好");
+  await button(page, "先不关").click();
+  await button(page, "不建了").click();
+  await button(page, "《渡口》的书目").click();
+  await button(page, "给周安改名").click();
+  await page.getByLabel("新名字").fill("周平");
+  await close(page);
+  await expect(notice(page)).toContainText("周安的新名字还没有存好");
+  await answers(page, [true, false, false]);
 });

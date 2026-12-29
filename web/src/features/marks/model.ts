@@ -183,6 +183,8 @@ export class Model {
   readonly #withdrawn = new Set<string>();
   /** 服务说这个号早就收下过别的内容的。再交要换一个号，不然怎么交都不收。 */
   readonly #used = new Set<string>();
+  /** 换过的号，头一个是什么。 */
+  readonly #first = new Map<string, string>();
   #storing: Promise<unknown> = Promise.resolve();
   /** 正摆着的“上一步还没有做完”，和最早什么时候收。 */
   #told: Notice | undefined;
@@ -558,7 +560,10 @@ export class Model {
 
   /** 还是这个号；早就收下过别的内容的，换一个。 */
   #unusedOr<Id extends string>(id: Id): Id {
-    return this.#used.delete(id) ? randomId<Id>() : id;
+    if (!this.#used.delete(id)) return id;
+    const fresh = randomId<Id>();
+    this.#first.set(fresh, this.#first.get(id) ?? id);
+    return fresh;
   }
 
   /** 让出了位置的那一条有了回音：做成了就清掉，没做成的摆出来，写的字不丢。 */
@@ -979,7 +984,7 @@ export class Model {
         what,
         step: this.session.begin(
           verb === "accepted" ? "接受建议" : id ? "记下批注" : "处理批注",
-          { rewrites: verb === "accepted" },
+          { rewrites: verb === "accepted", of: this.#sameThing(id, what) },
         ),
       },
     );
@@ -1014,8 +1019,19 @@ export class Model {
         };
         return { name: "marks.add", params };
       },
-      { id, what, step: this.session.begin(id ? "记下批注" : "加标记") },
+      {
+        id,
+        what,
+        step: this.session.begin(id ? "记下批注" : "加标记", {
+          of: this.#sameThing(id, what),
+        }),
+      },
     );
+  }
+
+  /** 做的是哪一件事，见 `Step.of`：写了字的认那一条，换过号也还是它；没写字的看做了什么。 */
+  #sameThing(id: string | undefined, what: readonly string[]): string {
+    return id ? (this.#first.get(id) ?? id) : what.join("\n");
   }
 
   /** 这几处在要写的那一版稿件里的位置。后来又打的字还没交，不能算进去。 */

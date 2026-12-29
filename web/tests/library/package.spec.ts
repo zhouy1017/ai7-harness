@@ -1,7 +1,7 @@
 // 从备份恢复和合并：看清楚才动手，两边都改过的由编辑选。
 
 import { expect, type Page, test } from "@playwright/test";
-import { button, openLibrary, sent } from "./open";
+import { HELD, ONLY, button, openLibrary, sent } from "./open";
 
 /** 一份打得开的备份包。`scope` 由各测试改。 */
 function withPackage() {
@@ -461,6 +461,28 @@ test("合并要动的书还有没存好的字：先说出来，不合并", async
   expect(await sent(page, "merge.apply")).toEqual([]);
   expect(await openHere(page)).toBe(true);
 });
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  test(`合并要动的书只有${what}：也先说出来，不合并`, async ({ page }) => {
+    await openLibrary(page, withPackage);
+    await page
+      .getByRole("button", { name: /桂花巷/ })
+      .first()
+      .click();
+    await expect(page.locator(".ai7-bar").getByRole("status")).toHaveText(
+      "已保存",
+    );
+    await leave(page);
+    await button(page, "书库").click();
+    await readyToMerge(page);
+    await button(page, "开始合并").click();
+    await expect(page.getByRole("alert")).toContainText(
+      `《桂花巷》${HELD}，现在什么都没有动`,
+    );
+    expect(await sent(page, "merge.apply")).toEqual([]);
+    expect(await openHere(page)).toBe(true);
+  });
+}
 
 test("合并要动的书：合并以前放掉；途中又打开的，做完回到书库、再放掉", async ({
   page,

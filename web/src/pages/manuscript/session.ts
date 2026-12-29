@@ -101,6 +101,8 @@ export interface Step {
   readonly name: string | undefined;
   /** 改不改稿件的字。 */
   readonly rewrites: boolean;
+  /** 做的是哪一件事。没做成、又点一次的，还是这一件；说不出的空着。 */
+  readonly of?: string;
 }
 
 /** 一本书还没落定的，见 `Session.unsettled`。 */
@@ -372,10 +374,13 @@ export class Session {
 
   /**
    * 编辑点了要服务做的一步，从点下去起就算，不等它排上队。`name` 是跟编辑怎么叫它；`rewrites` 是
-   * 改不改稿件的字：不改的，像记下批注、存版本，写的字本机另记着。有了结果都要 `end`。
+   * 改不改稿件的字：不改的，像记下批注、存版本，写的字本机另记着。`of` 见 `Step`。有了结果都要 `end`。
    */
-  begin(name?: string, { rewrites = false } = {}): Step {
-    const step = { name, rewrites };
+  begin(
+    name?: string,
+    { rewrites = false, of }: { rewrites?: boolean; of?: string } = {},
+  ): Step {
+    const step = { name, rewrites, ...(of && { of }) };
     this.#undone.add(step);
     if (rewrites) this.typed();
     else {
@@ -390,9 +395,14 @@ export class Session {
 
   /**
    * 这一步有了结果。`refused` 是没有做成：平常自有一句话说明，正在关窗口时那句话给盖着，编辑看不到，
-   * 就还算没做成的，等问过他再 `forgetRefused`。
+   * 就还算没做成的，等问过他再 `forgetRefused`。同一件事早先没做成的那几回，都由这一回的结果来算。
    */
   end(step: Step, { refused = false } = {}): void {
+    for (const one of this.#refused) {
+      if (one === step || !step.of || one.of !== step.of) continue;
+      this.#refused.delete(one);
+      this.#undone.delete(one);
+    }
     if (refused && this.app.deciding) this.#refused.add(step);
     else if (!this.#undone.delete(step)) return;
     this.tellKept();
@@ -817,16 +827,23 @@ export class Session {
 
   /**
    * 到这一段，放在最上面；给了起止位置的，把那几个字选中。看着旧版时不动：回来还要在原处。
+   *
+   * `quote` 是当初那几个字。对不上了就到段首，说一声，不把现在的字选中当成是它；整段没了就哪里也不去。
    */
-  jump(to: ParagraphId | Position): void {
-    if (this.cover.value) return;
+  jump(to: ParagraphId | Position, quote?: string): void {
     const editor = this.#open?.editor;
+    if (!editor || this.cover.value) return;
     const at =
       typeof to === "string" ? { paragraph: to, start: 0, end: 0 } : to;
-    // 这一段改短了，那几个字已经不在，就到段首。
-    if (!editor?.reveal(at, { top: true })) {
-      editor?.reveal({ ...at, start: 0, end: 0 }, { top: true });
-    }
+    const now = editor.textAt(at);
+    if (editor.textOf(at.paragraph) === undefined) {
+      this.say(
+        "原来的那一段已经不在稿件里了，可能删掉了，也可能并到了别的段。",
+      );
+    } else if (now === undefined || (quote !== undefined && now !== quote)) {
+      editor.reveal({ ...at, start: 0, end: 0 }, { top: true });
+      this.say("原来的那几个字已经改过了，这里是它们所在的那一段。");
+    } else editor.reveal(at, { top: true });
     this.focus();
   }
 

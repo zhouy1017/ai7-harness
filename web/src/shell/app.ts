@@ -77,6 +77,14 @@ interface Asked {
   closing: boolean;
 }
 
+/** 一页上填了还没有存、本机也没有记着的东西。每改一下换一个新的，见 `App.holdUnstored`。 */
+export interface Unstored {
+  /** 跟编辑怎么叫它，后面接“还没有存好”。 */
+  readonly what: string;
+  /** 回到哪一页能接着填。 */
+  readonly route: Route;
+}
+
 interface Leaving {
   sessions: ReadonlySet<Session>;
   cleared: boolean;
@@ -133,6 +141,8 @@ export class App {
   readonly #sessions = new Map<BookId, Session>();
   /** 换过服务进程，作废了，字存好就放掉的。先回到那本书的，已经整份核对过，就接着用。 */
   #voided = new Set<Session>();
+  /** 各页登记的没存的东西，一处一份，照头一次登记的先后。 */
+  readonly #unstored = new Map<object, Unstored>();
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
   #connected = false;
@@ -273,9 +283,10 @@ export class App {
   /**
    * 到稿件里的这一处，把那几个字选中。任务、审阅、文档各页跳回稿件都用它。
    *
-   * 稿件页藏着时叫它不滚动，所以先去那一页，等它摆出来、装好了再叫。
+   * 稿件页藏着时叫它不滚动，所以先去那一页，等它摆出来、装好了再叫。`quote` 是原来的那几个字，
+   * 见 `Session.jump`。
    */
-  async showPlace(book: BookId, at: Position): Promise<void> {
+  async showPlace(book: BookId, at: Position, quote?: string): Promise<void> {
     const session = await this.visit({ page: "manuscript", book });
     if (!session) return;
     versionsOf(session).leave();
@@ -283,7 +294,7 @@ export class App {
       // 等的时候编辑去了别处，就算了。
       if (this.current !== session) return;
       if (this.route.value!.page !== "manuscript") return;
-      if (session.shown && session.editor) session.jump(at);
+      if (session.shown && session.editor) session.jump(at, quote);
       else requestAnimationFrame(wait);
     };
     requestAnimationFrame(wait);
@@ -541,7 +552,7 @@ export class App {
       void this.#openLast();
     };
     const notice: Notice = {
-      text: `${before}${shut ? unopened(error) : errorNotice(error, {}).text}${left.length > 0 ? tellOf(left, this.#laterWords) : ""}`,
+      text: `${before}${shut ? unopened(error) : errorNotice(error, {}).text}${left.length > 0 ? tellOf(left, this.#laterWords) : ""}${this.#aboutUnstored}`,
       buttons: [
         ...(held ? [] : [["再试一次", again] satisfies Button]),
         ...copyButtons(left),
@@ -575,14 +586,19 @@ export class App {
     };
     const left = this.#left;
     const reopening = this.reopening.value;
+    const unstored = this.#aboutUnstored;
     // 换库重启，没有没存的字就用不着另说。
-    if (reopening && left.length === 0) return this.outage.set(undefined);
+    if (reopening && left.length === 0 && !unstored) {
+      return this.outage.set(undefined);
+    }
+    const words =
+      left.length > 0 || !unstored ? tellOf(left, this.#laterWords) : "";
     const { current } = this;
     const saving = left.length > 0 || !current?.editor ? left : [current];
     this.outage.set({
       text: reopening
-        ? `正在重新打开。${tellOf(left, this.#laterWords)}`
-        : `${what}稿件照样能看、能改，窗口也能关。${tellOf(left, this.#laterWords)}${action}`,
+        ? `正在重新打开。${words}${unstored}`
+        : `${what}稿件照样能看、能改，窗口也能关。${words}${unstored}${action}`,
       buttons: copyButtons(saving),
     });
   }
@@ -597,15 +613,38 @@ export class App {
     this.#askAgain();
   }
 
+  /**
+   * 哪一页填了东西还没有存、本机又没有记着，就来登记，存好了、不要了就收走（`one` 空着）。关窗口以前
+   * 问到它，断开时也说到它。`at` 是哪一处；每改一下都要拿新的一份来，才分得出哪些是问过以后又改的。
+   * 组件里用 `useUnstored`。
+   */
+  holdUnstored(at: object, one: Unstored | undefined): void {
+    if (one) {
+      this.#unstored.set(at, one);
+      this.edited();
+    } else if (!this.#unstored.delete(at)) return;
+    this.tellLeft();
+  }
+
+  /** 各页登记的没存的东西，说给编辑听。没有就是空的。 */
+  get #aboutUnstored(): string {
+    const all = new Set([...this.#unstored.values()].map(({ what }) => what));
+    if (all.size === 0) return "";
+    return `${[...all].join("、")}还没有存好，这台电脑上没有记，关了窗口就没了。`;
+  }
+
   /** 还有字没保存、有一步没做成的那几本。 */
   get #left(): Session[] {
     return this.#inOrder.filter(({ unfinished }) => unfinished);
   }
 
-  /** 各本书点了还没有做成的几步。 */
-  get #steps(): ReadonlySet<Step> {
+  /** 关了就没了、本机没有记着的：各本书点了还没有做成的几步，各页登记的没存的东西。 */
+  get #unkept(): ReadonlySet<Step | Unstored> {
     const all = [...this.#sessions.values()];
-    return new Set(all.flatMap(({ unsettled }) => unsettled.steps));
+    return new Set([
+      ...all.flatMap(({ unsettled }) => unsettled.steps),
+      ...this.#unstored.values(),
+    ]);
   }
 
   /** 有批注写到一半的那几本。 */
@@ -634,9 +673,9 @@ export class App {
     for (const session of this.#sessions.values()) session.forgetRefused();
   }
 
-  /** 那时以后又点了别的，还没有做成。 */
-  #addedSince(then: ReadonlySet<Step>): boolean {
-    return [...this.#steps].some((one) => !then.has(one));
+  /** 那时以后又点了别的还没有做成，或者又填了别的还没有存。 */
+  #addedSince(then: ReadonlySet<Step | Unstored>): boolean {
+    return [...this.#unkept].some((one) => !then.has(one));
   }
 
   /** 接着上次的书做：最近处理过的那一本。一本也没有，就到书库。 */
@@ -756,9 +795,7 @@ export class App {
         return await this.host.answerClose(false);
       }
       const left = this.#left;
-      if (left.length === 0 && this.#half.length === 0) {
-        return await this.#leave();
-      }
+      if (this.#allStored) return await this.#leave();
       await this.host.answerClose(false);
       if (left.length > 0) {
         const { current } = this;
@@ -775,10 +812,10 @@ export class App {
   /**
    * 答应关窗口。从这里起页面没了是编辑定的，下次打开不说是意外。
    *
-   * `decided` 是编辑决定的时候还没做成的几步，他知道关了就不做了。等着的时候又点的，他没有说过不要，
+   * `decided` 是编辑决定的时候还没做成、没存的那几样，他知道关了就没了。等着的时候又点的，他没有说过不要，
    * 本机也不记：答应以前再看一遍，有就留住窗口，照最新的重新问。再选一次就算说过了。
    */
-  async #leave(decided = this.#steps): Promise<void> {
+  async #leave(decided = this.#unkept): Promise<void> {
     if (this.#addedSince(decided)) {
       if (this.#leaving) this.#stay();
       return this.#ask();
@@ -814,7 +851,42 @@ export class App {
     const [left, half] = [this.#left, this.#half];
     if (left.length > 0) return this.#aboutText(left, half);
     if (half.length > 0) return this.#aboutCards(half);
+    if (this.#unstored.size > 0) return this.#aboutPages();
     return this.#aboutNothing();
+  }
+
+  /** 手里什么都没有，关了不丢东西。 */
+  get #allStored(): boolean {
+    return (
+      this.#left.length + this.#half.length === 0 && this.#unstored.size === 0
+    );
+  }
+
+  /** 稿件和批注都存好了，只剩哪一页上填了没存的。 */
+  #aboutPages(): Notice {
+    const { page } = this.route.value!;
+    const all = [...this.#unstored.values()];
+    const at = all.find(({ route }) => route.page === page) ?? all[0]!;
+    return {
+      text: `${this.#aboutUnstored}窗口先没有关。`,
+      buttons: [
+        [
+          "回去接着填",
+          () => {
+            this.#keepOpen();
+            this.go(at.route);
+          },
+        ],
+        [
+          "不要这些改动，直接关",
+          () =>
+            this.#left.length + this.#half.length > 0
+              ? this.#askAgain()
+              : this.#leave(),
+        ],
+        ["先不关", () => this.#keepOpen()],
+      ],
+    };
   }
 
   /** 问着的时候都存好了。 */
@@ -831,10 +903,7 @@ export class App {
       buttons: [
         [
           "关闭窗口",
-          () =>
-            this.#left.length + this.#half.length > 0
-              ? this.#askAgain()
-              : this.#leave(),
+          () => (this.#allStored ? this.#leave() : this.#askAgain()),
         ],
         ["先不关", () => this.#keepOpen()],
       ],
@@ -858,7 +927,7 @@ export class App {
         changed() ? this.#askAgain() : act();
     const more = (): boolean => this.#left.length > 0;
     return {
-      text: `${half.map(tellOfCards).join("")}窗口先没有关。${how[kept]}`,
+      text: `${half.map(tellOfCards).join("")}窗口先没有关。${how[kept]}${this.#aboutUnstored}`,
       buttons: [
         [
           "回去接着写",
@@ -892,7 +961,7 @@ export class App {
    * 手里的到窗口没了才算丢。
    */
   async #clearAndClose(left: Session[], half: Session[]): Promise<void> {
-    const decided = this.#steps;
+    const decided = this.#unkept;
     this.#leaving = undefined;
     this.notice.set({
       text: "正在清掉这台电脑上记着的那一份，清完就关…",
@@ -981,7 +1050,7 @@ export class App {
       const asked = this.#asked;
       if (!asked || asked.closing) return;
       asked.closing = true;
-      const decided = this.#steps;
+      const decided = this.#unkept;
       try {
         const uncopied = this.#left.filter((session) => !session.copied);
         for (const session of uncopied) {
@@ -1012,7 +1081,7 @@ export class App {
         ? `${half.map(tellOfCards).join("")}另存的文件里没有它们，${how[keptOf(half)]}`
         : "";
     return {
-      text: `${copied ? "文字已经另存成文件了，" : words ? "还有文字没有保存，" : "还有没做完的，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
+      text: `${copied ? "文字已经另存成文件了，" : words ? "还有文字没有保存，" : "还有没做完的，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}${this.#aboutUnstored}`,
       buttons: [
         ["另存后关闭", saveAndClose],
         ["把文字另存成文件", saveAll],

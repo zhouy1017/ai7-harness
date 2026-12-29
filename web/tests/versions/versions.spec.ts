@@ -710,3 +710,39 @@ test("清单读不回来，说原因、给重试；读回来了能存", async ({
   await button(page, "存为版本").click();
   await expect.poll(() => calls(page, "versions.save")).toHaveLength(1);
 });
+
+const closing = async (page: Page, words: string) => {
+  await page.evaluate(() => window.book.askToClose());
+  await expect(page.getByRole("alert")).toContainText(words, {
+    timeout: 9000,
+  });
+};
+
+test("正在存版本时点关闭：说得出是哪一步，做完了改口", async ({ page }) => {
+  await page.evaluate(() => window.book.hold("versions.save"));
+  await page.getByLabel("版本的名字").fill("送作者前");
+  await button(page, "存为版本").click();
+  await expect.poll(() => calls(page, "versions.save")).toHaveLength(1);
+  await closing(page, "刚才点的“存版本”那一步还没有做完");
+  // 存版本不改稿件的字，页面没了也不算丢字。
+  const steps = () => page.evaluate(() => window.app.current!.unsettled.steps);
+  expect(await steps()).toMatchObject([{ name: "存版本", rewrites: false }]);
+  await page.evaluate(() => window.book.release("versions.save"));
+  await expect(page.getByRole("alert")).toContainText("都存好了");
+  expect(await steps()).toEqual([]);
+});
+
+test("正在恢复版本时点关闭：说得出是哪一步，算改稿", async ({ page }) => {
+  await savedThenTyped(page);
+  await button(page, /^送作者前/).click();
+  await button(page, "恢复到这一版").click();
+  await page.evaluate(() => window.book.hold("versions.restore"));
+  await asked(page).getByRole("button", { name: "恢复到这一版" }).click();
+  await expect.poll(() => calls(page, "versions.restore")).toHaveLength(1);
+  await closing(page, "刚才点的“恢复版本”那一步还没有做完");
+  expect(
+    await page.evaluate(() => window.app.current!.unsettled.steps),
+  ).toMatchObject([{ name: "恢复版本", rewrites: true }]);
+  await page.evaluate(() => window.book.release("versions.restore"));
+  await expect(page.getByRole("alert")).toContainText("都存好了");
+});

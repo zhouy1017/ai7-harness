@@ -9,7 +9,7 @@ import type { DataVersion } from "../../generated/DataVersion";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
-import { useApp, useRead } from "../../shell/context";
+import { useApp, useRead, useUnstored } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
@@ -23,6 +23,11 @@ interface Draft {
   info: BookInfo;
   people: BookPerson[];
 }
+
+const LIBRARY = { page: "library" } as const;
+const same = (one: Draft, other: Draft): boolean =>
+  JSON.stringify([one.info, one.people]) ===
+  JSON.stringify([other.info, other.people]);
 
 const NOTHING: Draft = {
   info: {
@@ -49,6 +54,8 @@ export function NewBook({
     manuscript: randomId<ManuscriptId>(),
   }));
   const [draft, setDraft] = useState(NOTHING);
+  const typed = !same(draft, NOTHING);
+  useUnstored(typed ? "正要新建的那本书" : undefined, draft, LIBRARY);
   const [busy, setBusy] = useState(false);
   /** 上一次没建成时说的话。建成了、不建了都要收走。 */
   const told = useTold();
@@ -141,6 +148,12 @@ export function Book({
   /** “查一下结果”回来时，编辑可能又改过了。 */
   const latest = useRef(edited);
   latest.current = edited;
+  const unstored = edited && !same(edited, edited.seen);
+  useUnstored(
+    unstored ? `《${edited.seen.info.title}》的书目资料` : undefined,
+    edited,
+    LIBRARY,
+  );
 
   if (!value) {
     return (
@@ -372,6 +385,12 @@ function Fields({
   const set = (change: Partial<BookInfo>): void =>
     onChange({ ...draft, info: { ...info, ...change } });
   const [renaming, setRenaming] = useState<{ id: PersonId; name: string }>();
+  const was = people.find(({ person }) => person === renaming?.id)?.name;
+  useUnstored(
+    was !== undefined && renaming!.name !== was ? `${was}的新名字` : undefined,
+    renaming,
+    LIBRARY,
+  );
   return (
     <div class="ai7-fields">
       <label>
@@ -609,13 +628,13 @@ function Remove({
 
   const sure = useSureWrite();
 
-  /** 打开着的那一页先放掉。还有没存好的字就不交。 */
+  /** 打开着的那一页先放掉。还有没落定的就不交。 */
   const release = (again: boolean): boolean => {
     if (app.release(book)) return true;
     app.notice.set({
       text: again
-        ? `《${title}》还有没存好的文字。先打开它，等存好了，再到书库看看它删掉了没有。`
-        : `《${title}》还有没存好的文字，没有删掉。先打开它，等存好了再删。`,
+        ? `《${title}》还有没存好的文字、批注或还没做完的一步。先打开它，等存好了，再到书库看看它删掉了没有。`
+        : `《${title}》还有没存好的文字、批注或还没做完的一步，没有删掉。先打开它，等存好了再删。`,
       buttons: [["知道了", () => app.notice.set(undefined)]],
     });
     return false;
