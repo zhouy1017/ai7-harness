@@ -131,6 +131,204 @@ async fn second_departure_after_rate_limit_can_finish_or_restart() {
     }
 }
 
+#[tokio::test]
+async fn dropping_transport_records_unknown_instead_of_waiting_forever() {
+    let d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let listener = ai7_tests::local_listener();
+    listener.set_nonblocking(true).unwrap();
+    let mut r = request();
+    r.endpoint =
+        ConfirmedAddress::confirm(&format!("http://{}/v1", listener.local_addr().unwrap()))
+            .unwrap();
+    let http = http::prepare(r).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    {
+        let f = timed(&e, &d, &p, &l, http, 100);
+        tokio::pin!(f);
+        tokio::select! {
+            result=&mut f=>panic!("没有等到登记 {result:?}"),
+            client=listener.accept()=>{let (_sock,_)=client.unwrap();}
+        }
+    }
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE outcome='unknown'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='unknown'"),
+        1
+    );
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+}
+
+#[tokio::test]
+async fn cancelled_sender_leaves_a_second_subscriber_able_to_retry() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    let q = d.whole(&d.open(1));
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let listener = ai7_tests::local_listener();
+    listener.set_nonblocking(true).unwrap();
+    let mut r = request();
+    r.endpoint =
+        ConfirmedAddress::confirm(&format!("http://{}/v1", listener.local_addr().unwrap()))
+            .unwrap();
+    let http = http::prepare(r).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let (got, ()) = tokio::join!(timed(&e, &d, &p, &l, http, 100), async {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        assert!(s.read(&mut buf).await.unwrap() > 0);
+        assert!(matches!(
+            d.register(&q, &l),
+            ai7_runtime::guard::Answered::Wait { .. }
+        ));
+        let id = p.order.task;
+        assert!(
+            d.write(move |w| ai7_tasks::engine::cancel(w, id))
+                .is_empty()
+        );
+        let body = r#"{"error":{"code":"slow_down"}}"#;
+        s.write_all(format!("HTTP/1.1 429 X\r\nretry-after: 30\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    });
+    assert!(matches!(
+        got.unwrap(),
+        Dispatch::Sent {
+            next: Next::RetryAt(_),
+            ..
+        }
+    ));
+    drop(e);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='held'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='cancelled'"),
+        1
+    );
+    d.restart();
+    let proc = d.process;
+    let restarted = d.write(move |w| ai7_tasks::engine::restart(w, proc));
+    assert_eq!(restarted.held.len(), 1);
+}
+
+#[tokio::test]
+async fn stored_receipt_can_be_collected_during_cooling() {
+    use ai7_runtime::guard::Answered;
+    let d = Desk::new();
+    let l = through("m-1");
+    let mut p = d.whole(&d.open(2));
+    p.spans[0].to.paragraph = p.draft[2].id;
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sent = run(&e, &d, p.clone(), &l, fake(200, SUCCESS, &calls)).await;
+    let Dispatch::Sent { attempt, .. } = sent else {
+        panic!()
+    };
+    let mut other = p.clone();
+    other.place = 1;
+    other.spans[0].from.paragraph = other.draft[5].id;
+    other.spans[0].to.paragraph = other.draft[8].id;
+    let limited = run(
+        &e,
+        &d,
+        other,
+        &l,
+        fake_with_header(
+            429,
+            r#"{"error":{"code":"slow_down"}}"#,
+            "retry-after: 50\r\n",
+            &calls,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(
+            limited,
+            Dispatch::Sent {
+                next: Next::RetryAt(_),
+                ..
+            }
+        ),
+        "{limited:?}"
+    );
+    let result = run(&e, &d, p, &l, http::prepare(request()).unwrap()).await;
+    assert!(
+        matches!(result,Dispatch::Local(Answered::Collect{attempt:a}) if a==attempt),
+        "{result:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+}
+
+#[tokio::test]
+async fn failure_count_write_error_identifies_the_receipt_to_rewrite() {
+    let d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    let lib = d.machine.shelf().library();
+    let e = Engine::new(lib, d.process);
+    lib.run(|w|{w.execute_batch("CREATE TRIGGER full BEFORE INSERT ON failure_counts BEGIN SELECT RAISE(ABORT,'合成丢写'); END;").unwrap();Ok(())}).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    assert!(
+        timed(&e, &d, &p, &l, fake(503, "{}", &calls), 100)
+            .await
+            .is_err()
+    );
+    let ids = e.pending_writes(&d.store()).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
+        1
+    );
+    lib.run(|w| {
+        w.execute_batch("DROP TRIGGER full").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    e.retry_write(&d.store(), ids[0]).unwrap();
+    assert!(e.pending_writes(&d.store()).unwrap().is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+}
+
+#[tokio::test]
+async fn a_different_gateway_cannot_borrow_this_account() {
+    let d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let first = http::prepare(request()).unwrap();
+    confirm(&d, &e, &l, &first);
+    let listener = ai7_tests::local_listener();
+    listener.set_nonblocking(true).unwrap();
+    let mut r = request();
+    r.endpoint =
+        ConfirmedAddress::confirm(&format!("http://{}/v1", listener.local_addr().unwrap()))
+            .unwrap();
+    let other = http::prepare(r).unwrap();
+    let sending = Sending {
+        request: other.digest(),
+        sent: vec![],
+        used: vec![],
+    };
+    assert!(matches!(
+        e.send(&d.store(), p, l, sending, d.now(), other)
+            .await
+            .unwrap(),
+        Dispatch::Blocked(Blocked::ConfirmAddress)
+    ));
+    assert!(listener.accept().is_err());
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 0);
+}
+
 fn fake(status: u16, body: &str, counter: &Arc<AtomicUsize>) -> http::Prepared {
     fake_with_header(status, body, "", counter)
 }

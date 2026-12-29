@@ -346,7 +346,11 @@ impl ThrottleSlot {
                 Refusal::Unknown { reason } => {
                     here.successes = 0;
                     if matches!(reason, UnknownReason::OtherRefusal { status: Some(429) }) {
-                        let wait = backoff(retry_after.map(Duration::from_secs));
+                        let wait = backoff(
+                            retry_after
+                                .filter(|&s| s <= 31 * 86400)
+                                .map(Duration::from_secs),
+                        );
                         here.not_before = here.not_before.max(now.saturating_add(wait));
                     }
                     here.unclear(*reason, self.number, issued, now)

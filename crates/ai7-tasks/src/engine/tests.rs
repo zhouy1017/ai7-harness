@@ -440,6 +440,16 @@ fn unknown_429_cools_everyone_and_never_retries() {
 }
 
 #[test]
+fn a_wait_over_31_days_on_an_unknown_429_uses_default_backoff() {
+    let gate = Gate::new();
+    let lane = direct("a");
+    gate.acquire(&lane, NOW)
+        .unwrap()
+        .settle_noted(&attempt(1), &status(429), NOW, Some(u64::MAX));
+    let until = cooling(&gate, &lane, NOW).unwrap();
+    assert!((NOW + secs(2)..=NOW + secs(16)).contains(&until));
+}
+#[test]
 fn slow_timeouts_and_overloads_open_the_breaker() {
     for reason in [
         UnknownReason::TotalTimeout,

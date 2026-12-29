@@ -15,7 +15,6 @@ use ai7_model::{
 };
 use serde_json::{Value, json};
 
-#[expect(dead_code, reason = "包里那些用例用得到的，这里不全用")]
 #[path = "../../../crates/ai7-model/src/cli/tests/fake.rs"]
 mod fake;
 
@@ -23,6 +22,32 @@ use fake::Fake;
 
 const MANUSCRIPT: &str = "他把那封信压在镇纸底下。";
 const MODEL: &str = "m-1";
+
+#[tokio::test]
+async fn production_rejects_a_direct_departure_without_launching_a_client() {
+    use crate::tasks::desk::{Desk, through};
+    use ai7_model::send::{Outcome, Refusal, UnknownReason};
+    let fake = Fake::new("claude");
+    let d = Desk::new();
+    let p = d.whole(&d.open(1));
+    let sent = d.send(&p, &through(MODEL));
+    let (reply, _) = prepare(request(OfficialClient::Claude, &fake))
+        .unwrap()
+        .run_and_watch(sent)
+        .await;
+    assert!(matches!(
+        reply.outcome(),
+        Outcome::Refused(Refusal::Unknown {
+            reason: UnknownReason::ClientNotStarted
+        })
+    ));
+    assert!(!fake.started());
+    d.receive(reply.sent().attempt(), reply.receipt());
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE outcome='unknown'"),
+        1
+    );
+}
 
 fn fault(name: &str) -> Value {
     let file = ai7_tests::fixture("faults/environment").join(name.to_owned() + ".json");

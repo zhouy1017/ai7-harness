@@ -63,6 +63,7 @@ struct State {
     loaded: BTreeMap<String, Counts>,
     stopped: BTreeSet<String>,
     pending: BTreeMap<AttemptId, Pending>,
+    lost: BTreeMap<AttemptId, String>,
 }
 
 struct Pending {
@@ -291,7 +292,8 @@ impl<'a> Engine<'a> {
     pub fn recheck_storage(&self, store: &Store) -> Result<bool, ServiceError> {
         let book = store.run(|w| identity(w))?;
         let mut state = self.state.lock().expect("发送锁");
-        if state.pending.values().any(|p| p.book == book) {
+        if state.pending.values().any(|p| p.book == book) || state.lost.values().any(|b| *b == book)
+        {
             return Ok(false);
         }
         state.stopped.remove(&book);
@@ -417,18 +419,27 @@ impl<'a> Engine<'a> {
         if !open {
             return Ok(Dispatch::Blocked(Blocked::Halted));
         }
-        let slot = match self.claim(&line, &p)? {
-            Ok(slot) => slot,
-            Err(Blocked::SameError) => return pause(GapWhy::SameError {}),
-            Err(reason @ Blocked::Cooling { until }) => {
-                let step = step.clone();
-                store.finish(move |w| {
+        // 先找本机结果。登记事务会再判一次；两次之间若结果失效，没拿名额绝不能出站。
+        let local = !matches!(
+            guard::look(&*store.read()?, &p, &line, &now)?,
+            Answered::Go(_)
+        );
+        let slot = if local {
+            None
+        } else {
+            Some(match self.claim(&line, &p)? {
+                Ok(slot) => slot,
+                Err(Blocked::SameError) => return pause(GapWhy::SameError {}),
+                Err(reason @ Blocked::Cooling { until }) => {
+                    let step = step.clone();
+                    store.finish(move |w| {
                     if change(w,"UPDATE run_steps SET not_before=?2 WHERE id=?1 AND state='held' AND not_before<>?2",params![step,until.as_secs_f64().ceil() as i64])?>0{book::touch(w)?;}
                     Ok(())
                 })?;
-                return Ok(Dispatch::Blocked(reason));
-            }
-            Err(reason) => return Ok(Dispatch::Blocked(reason)),
+                    return Ok(Dispatch::Blocked(reason));
+                }
+                Err(reason) => return Ok(Dispatch::Blocked(reason)),
+            })
         };
         // 先恢复在途状态，登记以后无论在哪个断点退出，重启、装包和补投看到的都是同一状态。
         let running = step.clone();
@@ -462,6 +473,10 @@ impl<'a> Engine<'a> {
                 ..
             } => return pause(why.unwrap_or(GapWhy::OutsideGrant {})),
         };
+        let Some(slot) = slot else {
+            let _ = permit.cancel(store);
+            return Ok(Dispatch::Blocked(Blocked::LaneFull));
+        };
         let book = identity(&*store.read()?)?;
         let sent = match permit.depart(store, &line, &http.digest(), revocation) {
             Ok(d) => d,
@@ -472,7 +487,15 @@ impl<'a> Engine<'a> {
             Err(Held::Refused(r)) => return pause(r.why.unwrap_or(GapWhy::Withdrawn {})),
         };
 
+        let mut cleanup = OnDrop {
+            store,
+            attempt: Some(sent.attempt()),
+            state: &self.state,
+            book: &book,
+        };
         let (answer, noted) = http.send_noting(sent).await;
+        cleanup.attempt = None;
+        drop(cleanup);
         let lane = Lane::of(&line).map_err(|_| broken())?;
         let attempt = answer.sent().attempt();
         let mut state = self.state.lock().expect("发送锁");
@@ -502,9 +525,38 @@ impl<'a> Engine<'a> {
         self.save(store, &mut state, attempt)
     }
 
+    pub fn pending_writes(&self, store: &Store) -> Result<Vec<AttemptId>, ServiceError> {
+        let book = identity(&*store.read()?)?;
+        let state = self.state.lock().expect("发送锁");
+        Ok(state
+            .pending
+            .iter()
+            .filter(|(_, p)| p.book == book)
+            .map(|(&id, _)| id)
+            .chain(
+                state
+                    .lost
+                    .iter()
+                    .filter(|(_, b)| **b == book)
+                    .map(|(&id, _)| id),
+            )
+            .collect())
+    }
+
     /// 写失败保留原回执。这里没有网络出口。
     pub fn retry_write(&self, store: &Store, id: AttemptId) -> Result<Dispatch, ServiceError> {
         let mut state = self.state.lock().expect("发送锁");
+        if let Some(book) = state.lost.get(&id) {
+            if *book != identity(&*store.read()?)? {
+                return Err(broken());
+            }
+            abandoned(store, id)?;
+            state.lost.remove(&id);
+            return Ok(Dispatch::Sent {
+                attempt: id,
+                next: Next::Never,
+            });
+        }
         self.save(store, &mut state, id)
     }
 
@@ -519,19 +571,86 @@ impl<'a> Engine<'a> {
             return Err(broken());
         }
         let receipt = pending.answer.receipt();
-        let step = pending.answer.sent().step().to_owned();
+
         let next = pending.next;
         store.finish(move |w| {
             if guard::answer(w, id)?.as_ref() == Some(&receipt) {
                 return Ok(());
             }
             guard::receive(w, id, &receipt)?;
-            apply(w, &step, next, receipt.outcome.refusal())
+            notify(w, id, next, receipt.outcome.refusal())
         })?;
         state.loaded[&pending.lane.key()].write(self.library, &pending.lane)?;
         pending.answer.record(store);
         state.pending.remove(&id);
         Ok(Dispatch::Sent { attempt: id, next })
+    }
+}
+
+fn notify(
+    w: &mut Write<'_>,
+    id: AttemptId,
+    next: Next,
+    refusal: Option<Why>,
+) -> Result<(), ServiceError> {
+    let steps = {
+        let mut q=w.prepare("SELECT step FROM subscriptions WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1)").map_err(unreadable)?;
+        q.query_map([id.to_string()], |r| r.get::<_, String>(0))
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
+    };
+    for step in steps {
+        if matches!(next, Next::Done | Next::MissingPartOnly) {
+            if change(
+                w,
+                "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch() WHERE id=?1 AND state='held'",
+                [&step],
+            )? > 0
+            {
+                book::touch(w)?;
+            }
+        } else {
+            apply(w, &step, next, refusal)?;
+        }
+    }
+    Ok(())
+}
+
+/// 丢弃网络 future 并不证明服务商没有受理。不能让同进程的订阅者一直等。
+struct OnDrop<'a> {
+    store: &'a Store,
+    attempt: Option<AttemptId>,
+    state: &'a Mutex<State>,
+    book: &'a str,
+}
+fn abandoned(store: &Store, id: AttemptId) -> Result<(), ServiceError> {
+    store.finish(move |w| {
+        if guard::answer(w, id)?.is_none() {
+            let why = ai7_protocol::work::status::UnknownWhy::NoEnding;
+            let receipt = guard::Receipt {
+                outcome: ai7_protocol::work::status::SendOutcome::Unknown,
+                why: Some(why),
+                note: None,
+                text: json(&Outcome::Refused(Refusal::Unknown {
+                    reason: UnknownReason::NoEnding,
+                })),
+            };
+            guard::receive(w, id, &receipt)?;
+            notify(w, id, Next::Never, None)?;
+        }
+        Ok(())
+    })
+}
+impl Drop for OnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.attempt
+            && abandoned(self.store, id).is_err()
+        {
+            let mut state = self.state.lock().expect("发送锁");
+            state.stopped.insert(self.book.into());
+            state.lost.insert(id, self.book.into());
+        }
     }
 }
 

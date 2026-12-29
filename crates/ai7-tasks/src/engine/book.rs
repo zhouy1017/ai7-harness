@@ -111,6 +111,7 @@ pub(super) fn park(
 pub struct Restart {
     pub collect: Vec<(AttemptId, String)>,
     pub ready: Vec<String>,
+    pub held: Vec<(String, i64)>,
     pub unknown: usize,
 }
 
@@ -118,6 +119,13 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
     // 先让运行轻门取消旧登记并把不明的封住，再找每一把键最后一次有效的尝试。
     // 合并来的旧登记可能排在一份回执之后。取消不能挡住那份回执。
     guard::settle(w, process)?;
+    let held = {
+        let mut q=w.prepare("SELECT s.id,s.not_before FROM run_steps s JOIN tasks t ON t.id=s.task JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.state='held' AND t.state IN ('waiting','running') AND o.state IN ('waiting','running') ORDER BY s.not_before,s.id").map_err(unreadable)?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
+    };
     let pending = {
         let mut q=w.prepare("SELECT s.step,a.id,a.stage,a.outcome FROM subscriptions s
            JOIN run_steps r ON r.id=s.step JOIN tasks t ON t.id=r.task
@@ -141,7 +149,10 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
         .collect::<Result<Vec<_>, _>>()
         .map_err(unreadable)?
     };
-    let mut result = Restart::default();
+    let mut result = Restart {
+        held,
+        ..Restart::default()
+    };
     for (step, id, stage, outcome) in pending {
         match (stage.as_str(), outcome.as_deref()) {
             ("cancelled", None) => {

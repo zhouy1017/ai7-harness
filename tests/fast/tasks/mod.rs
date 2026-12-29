@@ -1,6 +1,6 @@
 //! 闸门接上回放走一遍全程：登记、出站、回执，六种故障各一次。
 
-mod desk;
+pub(crate) mod desk;
 mod dispatch;
 mod restart;
 

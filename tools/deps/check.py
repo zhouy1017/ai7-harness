@@ -81,6 +81,9 @@ def problems(meta):
     for package, tree in meta.get("production", {}).items():
         if re.search(r"^ai7-model \S+ .*\blab-raw-cli\b", tree, re.MULTILINE):
             found.append(f"{package} 带上了实验台的 lab-raw-cli 发送入口")
+    for path, source in meta.get("automatic", {}).items():
+        if re.search(r"\b(UsageEntry|QuotaSnapshot|quota_snapshots|usage_journal|query_quota|QuotaReading)\b", source):
+            found.append(f"{path} 自动路径碰到了只读用量或额度")
     return found
 
 
@@ -104,8 +107,14 @@ def counterexamples(meta):
             node["features"].append("default-locations")
     yield "测试扫旧库默认位置", scanning
     leaked = copy.deepcopy(meta)
-    leaked["production"] = {"ai7-service": "ai7-model v0.9.0 lab-raw-cli"}
+    # 保留这台机器 cargo tree 的版本、路径、重复标记和其他功能，只加上要抓的功能。
+    leaked["production"]["ai7-service"] = re.sub(
+        r"^ai7-model [^\n]+", lambda m: m[0].removesuffix(" (*)").rstrip() + " default,lab-raw-cli",
+        meta["production"]["ai7-service"], flags=re.MULTILINE,
+    )
     yield "实验台发送入口进了产品", leaked
+    for word in ("QuotaSnapshot", "UsageEntry", "usage_journal", "quota_snapshots"):
+        yield f"自动派发读取 {word}", {**meta, "automatic": {"engine.rs": word}}
 
 
 def forbidden_names():
@@ -135,14 +144,13 @@ def main():
             cwd=ROOT, encoding="utf-8",
         ) for name in ("ai7-service", "ai7-desktop")
     }
+    meta["automatic"] = {
+        str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+        for folder in ("engine", "recovery")
+        for path in (ROOT / "crates/ai7-tasks/src" / folder).rglob("*.rs")
+        if path.name != "tests.rs"
+    }
     found = problems(meta) + forbidden_names()
-    for folder in ("engine", "recovery"):
-        for path in (ROOT / "crates/ai7-tasks/src" / folder).rglob("*.rs"):
-            if path.name == "tests.rs":
-                continue
-            if re.search(r"\b(UsageEntry|QuotaSnapshot|quota_snapshots|usage_journal|query_quota|QuotaReading)\b",
-                         path.read_text(encoding="utf-8")):
-                found.append(f"{path.name} 自动路径碰到了只读用量或额度")
     if found:
         sys.exit("\n".join(["依赖检查不通过：", *found]))
     missed = [what for what, bad in counterexamples(meta) if not problems(bad)]
