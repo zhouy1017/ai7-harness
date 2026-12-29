@@ -11,6 +11,7 @@ mod bench;
 mod desk;
 mod edit;
 mod files;
+mod idle;
 mod ime;
 #[cfg(windows)]
 mod install;
