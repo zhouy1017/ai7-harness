@@ -1216,14 +1216,22 @@ fn a_result_still_overlaps_what_survives_inside_its_deleted_endpoints() {
                 .collect()
         })
         .collect();
-    // 旧稿三章各四段。依次是窗口首尾、删去的段、应当冲突的章。
+    // 旧稿三章各四段，每段 116 字。依次是窗口首尾、删去的段、应当冲突的章。
+    let all = |a: usize, b: usize| ((a, 0), (b, 116));
     for (window, removed, overlaps) in [
-        ((4, 6), vec![4, 6], vec![1]),
-        ((2, 5), vec![2, 5], vec![0, 1]),
-        ((2, 9), vec![2, 9], vec![0, 1, 2]),
-        ((3, 5), vec![3, 5], vec![1]),
-        ((4, 6), vec![4, 5, 6], vec![]),
-        ((5, 5), vec![5], vec![]),
+        (all(4, 6), vec![4, 6], vec![1]),
+        (all(2, 5), vec![2, 5], vec![0, 1]),
+        (all(2, 9), vec![2, 9], vec![0, 1, 2]),
+        (all(3, 5), vec![3, 5], vec![1]),
+        (all(4, 6), vec![4, 5, 6], vec![]),
+        (all(5, 5), vec![5], vec![]),
+        // 段尾起、段首止都没读到那一段的字，不牵连它所在的章。
+        (((3, 116), (4, 116)), vec![], vec![1]),
+        (((4, 0), (8, 0)), vec![], vec![1]),
+        (((3, 116), (8, 0)), vec![5], vec![1]),
+        (((3, 115), (4, 1)), vec![], vec![0, 1]),
+        (((3, 116), (8, 1)), vec![4, 7], vec![1, 2]),
+        (((3, 116), (4, 0)), vec![], vec![]),
     ] {
         let old: Vec<_> = text.iter().map(String::as_str).collect();
         let mut case = Case::new(&old);
@@ -1282,10 +1290,9 @@ fn a_result_still_overlaps_what_survives_inside_its_deleted_endpoints() {
             key.keys.read.clear();
             key.inputs.clear();
             let mut span = key.window[0];
-            span.from.paragraph = was[window.0].id;
-            span.from.offset = 0;
-            span.to.paragraph = was[window.1].id;
-            span.to.offset = 116;
+            let (from, to) = window;
+            (span.from.paragraph, span.from.offset) = (was[from.0].id, from.1);
+            (span.to.paragraph, span.to.offset) = (was[to.0].id, to.1);
             key.window = vec![span];
             key.order.spans = vec![span];
             key.keys.send.spans = vec![span];

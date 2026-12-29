@@ -243,6 +243,23 @@ impl Baseline {
     }
 }
 
+/// 段序和段内位置。
+pub(super) type Point = (usize, u32);
+
+/// 左闭右开。跨段时段尾起点和段首终点不占正文，挪到真正读到的段上。空段本身算读到。
+/// 两头挪过以后起点落在终点后面，就是一个字也没读。
+pub(super) fn trim(mut start: Point, mut end: Point, len: impl Fn(usize) -> u32) -> (Point, Point) {
+    if start.0 < end.0 {
+        if start.1 != 0 && start.1 == len(start.0) {
+            start = (start.0 + 1, 0);
+        }
+        if end.1 == 0 && len(end.0) != 0 {
+            end = (end.0 - 1, len(end.0 - 1));
+        }
+    }
+    (start, end)
+}
+
 // 只把经当前正文和章表核过的段落交给工单。每版建一次索引，单次按实际窗口取连续切片。
 struct OrderDraft<'a> {
     text: Vec<&'a str>,
@@ -285,7 +302,6 @@ impl<'a> OrderDraft<'a> {
         granted: &[ai7_protocol::work::order::Span],
         windows: &[ai7_protocol::work::order::Span],
     ) -> Option<std::ops::RangeInclusive<usize>> {
-        type Point = (usize, u32);
         if granted.is_empty() || windows.is_empty() {
             return None;
         }
@@ -295,20 +311,12 @@ impl<'a> OrderDraft<'a> {
             (cut.expand(self.text[i]).ok()? == cut).then_some((i, spot.offset))
         };
         let span = |s: &ai7_protocol::work::order::Span| {
-            let mut start = point(s.from)?;
-            let mut end = point(s.to)?;
+            let (start, end) = (point(s.from)?, point(s.to)?);
             if start > end {
                 return None;
             }
-            // 左闭右开。跨段时段尾起点和段首终点不占正文，真正的空段仍须有权限。
-            if start.0 < end.0 {
-                if start.1 != 0 && start.1 == self.paragraphs[start.0].len {
-                    start = (start.0 + 1, 0);
-                }
-                if end.1 == 0 && self.paragraphs[end.0].len != 0 {
-                    end = (end.0 - 1, self.paragraphs[end.0 - 1].len);
-                }
-            }
+            // 真正的空段仍须有权限。
+            let (start, end) = trim(start, end, |i| self.paragraphs[i].len);
             (start < end || (start == end && self.paragraphs[start.0].len == 0))
                 .then_some((start, end))
         };

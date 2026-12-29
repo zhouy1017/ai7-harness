@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use ai7_archive::{self as archive, Baselines, Conclusion, Fact, Harmless};
 use ai7_docx::model::Document;
 use ai7_protocol::{
-    ids::{BookId, ChapterId, ManuscriptId, VersionId},
+    ids::{BookId, ChapterId, ManuscriptId, ParagraphId, VersionId},
     work::{
         inputs::{Input as Read, ResultRef},
         keys::{Digest, Vote},
@@ -196,21 +196,28 @@ impl Transfer<'_> {
             }
         }
         // 待更新的旧记录可能恰好少了输入表。窗口里的每一段都算读过，首尾两段删了也不例外。
-        let mut ranges = HashMap::new();
-        let mut order = HashMap::new();
+        let layout = |chapters: &[archive::Chapter<'_>]| -> Vec<(ParagraphId, u32, usize)> {
+            chapters
+                .iter()
+                .enumerate()
+                .flat_map(|(i, c)| c.paragraphs.iter().map(move |p| (i, p)))
+                .map(|(i, p)| (p.id, ai7_text::utf16_len(p.text), i))
+                .collect()
+        };
+        let index = |rows: &[(ParagraphId, u32, usize)]| -> HashMap<_, _> {
+            rows.iter().enumerate().map(|(i, r)| (r.0, i)).collect()
+        };
+        let (was, now) = (layout(self.input.previous.chapters), layout(current));
+        let (was_at, now_at) = (index(&was), index(&now));
         let mut next_chapters = vec![HashSet::new(); self.input.previous.chapters.len()];
         for (i, c) in self.input.previous.chapters.iter().enumerate() {
             for para in &c.paragraphs {
-                ranges.insert(para.id, i);
-                order.insert(para.id, order.len());
                 if let Some(js) = destinations.get(&para.id) {
                     next_chapters[i]
                         .extend(js.iter().filter_map(|&j| owners[j].map(|n| current[n].id)));
                 }
             }
         }
-        let home_index: HashMap<_, _> =
-            current.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
         let mut items = HashMap::new();
         for product in self.input.products {
             let one = product.conclusion;
@@ -249,36 +256,37 @@ impl Transfer<'_> {
                     .chain(&proof.order.spans)
                 {
                     let (a, b) = (span.from.paragraph, span.to.paragraph);
-                    paragraphs.extend([a, b]);
-                    let chapter = |id| {
-                        if prior {
-                            ranges.get(id).copied()
-                        } else {
-                            homes.get(id).map(|c| home_index[c])
-                        }
+                    let (rows, at) = if prior {
+                        (&was, &was_at)
+                    } else {
+                        (&now, &now_at)
                     };
-                    if let (Some(start), Some(end)) = (chapter(&a), chapter(&b))
-                        && start <= end
-                    {
-                        if prior {
-                            // 中间整章按章取。首尾两章只取窗口盖到的段。
-                            for ch in next_chapters.iter().take(end).skip(start + 1) {
-                                parts.extend(ch.iter().copied());
-                            }
-                            let covered = order[&a]..=order[&b];
-                            for c in [start, end] {
-                                paragraphs.extend(
-                                    self.input.previous.chapters[c]
-                                        .paragraphs
-                                        .iter()
-                                        .map(|p| p.id)
-                                        .filter(|id| covered.contains(&order[id])),
-                                );
-                            }
-                        } else {
-                            parts.extend(current[start..=end].iter().map(|c| c.id));
-                        }
+                    let (Some(&i), Some(&j)) = (at.get(&a), at.get(&b)) else {
+                        paragraphs.extend([a, b]);
+                        continue;
+                    };
+                    if i > j {
+                        paragraphs.extend([a, b]);
+                        continue;
                     }
+                    let ((i, _), (j, _)) =
+                        reuse::trim((i, span.from.offset), (j, span.to.offset), |k| rows[k].1);
+                    if i > j {
+                        continue;
+                    }
+                    let (start, end) = (rows[i].2, rows[j].2);
+                    if !prior {
+                        parts.extend(current[start..=end].iter().map(|c| c.id));
+                        continue;
+                    }
+                    // 中间整章按章取。首尾两章只取窗口盖到的段。
+                    for ch in next_chapters.iter().take(end).skip(start + 1) {
+                        parts.extend(ch.iter().copied());
+                    }
+                    let covered = &rows[i..=j];
+                    let head = covered.iter().take_while(|r| r.2 == start);
+                    let tail = covered.iter().rev().take_while(|r| r.2 == end);
+                    paragraphs.extend(head.chain(tail).map(|r| r.0));
                 }
             }
             for id in paragraphs {
