@@ -9,10 +9,10 @@ use ai7_protocol::{
         order::{GapWhy, Need, WorkKind},
         standard::Quoted,
         status::Denial,
-        terms::{Artifact, Channel, Operator, Tag, Tags},
+        terms::{Channel, Operator, Tag, Tags},
     },
 };
-use ai7_skills::core::{Output, Role, Skill};
+use ai7_skills::core::{Role, Skill};
 use serde::Serialize;
 
 use super::Refused;
@@ -168,6 +168,6 @@ fn finds_or_judges(work: WorkKind, op: Operator, skills: &[&Skill]) -> bool {
         )
         || skills.iter().any(|skill| {
             matches!(skill.role(), Role::Check | Role::Record | Role::Standard)
-                || skill.gives().contains(&Output::A(Artifact::ScoreEvidence))
+                || skill.judges_score()
         })
 }
