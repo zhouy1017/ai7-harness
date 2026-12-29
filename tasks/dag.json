@@ -2569,7 +2569,9 @@
         "T-413",
         "T-435",
         "T-441",
-        "T-500"
+        "T-500",
+        "T-440",
+        "T-525"
       ],
       "allowed_write_paths": [
         "crates/ai7-documents/src/core/**",
@@ -2577,7 +2579,8 @@
         "assets/skills/report.author.md",
         "assets/skills/report.editorial.md",
         "crates/ai7-documents/src/calc/**",
-        "tests/fast/score/**"
+        "tests/fast/score/**",
+        "tests/fast/skills/mod.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -3518,7 +3521,8 @@
         "T-500",
         "T-209",
         "T-422",
-        "T-434"
+        "T-434",
+        "T-429"
       ],
       "allowed_write_paths": [
         "web/src/pages/documents/**",
@@ -3650,7 +3654,8 @@
         "T-500",
         "T-525",
         "T-440",
-        "T-501"
+        "T-501",
+        "T-415"
       ],
       "allowed_write_paths": [
         "crates/ai7-skills/src/manage/**",
