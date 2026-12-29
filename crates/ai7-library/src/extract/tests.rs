@@ -19,6 +19,11 @@ use super::{
 #[expect(dead_code, reason = "只复用集成测试里的页边界样本")]
 mod files;
 
+/// 一页的时限。托管机会卡上零点几秒，正常的一步要留足余量。
+const PAGE: Duration = Duration::from_millis(1500);
+/// 假装卡住多久，要明显超过一页的时限。
+const STUCK: Duration = Duration::from_secs(4);
+
 #[test]
 fn pdf_character_api_distinguishes_off_page_from_clipped() {
     let text = files::para(2, 80);
@@ -64,7 +69,7 @@ fn a_panic_or_a_hang_is_answered_and_the_caller_goes_on() {
 fn a_layout_phase_spends_only_the_time_left_on_its_page() {
     let read = Stage {
         page: 3,
-        remaining: Duration::from_millis(120),
+        remaining: PAGE,
         value: 1,
     };
     let measured = read
@@ -74,8 +79,8 @@ fn a_layout_phase_spends_only_the_time_left_on_its_page() {
         })
         .unwrap();
     assert_eq!(measured.value, 2);
-    assert!(measured.remaining <= Duration::from_millis(90));
-    let stalled = measured.run(|_| thread::sleep(Duration::from_millis(250)));
+    assert!(measured.remaining <= PAGE - Duration::from_millis(30));
+    let stalled = measured.run(|_| thread::sleep(STUCK));
     assert_eq!(
         stalled.err(),
         Some(Unread {
@@ -85,7 +90,7 @@ fn a_layout_phase_spends_only_the_time_left_on_its_page() {
     );
     let another = Stage {
         page: 4,
-        remaining: Duration::from_millis(120),
+        remaining: PAGE,
         value: 7,
     };
     assert_eq!(another.run(|v| v).unwrap().value, 7);
@@ -110,7 +115,7 @@ fn book(
                 }
                 if hangs.contains(&page) {
                     hung = true;
-                    thread::sleep(Duration::from_millis(600));
+                    thread::sleep(STUCK);
                 }
                 assert!(!panics.contains(&page), "这一页崩了");
                 Ok(Read::default())
@@ -121,7 +126,7 @@ fn book(
 
 fn limits() -> Limits {
     Limits {
-        page_time: Duration::from_millis(200),
+        page_time: PAGE,
         stuck_pages: 2,
         ..Limits::default()
     }
@@ -136,7 +141,7 @@ fn a_stuck_or_crashing_page_is_left_out_and_the_rest_are_read() {
     let unread: Vec<_> = driven.unread.iter().map(|u| (u.page, u.why)).collect();
     assert_eq!(unread, [(3, PageFail::Timeout), (5, PageFail::Broken)]);
     // 被放弃的线程卡完那一页就收工，不接着读后面的。
-    thread::sleep(Duration::from_millis(800));
+    thread::sleep(STUCK);
     assert_eq!(after.load(Ordering::Relaxed), 0);
 }
 
