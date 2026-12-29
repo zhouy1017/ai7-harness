@@ -12,6 +12,7 @@ import type { TaskSummary } from "../../src/generated/TaskSummary";
 import { gapWords } from "../../src/features/why/words";
 import { errorText } from "../../src/shell/errorText";
 import {
+  at,
   BOOK,
   button,
   chapter,
@@ -300,7 +301,7 @@ test("上次发过、结果不明的，看过说明点了同意才能开始", as
   );
 });
 
-test("开始没有回话：不说成功，不自己再发，查结果用原来那一次", async ({
+test("开始没有回话：不说成功，不自己再发；查结果只看，开始了才说开始了", async ({
   page,
 }) => {
   await mount(page, { tasks: [] });
@@ -318,11 +319,68 @@ test("开始没有回话：不说成功，不自己再发，查结果用原来�
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 
   await page.evaluate(() => window.fake.release("tasks.start"));
+  // 原来断言用同一个写入号再交一次。第 245 条定了“查一下结果”只读不写。
   await button(page, "查一下结果").click();
   await expect(box).toBeHidden();
-  const [first, second] = await sent(page, "tasks.start");
-  expect(second).toEqual(first);
+  await expect(page.getByText("审阅开始了")).toBeVisible();
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
+
+test("开始没有回话，查了没有开始：照实说，框还开着，能再点一次", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [] });
+  await button(page, "开始审阅").click();
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start");
+    window.fake.on("tasks.one", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+    });
+  });
+  const box = dialog(page);
+  const start = box.getByRole("button", { name: "开始审阅" });
+  await start.click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  await button(page, "查一下结果").click();
+  await expect(page.getByText("查过了，审阅没有开始。")).toBeVisible();
+  await expect(page.getByText("审阅开始了")).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
+});
+
+for (const landed of [true, false]) {
+  test(`改审阅标准没有回话，${landed ? "存下了" : "没有存下"}：查一下只看，照实说`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    await page.getByRole("button", { name: /审阅标准/ }).click();
+    const form = page.getByRole("form", { name: "改审阅标准" });
+    await form.getByRole("combobox").selectOption("contemporary");
+    await page.evaluate((landed) => {
+      window.fake.on("brief.set_standard", ({ standard }) => {
+        window.served.brief.brief.standard = standard;
+      });
+      window.fake.hold("brief.set_standard", { answered: landed });
+    }, landed);
+    await form.getByRole("button", { name: "存下" }).click();
+    await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("brief.set_standard");
+    });
+    await button(page, "查一下结果").click();
+    if (landed) await expect(form).toHaveCount(0);
+    else {
+      await expect(page.getByText("审阅标准没有存下")).toBeVisible();
+      await expect(form.getByRole("combobox")).toHaveValue("contemporary");
+    }
+    expect(await sent(page, "brief.set_standard")).toHaveLength(1);
+  });
+}
 
 for (const [how, quit] of [
   [
@@ -466,7 +524,8 @@ test("等手头的字存好时：点两下只交一次，范围和选项锁住",
   await expect(box).toContainText("正在存手头的字…");
   await expect(start).toBeDisabled();
   await expect(box.getByRole("radio", { name: /只审改动/ })).toBeDisabled();
-  await expect(box.getByRole("combobox")).toBeDisabled();
+  await expect(box.getByLabel("审阅方案")).toBeDisabled();
+  await expect(box.getByLabel("用哪个模型")).toBeDisabled();
   await expect(box.getByRole("checkbox", { name: /全部重读/ })).toBeDisabled();
   await start.click({ force: true });
   await saveNow(page);
@@ -719,22 +778,26 @@ test("缺口有读不出来的，不说没有别的缺口", async ({ page }) => 
   await expect(page.getByText("没有别的缺口")).toHaveCount(0);
 });
 
-const COVERAGE_STATES: [CoverageState, "已查" | "有缺口" | "还没查", string][] =
-  [
-    ["checked", "已查", "已查"],
-    ["updated", "已查", "按改动查过"],
-    ["minor_kept", "已查", "只有小改，沿用以前的结果"],
-    ["skipped", "已查", "不用查"],
-    ["unchecked", "还没查", "还没查"],
-    ["changed", "有缺口", "改动以后没查"],
-    ["low", "有缺口", "把握不大，没有复核"],
-    ["kept_unchecked", "有缺口", "沿用旧稿的结论，没有复核"],
-    ["refused", "有缺口", "服务商没有接受"],
-    ["unknown", "有缺口", "不知道结果"],
-    ["unplaced", "有缺口", "对不上稿件里的位置"],
-    ["not_read_whole", "有缺口", "没有读全"],
-    ["to_recheck", "有缺口", "要补查"],
-  ];
+const COVERAGE_STATES: [
+  CoverageState,
+  "已查" | "有缺口" | "还没查" | "不用查",
+  string,
+][] = [
+  ["checked", "已查", "已查"],
+  ["updated", "已查", "按改动查过"],
+  ["minor_kept", "已查", "只有小改，沿用以前的结果"],
+  // 原来断言写“已查”：没有查过的写成查过，编辑会当成审完了（T-421 复核）。
+  ["skipped", "不用查", "不用查"],
+  ["unchecked", "还没查", "还没查"],
+  ["changed", "有缺口", "改动以后没查"],
+  ["low", "有缺口", "把握不大，没有复核"],
+  ["kept_unchecked", "有缺口", "沿用旧稿的结论，没有复核"],
+  ["refused", "有缺口", "服务商没有接受"],
+  ["unknown", "有缺口", "不知道结果"],
+  ["unplaced", "有缺口", "对不上稿件里的位置"],
+  ["not_read_whole", "有缺口", "没有读全"],
+  ["to_recheck", "有缺口", "要补查"],
+];
 
 test("每种覆盖状态：算不算审完，覆盖行写全", async ({ page }) => {
   const chapters = COVERAGE_STATES.map(([state], nth) =>
@@ -767,7 +830,7 @@ test("每种覆盖状态：算不算审完，覆盖行写全", async ({ page }) 
     ),
   );
   const region = page.getByRole("region", { name: "审阅进度" });
-  await expect(region).toContainText("已审 4 / 13 章。");
+  await expect(region).toContainText("已审 3 / 12 章，另有 1 章不用查。");
   for (const [nth, [state, word]] of COVERAGE_STATES.entries()) {
     await expect(
       region.getByRole("listitem", {
@@ -778,7 +841,7 @@ test("每种覆盖状态：算不算审完，覆盖行写全", async ({ page }) 
   }
   await button(page, "覆盖与缺口").click();
   await expect(chapterList(page).locator("h3")).toHaveText(
-    "各章：已审 4 / 13 章",
+    "各章：已审 3 / 12 章，另有 1 章不用查",
   );
   for (const [nth, [, word, says]] of COVERAGE_STATES.entries()) {
     await expect(
@@ -839,7 +902,7 @@ test("查了一半的章、有一个阶段没查完的章，都不算审完，�
   ]);
   // 每个阶段各写各的，哪个阶段缺都看得见。
   const whole = page.getByRole("region", { name: "查到了哪里" });
-  await expect(whole.locator("dt")).toHaveText(["分段细查", "通读：段落已读"]);
+  await expect(whole.locator("dt")).toHaveText(["分段细查", "通读段落"]);
   await expect(whole.locator("dd")).toHaveText([
     "已查 72 段 · 还没查 18 段",
     "已查 50 段 · 改动以后没查 6 段 · 把握不大，没有复核 4 段",
@@ -849,7 +912,9 @@ test("查了一半的章、有一个阶段没查完的章，都不算审完，�
 test("一章里别的都查过，只要有一处没查到，不管哪种、在哪个阶段、排第几，都算有缺口", async ({
   page,
 }) => {
-  const gaps = COVERAGE_STATES.filter(([, word]) => word !== "已查");
+  const gaps = COVERAGE_STATES.filter(
+    ([, word]) => word !== "已查" && word !== "不用查",
+  );
   const places = (state: CoverageState) => [
     { read: { checked: 20, [state]: 10 } },
     { read: { [state]: 10, checked: 20 } },
@@ -984,7 +1049,7 @@ test("选了另一个方案就用它；设为本书默认交的是它", async ({
   );
   await button(page, "开始审阅").click();
   const box = dialog(page);
-  await box.getByRole("combobox").selectOption(other.id);
+  await box.getByRole("combobox", { name: /^审阅方案/ }).selectOption(other.id);
   await box.getByRole("button", { name: "设为本书默认" }).click();
   await expect.poll(() => sent(page, "review.choose_scheme")).toHaveLength(1);
   expect((await sent(page, "review.choose_scheme"))[0]!.params.choice).toEqual({
@@ -1561,4 +1626,77 @@ test("只改档位存下：编辑定过的可以保留、从严和别的部分�
     parts: standard.parts,
     book: { ...standard.book, level: "contemporary", set_by: "editor" },
   });
+});
+
+test("没有章号的说清是哪里的：第一章以前、各卷之间、全书、没能定位的，不混成一样", async ({
+  page,
+}) => {
+  await mount(page, {
+    findings: [
+      finding("a", {
+        views: ["with_author"],
+        chapter: null,
+        ...landed("m1"),
+      }),
+      finding("b", { views: ["with_author"], chapter: null, seen: null }),
+    ],
+    gaps: [
+      gap({ chapter: null, stage: "cross_check" }),
+      gap({ chapter: null, stage: "reconcile", spans: [] }),
+      gap({
+        chapter: null,
+        state: "unplaced",
+        spans: [],
+        finding: "b" as never,
+      }),
+      gap({ chapter: null }),
+    ],
+  });
+  for (const name of ["第一章以前", "没能定位的"]) {
+    await expect(
+      page.getByRole("region", { name, exact: true }).locator(".ai7-finding"),
+    ).toHaveCount(1);
+  }
+  await button(page, "覆盖与缺口").click();
+  await expect(
+    page.getByRole("region", { name: "还有缺口的地方" }).locator("strong"),
+  ).toHaveText(["各卷之间", "全书", "没能定位的", "第一章以前"]);
+});
+
+test("跳回去的那一句已经改了：说一声，不把现在的字选中当成是它", async ({
+  page,
+}) => {
+  await mount(page, {
+    findings: [
+      finding("f1", {
+        views: ["with_author"],
+        ...landed("m1"),
+        seen: { at: at("first-p0", 4, 10), quote: "桂花谢了一半" },
+      }),
+    ],
+  });
+  await page.getByRole("button", { name: "桂花谢了一半" }).click();
+  await expect(page.getByText("原来的那几个字已经改过了")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+});
+
+test("说不准办成没有，上面的提示收走了：页里照样能查，查了只看", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [] });
+  await button(page, "开始审阅").click();
+  await page.evaluate(() => window.fake.hold("tasks.start"));
+  await dialog(page).getByRole("button", { name: "开始审阅" }).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  await expect(button(page, "查一下结果")).toBeVisible();
+  await button(page, "知道了").click();
+  await expect(page.getByText("上面的提示")).toHaveCount(0);
+  await button(page, "查一下").click();
+  await expect(page.getByText("审阅开始了")).toBeVisible();
+  await expect(button(page, "查一下")).toHaveCount(0);
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
 });

@@ -4,10 +4,12 @@ import type { CoverageStage } from "../../generated/CoverageStage";
 import type { CoverageUnit } from "../../generated/CoverageUnit";
 import type { FindingCategory } from "../../generated/FindingCategory";
 import type { FindingFate } from "../../generated/FindingFate";
+import type { FindingOrigin } from "../../generated/FindingOrigin";
 import type { FindingView } from "../../generated/FindingView";
 import type { Level } from "../../generated/Level";
 import type { MarkState } from "../../generated/MarkState";
 import type { ModelTier } from "../../generated/ModelTier";
+import type { Standing } from "../../generated/Standing";
 import type { Sureness } from "../../generated/Sureness";
 import type { WholeBook } from "../../generated/WholeBook";
 
@@ -36,6 +38,18 @@ export const SURENESS: Record<Sureness, string> = {
   doubt: "存疑",
 };
 
+/** 谁找到的。 */
+export const ORIGINS: Record<FindingOrigin, string> = {
+  rules: "本地规则",
+  model: "模型",
+};
+
+/** 稿件改动以后，还要再看的那几条。照旧算数的、还没有比过的不写。 */
+export const STANDINGS: Partial<Record<Standing, string>> = {
+  update: "稿件改过，这一条要再看一遍",
+  redo: "稿件改动大，这一条要重新审",
+};
+
 /** 没有转成批注的发现，现在是什么样。 */
 export const FATES: Record<FindingFate, string> = {
   open: "还没有定去向",
@@ -58,8 +72,8 @@ export const STAGES: Record<CoverageStage, string> = {
   local_check: "本地规则检查",
   recheck: "模型复审",
   close_check: "分段细查",
-  read: "通读：段落已读",
-  cross_check: "跨卷疑点已核",
+  read: "通读段落",
+  cross_check: "跨卷疑点核对",
   reconcile: "汇总和回读核对",
 };
 

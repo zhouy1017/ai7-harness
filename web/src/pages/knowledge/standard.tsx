@@ -2,37 +2,33 @@
 
 import { useId, useState } from "preact/hooks";
 import type { BookSummary } from "../../generated/BookSummary";
-import type { DataVersion } from "../../generated/DataVersion";
 import type { Level } from "../../generated/Level";
 import type { ReviewStandard } from "../../generated/ReviewStandard";
 import type { Standard } from "../../generated/Standard";
 import type { StandardPart } from "../../generated/StandardPart";
 import { useApp, useRead } from "../../shell/context";
-import { useWrite } from "./write";
+import type { Held } from "../../shell/held";
+import { useStore } from "../../shell/store";
+import type { Seen } from "../library/sheet";
+import type { BookDesk } from "./desk";
 import { LEVELS } from "./words";
 
 export function StandardPanel({
   book,
-  standard,
-  version,
+  desk,
+  seen,
 }: {
   book: BookSummary;
-  standard: ReviewStandard | null;
-  version: DataVersion;
+  desk: BookDesk;
+  seen: Seen<ReviewStandard | null>;
 }) {
-  const { write, busy } = useWrite();
-  const set = (next: ReviewStandard | null, done?: () => unknown) =>
-    write(
-      {
-        name: "brief.set_standard",
-        params: {
-          manuscript: book.manuscript,
-          base: version,
-          standard: next,
-        },
-      },
-      done,
-    );
+  const app = useApp();
+  const ready = useStore(app.link).state === "ready";
+  const busy = useStore(desk.busy) || !ready;
+  const [asking, setAsking] = useState(false);
+  const { value: standard } = seen;
+  const set = (next: ReviewStandard | null, done?: () => void) =>
+    desk.setStandard(seen, next, done);
   // 编辑动过哪一份，那一份就是编辑定的。
   const edited = (one: Standard, change: Partial<Standard>): Standard => ({
     ...one,
@@ -82,6 +78,7 @@ export function StandardPanel({
             title="全书"
             book={book}
             standard={standard.book}
+            word={desk.word(undefined)}
             busy={busy}
             change={(change, done) =>
               set({ ...standard, book: edited(standard.book, change) }, done)
@@ -89,10 +86,11 @@ export function StandardPanel({
           />
           {standard.parts.map(({ part, standard: one }, index) => (
             <One
-              key={index}
+              key={JSON.stringify(part)}
               title={<PartName book={book} part={part} />}
               book={book}
               standard={one}
+              word={desk.word(part)}
               busy={busy}
               change={(change, done) =>
                 set(
@@ -109,14 +107,27 @@ export function StandardPanel({
               }
             />
           ))}
-          {byEditor && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void set(null)}
-            >
+          {byEditor && !asking && (
+            <button type="button" onClick={() => setAsking(true)}>
               不用我定的，下次审阅让 AI7 重新判断
             </button>
+          )}
+          {byEditor && asking && (
+            <div class="ai7-panel">
+              <p>
+                你定的几档和容许的写法都会去掉，要恢复得重新定一遍。确定不用了？
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void set(null, () => setAsking(false))}
+              >
+                不用我定的
+              </button>
+              <button type="button" onClick={() => setAsking(false)}>
+                还照我定的
+              </button>
+            </div>
           )}
         </>
       )}
@@ -150,17 +161,20 @@ function One({
   title,
   book,
   standard,
+  word: held,
   busy,
   change,
 }: {
   title: preact.ComponentChildren;
   book: BookSummary;
   standard: Standard;
+  /** 正要加的那种写法。 */
+  word: Held<string>;
   busy: boolean;
-  change: (next: Partial<Standard>, done?: () => unknown) => unknown;
+  change: (next: Partial<Standard>, done?: () => void) => unknown;
 }) {
   const app = useApp();
-  const [word, setWord] = useState("");
+  const word = useStore(held) ?? "";
   const name = useId();
   const { level, allowed, strict, basis, set_by } = standard;
   return (
@@ -212,16 +226,16 @@ function One({
           const next = word.trim();
           if (!next || allowed.includes(next)) return;
           // 存的途中接着打的字留着。
-          void change({ allowed: [...allowed, next] }, () =>
-            setWord((now) => (now === word ? "" : now)),
-          );
+          void change({ allowed: [...allowed, next] }, () => {
+            if (held.value === word) held.stored();
+          });
         }}
       >
         <label>
           再容许一种写法
           <input
             value={word}
-            onInput={(event) => setWord(event.currentTarget.value)}
+            onInput={(event) => held.set(event.currentTarget.value)}
           />
         </label>
         <button type="submit" disabled={busy || !word.trim()}>
@@ -231,7 +245,7 @@ function One({
       {!!strict.length && <p>从严的项：{strict.join("、")}</p>}
       {!!basis.length && (
         <>
-          <p>依据：</p>
+          <p>{set_by === "ai7" ? "依据：" : "AI7 当时的依据："}</p>
           <ul class="ai7-rows">
             {basis.map(({ says, seen }, index) => (
               <li key={index}>
@@ -241,7 +255,9 @@ function One({
                     <blockquote>{seen.quote}</blockquote>
                     <button
                       type="button"
-                      onClick={() => void app.showPlace(book.id, seen.at)}
+                      onClick={() =>
+                        void app.showPlace(book.id, seen.at, seen.quote)
+                      }
                     >
                       看原文
                     </button>

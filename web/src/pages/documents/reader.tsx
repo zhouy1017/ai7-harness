@@ -4,7 +4,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
-import type { Position } from "../../generated/Position";
 import type { Revision } from "../../generated/Revision";
 import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead } from "../../shell/context";
@@ -12,14 +11,21 @@ import { errorNotice } from "../../shell/nextStep";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { useWhole } from "../versions/reading";
-import { Body, Scores } from "./body";
+import { Body, type Jump, Scores } from "./body";
 import type { Desk } from "./desk";
-import { unsaved } from "./edits";
+import { MISSED, unsaved } from "./edits";
 import { Field } from "./field";
-import { useFresh, useSteady } from "./fresh";
+import { useFresh } from "./fresh";
 import { atOf, compare, type Content, contentOf, lines } from "./model";
 import { roundsOf } from "./versions";
-import { AFFECTED, CHANNELS, KINDS, roundWords, standingFlag } from "./words";
+import {
+  AFFECTED,
+  CHANNELS,
+  KINDS,
+  roundWords,
+  standingFlag,
+  titleOf,
+} from "./words";
 
 export interface ReaderProps {
   manuscript: ManuscriptId;
@@ -33,7 +39,7 @@ export interface ReaderProps {
   onRevise: (name: string, how: Revision) => void;
   onRestore: (version: number) => void;
   onStop: () => void;
-  onJump: (at: Position) => void;
+  onJump: Jump;
 }
 
 export function Reader(props: ReaderProps) {
@@ -88,7 +94,7 @@ function Writing(props: ReaderProps) {
   const { doc } = props;
   return (
     <div class="ai7-doc-in">
-      <h2>{doc.title}</h2>
+      <h2>{titleOf(doc)}</h2>
       {doc.writing ? (
         <p role="status">
           在写…
@@ -261,7 +267,7 @@ function Loaded(
             onChange={(title) => change({ ...content, title })}
           />
         ) : (
-          <h2>{content.title}</h2>
+          <h2>{titleOf(content)}</h2>
         )}
         <div class="ai7-doc-meta">
           <span>
@@ -330,7 +336,7 @@ function Saving({
   const entry = desk.edits.entry(manuscript, doc.id);
   const copy = () =>
     void app.host
-      .saveCopy(`${entry!.now.title}.txt`, lines(entry!.now).join("\n\n"))
+      .saveCopy(`${titleOf(entry!.now)}.txt`, lines(entry!.now).join("\n\n"))
       .catch((caught) => app.fail(caught));
   const unstored = entry && unsaved(entry) && !entry.stored && (
     <p role="alert">
@@ -392,11 +398,7 @@ function Saving({
         </p>
       )}
       {unstored}
-      {desk.edits.missed && (
-        <p role="alert">
-          这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。
-        </p>
-      )}
+      {desk.edits.missed && <p role="alert">{MISSED}</p>}
     </>
   );
 }
@@ -408,34 +410,49 @@ function Affected({ manuscript, doc, onJump }: ReaderProps) {
     name: "documents.affected",
     params: { manuscript, document: doc.id, after: null },
   } as const;
-  const places = useWhole(useRead(op), (after) =>
-    client.read({ name: op.name, params: { ...op.params, after } }),
+  const { whole, error, again } = useWhole(
+    useRead(op),
+    (after) => client.read({ name: op.name, params: { ...op.params, after } }),
+    doc.id,
   );
-  const whole = useSteady(places.whole, doc.id);
-  if (places.error) return <ReadFailed op={op} error={places.error} />;
-  if (!whole) return <p>正在核对…</p>;
-  if (whole.items.length === 0) return <p>没有列出牵涉的地方。</p>;
+  // 重新核对没读成的，上一次的清单照旧摆着，两样都说。
+  const failed = error && (
+    <>
+      {whole && <p>没有核对成新的，下面是上一次读到的，可能已经变了。</p>}
+      <ReadFailed op={op} error={error} again={again} />
+    </>
+  );
+  if (!whole) return failed || <p>正在核对…</p>;
+  if (whole.items.length === 0) {
+    return failed || <p>没有列出牵涉的地方。</p>;
+  }
   return (
-    <ul aria-label="牵涉的地方" class="ai7-doc-affected">
-      {whole.items.map((one, nth) => (
-        <li key={nth}>
-          <strong>{AFFECTED[one.why]}</strong>
-          {one.then && (
-            <p>
-              当时：<q>{one.then}</q>
-            </p>
-          )}
-          {one.now && (
-            <p>
-              现在：<q>{one.now.quote}</q>
-              <button type="button" onClick={() => onJump(one.now!.at)}>
-                跳到原文
-              </button>
-            </p>
-          )}
-        </li>
-      ))}
-    </ul>
+    <>
+      {failed}
+      <ul aria-label="牵涉的地方" class="ai7-doc-affected">
+        {whole.items.map((one, nth) => (
+          <li key={nth}>
+            <strong>{AFFECTED[one.why]}</strong>
+            {one.then && (
+              <p>
+                当时：<q>{one.then}</q>
+              </p>
+            )}
+            {one.now && (
+              <p>
+                现在：<q>{one.now.quote}</q>
+                <button
+                  type="button"
+                  onClick={() => onJump(one.now!.at, one.now!.quote)}
+                >
+                  跳到原文
+                </button>
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

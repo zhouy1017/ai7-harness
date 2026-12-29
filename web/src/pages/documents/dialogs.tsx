@@ -12,7 +12,7 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import type { Wanted, Written } from "./desk";
+import type { Filling, Written } from "./desk";
 import { WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
@@ -166,24 +166,23 @@ export function ConfirmRevise({
   );
 }
 
+/** “新建”。填的放在桌上（`desk.ts`），这一页拆掉再装、切走再回来都还在。 */
 export function NewDocument({
   manuscript,
-  first,
+  filling,
+  onChange,
   onClose,
   onLeave,
   onStart,
 }: {
   manuscript: ManuscriptId;
-  /** 上回没有开始写的，照着再摆出来。 */
-  first: Written | undefined;
+  filling: Filling;
+  onChange: (filling: Filling) => void;
   onClose: () => void;
-  onLeave: (written: Written) => void;
+  onLeave: () => void;
   onStart: (written: Written, resend: AttemptId[]) => void;
 }) {
-  const [wanted, setWanted] = useState<Wanted>(
-    first?.wanted ?? { what: "press", audience: null, channel: "external" },
-  );
-  const [asked, setAsked] = useState(first?.asked ?? "");
+  const { wanted, asked, again } = filling;
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
   const check = useCheck(manuscript, {
@@ -194,20 +193,24 @@ export function NewDocument({
     asked: null,
   });
   return (
-    <Dialog
-      label="新建文档"
-      onClose={onClose}
-      onLeave={() => onLeave({ wanted, asked })}
-    >
-      {first && <p>上回没有开始写，填的都还在。</p>}
-      <WantedFields name="new" value={wanted} onChange={setWanted} />
+    <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
+      {again && <p>上回没有开始写，填的都还在。</p>}
+      <WantedFields
+        name="new"
+        value={wanted}
+        onChange={(wanted) => onChange({ ...filling, wanted })}
+      />
       <label>
         要求
         <textarea
+          // 填过的又摆出来，光标到这里，接着写。
+          autofocus={again || !!asked}
           rows={2}
           value={asked}
           placeholder="可以不写。比如：短一点"
-          onInput={(event) => setAsked(event.currentTarget.value)}
+          onInput={(event) =>
+            onChange({ ...filling, asked: event.currentTarget.value })
+          }
         />
       </label>
       {check.node}
@@ -219,10 +222,7 @@ export function NewDocument({
           type="button"
           class="primary"
           disabled={!check.ready}
-          onClick={() => {
-            onClose();
-            onStart({ wanted, asked: asked.trim() }, check.resend);
-          }}
+          onClick={() => onStart({ wanted, asked: asked.trim() }, check.resend)}
         >
           开始写
         </button>

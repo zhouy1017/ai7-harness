@@ -15,6 +15,7 @@ import type { BookPage } from "../../shell/routes";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { useSureWrite } from "../library/sureWrite";
+import { howItWent, taskNow } from "./check";
 import {
   CancelDialog,
   FillDialog,
@@ -34,6 +35,11 @@ const COUNTS = { name: "tasks.counts", params: { book: null } } as const;
  * 办完以后原处会换上别的按钮，下面的行也会挪上来，第二下点着的不是编辑看见的那个。
  */
 const SETTLE_MS = 600;
+
+const STARTED = "补查开始了，在“进行中”里看得到。";
+
+const EARLIER =
+  "要看的那个任务是更早做完的，这里还没有摆出来。点“已完成”下面的“显示更多”，往后翻就看得到。";
 
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
@@ -87,6 +93,8 @@ export function Page() {
   // 从别处点名过来的，翻到那一个；还没读到的，接着往后读。
   const wanted = route?.page === "tasks" && "task" in route && route.task;
   const found = useRef<object>(undefined);
+  /** 说过“在更早的里面”的那一次。 */
+  const earlier = useRef<object>(undefined);
   useEffect(() => {
     if (!wanted || !shown || found.current === route) return;
     const card = cardOf(wanted);
@@ -98,8 +106,18 @@ export function Page() {
       return;
     }
     // 只往后翻没完的两组：已完成的会越攒越多，不为找一个整个读一遍。
-    for (const { list, loadMore } of [lists.needs_editor, lists.running]) {
-      if (list?.more) loadMore();
+    const going = [lists.needs_editor, lists.running];
+    for (const { list, loadMore } of going) if (list?.more) loadMore();
+    const all = [...going, lists.finished].map(({ list }) => list);
+    // 各组都摆出来了还没有它：在更早做完的里面，说一声怎么找。
+    if (
+      all.every(Boolean) &&
+      !going.some(({ list }) => list!.more) &&
+      lists.finished.list!.more &&
+      earlier.current !== route
+    ) {
+      earlier.current = route!;
+      app.tell(EARLIER);
     }
   }, [route, shown, ...Object.values(lists).map(({ list }) => list)]);
 
@@ -108,11 +126,14 @@ export function Page() {
     for (const [group] of GROUPS) app.cache.check(pageOf(group));
   };
 
-  const write = async (task: TaskSummary, op: WriteOp) => {
+  /** 办一步。`one` 是在这个任务上改什么；没有的是照它另开一个（补查）。 */
+  const write = async (task: TaskSummary, op: WriteOp, one?: TaskChange) => {
     const id = task.task;
+    const name = `《${task.book_title}》的“${task.title}”`;
     if (acting.current.has(id)) return;
-    // 上一步还挂着“查一下结果”的话收走它：那一下是会写下去的，不能盖过新点的这一步。
-    sure.forget();
+    // 这个任务上一步还挂着“查一下结果”的话收走它：接着点了别的，那一步就不用再查。别的任务的留着。
+    const starting = op.name === "tasks.start";
+    if (!starting) sure.forget(`task ${id}`);
     acting.current.add(id);
     setBusy(new Set(acting.current));
     const index = GROUPS.map(([group]) =>
@@ -126,7 +147,27 @@ export function Page() {
       see_sends: () => setAsking({ what: "resend", task }),
     };
     await sure.write(op, {
-      done: () => {},
+      // 另开的那一个（补查）有自己的号：接着又点了什么，它开始了没有都还得查。
+      of: starting ? `start ${op.params.task}` : `task ${id}`,
+      done: () => {
+        if (starting) app.tell(STARTED);
+      },
+      check: async () => {
+        let found: true | string;
+        if (op.name === "tasks.start") {
+          found =
+            !!(await taskNow(app, task.book, op.params.task)) ||
+            "查过了，补查没有开始。要补查就再点一次。";
+        } else {
+          found = howItWent(one!, await taskNow(app, task.book, id));
+        }
+        return () => {
+          reread();
+          if (found !== true) app.tell(`${name}：${found}`);
+          else if (starting) app.tell(STARTED);
+        };
+      },
+      doubt: `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。`,
       failed: (caught) => {
         const { error } = toFailure(caught);
         const other =
@@ -142,7 +183,7 @@ export function Page() {
         });
         reread();
       },
-      unsure: `《${task.book_title}》的“${task.title}”：还不知道刚才那一步办成了没有。请看看任务现在怎么样，再决定。`,
+      unsure: `${name}：还不知道刚才那一步办成了没有。请看看任务现在怎么样，再决定。`,
     });
     acting.current.delete(id);
     setBusy(new Set(acting.current));
@@ -151,15 +192,11 @@ export function Page() {
     settled.current = window.setTimeout(() => setSettling(false), SETTLE_MS);
   };
 
-  const change = (task: TaskSummary, one: TaskChange) =>
-    write(task, {
-      name: "tasks.change",
-      params: {
-        manuscript: task.manuscript,
-        task: task.task,
-        change: one,
-      },
-    });
+  const change = (task: TaskSummary, one: TaskChange) => {
+    const { manuscript, task: id } = task;
+    const params = { manuscript, task: id, change: one };
+    return write(task, { name: "tasks.change", params }, one);
+  };
 
   const visit = (task: TaskSummary) =>
     void app.visit({ page: pageFor(task), book: task.book });
@@ -232,7 +269,7 @@ export function Page() {
         <ReadFailed op={COUNTS} error={counts.error} />
       )}
       {GROUPS.map(([group, label, empty]) => {
-        const { list, error, loadMore } = lists[group];
+        const { list, error, again, loadMore } = lists[group];
         return (
           <Group
             key={group}
@@ -245,7 +282,9 @@ export function Page() {
             offline={offline}
             failed={
               error &&
-              !offline && <ReadFailed op={pageOf(group)} error={error} />
+              !offline && (
+                <ReadFailed op={pageOf(group)} error={error} again={again} />
+              )
             }
           >
             {rowsOf(group).map((one) => (

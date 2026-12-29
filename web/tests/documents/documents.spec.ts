@@ -495,10 +495,12 @@ test("存版本没有回音：给查一下结果，不说存好了，也不自�
   await page.waitForTimeout(500);
   expect(await calls(page, "documents.save_version")).toHaveLength(1);
   await page.evaluate(() => window.fake.release("documents.save_version"));
+  // 原来断言用同一个写入号再交一次。第 245 条定了“查一下结果”只读不写：没存成的，由编辑自己再点。
   await check.click();
+  await expect(page.locator(".ai7-notice")).toContainText("没有存成版本");
+  expect(await calls(page, "documents.save_version")).toHaveLength(1);
+  await button(page, "存为版本").click();
   await expect(button(page, "第 3 版 · 版本")).toBeVisible();
-  const all = await calls(page, "documents.save_version");
-  expect(all[1]!.id).toBe(all[0]!.id);
 });
 
 /** 库整个换回了较早的样子：从备份恢复过。 */
@@ -816,7 +818,7 @@ test("“跳到原文”到稿件里那一处；重新装入以后，开着的�
   await button(page, "跳到原文").click();
   await expect
     .poll(() => page.evaluate(() => getSelection()?.toString()))
-    .toBe("河水比去");
+    .toBe("船要绕到对岸才能靠");
   await page.reload();
   await open(page);
   await expect(para(page)).toHaveValue("另一篇。");

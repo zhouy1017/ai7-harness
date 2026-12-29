@@ -4,33 +4,34 @@
 // 不进状态、缓存和本机存储。
 
 import type { JSX } from "preact";
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Account } from "../../generated/Account";
 import type { AccountId } from "../../generated/AccountId";
 import type { ConnectionReport } from "../../generated/ConnectionReport";
 import type { CredentialStatus } from "../../generated/CredentialStatus";
-import type { DataVersion } from "../../generated/DataVersion";
 import type { ModelTier } from "../../generated/ModelTier";
 import type { Provider } from "../../generated/Provider";
-import type { Route } from "../../generated/Route";
 import type { SecretText } from "../../generated/SecretText";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { Settings } from "../../generated/Settings";
 import { gapWords } from "../../features/why/words";
-import { useApp, useRead, useKept } from "../../shell/context";
+import { useApp, useKept, useRead } from "../../shell/context";
 import { errorText } from "../../shell/errorText";
 import { errorNotice } from "../../shell/nextStep";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
-import { toFailure } from "../../transport/host";
-import { randomId } from "../../transport/id";
-import { useSame } from "../knowledge/write";
-import { settingsChange, useWrite } from "./change";
+import type { Seen } from "../library/sheet";
+import {
+  type AccountForm,
+  type AccountText,
+  type AddForm,
+  type KeySlot,
+  type Panel,
+  settingsDesk,
+  statusOp,
+} from "./desk";
 import { Sends } from "./sends";
 import { BILLING, CHECK_ITEMS, PROBLEMS, providerName, TIERS } from "./words";
-
-const statusOp = (account: AccountId) =>
-  ({ name: "credential.status", params: { account } }) as const;
 
 const STATES: Record<CredentialStatus["state"], string> = {
   configured: "已配置（密钥已遮住，不再显示）",
@@ -41,9 +42,18 @@ const STATES: Record<CredentialStatus["state"], string> = {
 
 interface Loaded {
   settings: Settings;
-  version: DataVersion;
+  /** 连着是哪一版、哪个服务进程读给的。 */
+  seen: Seen<Settings>;
   providers: Provider[];
 }
+
+const useDesk = () => settingsDesk(useApp());
+const useReady = () => useStore(useApp().link).state === "ready";
+/** 正在拨开关、移除账号、去掉一档，或者没有接上。 */
+const useBusy = () => {
+  const ready = useReady();
+  return useStore(useDesk().busy) || !ready;
+};
 
 /** `part` 是画哪一段：模型和账号在最前，开发者开关在最后。 */
 export function ModelSettings({ part }: { part: "models" | "developer" }) {
@@ -58,10 +68,18 @@ export function ModelSettings({ part }: { part: "models" | "developer" }) {
     settings.value && providers.value
       ? {
           settings: settings.value,
-          version: settings.version!,
+          seen: {
+            value: settings.value,
+            version: settings.version,
+            epoch: settings.epoch,
+          },
           providers: providers.value.providers,
         }
       : undefined;
+  const desk = useDesk();
+  useLayoutEffect(() => {
+    if (loaded) desk.follow(loaded.seen);
+  }, [settings.value, settings.epoch]);
   return (
     <>
       {failed && part === "models" && (
@@ -80,19 +98,18 @@ export function ModelSettings({ part }: { part: "models" | "developer" }) {
   );
 }
 
-function Developer({ settings, version }: Loaded) {
-  const { write, busy } = useWrite();
+function Developer({ settings, seen }: Loaded) {
+  const desk = useDesk();
+  const label = "开发者模式";
   return (
     <>
       <section class="ai7-set" aria-label="其他">
         <h2>其他</h2>
         <Switch
-          label="开发者模式"
+          label={label}
           on={settings.developer}
-          busy={busy}
-          set={(on) =>
-            void write(settingsChange(version, [{ kind: "developer", on }]))
-          }
+          busy={useBusy()}
+          set={(on) => void desk.flip("developer", on, label, seen)}
         />
         <p>打开以后多出技术细节，任务的做法和结果不变。平时用不着。</p>
       </section>
@@ -101,12 +118,14 @@ function Developer({ settings, version }: Loaded) {
   );
 }
 
-function Tiers({ settings, version, providers }: Loaded) {
-  const [editing, setEditing] = useState<ModelTier>();
+function Tiers(loaded: Loaded) {
+  const { settings, providers } = loaded;
+  const desk = useDesk();
+  const editing = useStore(desk.editing);
   return (
     <section class="ai7-set" aria-label="高、中、低三档">
       <h2>高、中、低三档各用哪个</h2>
-      <p>按档位分配；两条通道之间不会自动换。</p>
+      <p>按档位分配；密钥和订阅之间不会自动换。</p>
       <div class="ai7-tiers">
         {settings.tiers.map(({ tier, route }) => {
           const account = settings.accounts.find(
@@ -119,7 +138,10 @@ function Tiers({ settings, version, providers }: Loaded) {
               type="button"
               class="ai7-tier"
               aria-expanded={editing === tier}
-              onClick={() => setEditing(editing === tier ? undefined : tier)}
+              onClick={() => {
+                desk.tier(tier).open(loaded.seen);
+                desk.editing.set(editing === tier ? undefined : tier);
+              }}
             >
               <strong>
                 {TIERS[tier].name} · {TIERS[tier].use}
@@ -143,16 +165,7 @@ function Tiers({ settings, version, providers }: Loaded) {
           );
         })}
       </div>
-      {editing && (
-        <Chooser
-          key={editing}
-          tier={editing}
-          settings={settings}
-          version={version}
-          providers={providers}
-          close={() => setEditing(undefined)}
-        />
-      )}
+      {editing && <Chooser key={editing} tier={editing} {...loaded} />}
     </section>
   );
 }
@@ -160,38 +173,39 @@ function Tiers({ settings, version, providers }: Loaded) {
 function Chooser({
   tier,
   settings,
-  version,
+  seen,
   providers,
-  close,
-}: Loaded & { tier: ModelTier; close: () => void }) {
-  const { write, busy } = useWrite();
-  const route = settings.tiers.find((one) => one.tier === tier)?.route;
-  const [account, setAccount] = useState(route?.account);
-  const [model, setModel] = useState(route?.model ?? "");
-  const [effort, setEffort] = useState(route?.effort ?? "");
+}: Loaded & { tier: ModelTier }) {
+  const desk = useDesk();
+  const choice = desk.tier(tier);
+  const { form } = choice;
+  useStore(form.draft);
+  const all = useStore(choice.all);
+  const said = useStore(form.said);
+  const saving = useStore(form.busy);
+  const busy = useBusy() || saving;
   const [old, setOld] = useState(false);
-  const [all, setAll] = useState(settings.tiers.every((one) => !one.route));
-  const chosen = settings.accounts.find((one) => one.id === account);
+  const now = settings.tiers.find((one) => one.tier === tier)?.route;
+  const { route } = choice;
+  const model = route?.model ?? "";
+  const chosen = settings.accounts.find((one) => one.id === route?.account);
   const provider = providers.find((one) => one.id === chosen?.provider);
   const listed = provider?.models.filter(
     (one) => old || !one.legacy || one.id === model,
   );
   const known = provider?.models.find((one) => one.id === model);
   const typed = !!provider && (provider.own_address || !provider.models.length);
-  const same = useSame([account, model, effort, all]);
 
-  function save(next: Route | null) {
-    const tiers = next && all ? settings.tiers.map((one) => one.tier) : [tier];
-    const unchanged = same();
-    void write(
-      settingsChange(
-        version,
-        tiers.map((one) => ({ kind: "bind_tier", tier: one, route: next })),
-      ),
-      // 存的途中又改了选的，不收走。
-      () => unchanged() && close(),
-    );
-  }
+  /** 换了模型，原来的思考强度它没有的就不留。 */
+  const setModel = (model: string) => {
+    const efforts = provider?.models.find((one) => one.id === model)?.efforts;
+    const effort = efforts?.includes(route!.effort!) ? route!.effort : null;
+    choice.pick({ ...route!, model, effort });
+  };
+  const close = () => desk.closeTier(tier);
+  const save = async () => {
+    if (await form.save()) close();
+  };
 
   return (
     <form
@@ -200,13 +214,8 @@ function Chooser({
       onSubmit={(event) => {
         event.preventDefault();
         if (!provider || !model.trim()) return;
-        save({
-          provider: provider.id,
-          track: provider.track,
-          account: chosen!.id,
-          model: model.trim(),
-          effort: known?.efforts.includes(effort) ? effort : null,
-        });
+        setModel(model);
+        void save();
       }}
     >
       <fieldset>
@@ -216,12 +225,16 @@ function Chooser({
             key={one.id}
             account={one}
             provider={providers.find((p) => p.id === one.provider)}
-            checked={one.id === account}
-            choose={() => {
-              setAccount(one.id);
-              setModel("");
-              setEffort("");
-            }}
+            checked={one.id === route?.account}
+            choose={({ id, track }) =>
+              choice.pick({
+                provider: id,
+                track,
+                account: one.id,
+                model: "",
+                effort: null,
+              })
+            }
           />
         ))}
         {!settings.accounts.length && <p>还没有接入账号，先在下面添加一个。</p>}
@@ -261,8 +274,13 @@ function Chooser({
         <label>
           思考强度
           <select
-            value={effort}
-            onChange={(event) => setEffort(event.currentTarget.value)}
+            value={route?.effort ?? ""}
+            onChange={(event) =>
+              choice.pick({
+                ...route!,
+                effort: event.currentTarget.value || null,
+              })
+            }
           >
             <option value="">默认</option>
             {known.efforts.map((one) => (
@@ -277,9 +295,14 @@ function Chooser({
         </p>
       )}
       <label>
-        <input type="checkbox" checked={all} onChange={() => setAll(!all)} />
+        <input
+          type="checkbox"
+          checked={all}
+          onChange={() => choice.setAll(!all)}
+        />
         三档都用这一条
       </label>
+      <Said said={said} />
       <button
         type="submit"
         class="primary"
@@ -287,15 +310,35 @@ function Chooser({
       >
         就用这个
       </button>
-      {route && (
-        <button type="button" disabled={busy} onClick={() => save(null)}>
+      {now && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void desk.unbind(tier, seen)}
+        >
           这一档不配了
         </button>
       )}
-      <button type="button" onClick={close}>
+      <button
+        type="button"
+        onClick={() => {
+          form.giveUp();
+          close();
+        }}
+      >
         取消
       </button>
     </form>
+  );
+}
+
+/** 表下面要说给编辑的一句。 */
+function Said({ said }: { said: string | undefined }) {
+  if (!said) return null;
+  return (
+    <p class="ai7-attention" role="alert">
+      {said}
+    </p>
   );
 }
 
@@ -308,7 +351,7 @@ function Line({
   account: Account;
   provider: Provider | undefined;
   checked: boolean;
-  choose: () => void;
+  choose: (provider: Provider) => void;
 }) {
   const direct = provider?.track === "direct";
   const { value } = useRead(direct ? statusOp(account.id) : undefined);
@@ -320,7 +363,7 @@ function Line({
         name="line"
         checked={checked}
         disabled={!usable && !checked}
-        onChange={choose}
+        onChange={() => provider && choose(provider)}
       />
       {account.name}
       {provider &&
@@ -334,25 +377,11 @@ function Line({
 
 function Accounts(loaded: Loaded) {
   const { settings, providers } = loaded;
-  const [search, setSearch] = useState("");
-  const [adding, setAdding] = useState<string>();
-  const [leftover, setLeftover] = useState<
-    { account: AccountId; error: ServiceError }[]
-  >([]);
-  const app = useApp();
-
-  async function dropKey(account: AccountId): Promise<void> {
-    let error: ServiceError | undefined;
-    try {
-      await app.client.act({ name: "credential.delete", params: { account } });
-    } catch (caught) {
-      error = toFailure(caught).error;
-    }
-    setLeftover((all) => [
-      ...all.filter((one) => one.account !== account),
-      ...(error ? [{ account, error }] : []),
-    ]);
-  }
+  const desk = useDesk();
+  const search = useStore(desk.search);
+  const adding = useStore(desk.adding);
+  const leftover = useStore(desk.leftover);
+  useStore(desk.panels);
 
   const wanted = search.trim().toLowerCase();
   const hit = (text: string) => text.toLowerCase().includes(wanted);
@@ -360,12 +389,15 @@ function Accounts(loaded: Loaded) {
     const mine = providers.filter((one) => one.track === track);
     const accounts = settings.accounts.flatMap((account) => {
       const provider = mine.find((one) => one.id === account.provider);
-      return provider && hit(`${account.name} ${providerName(provider)}`)
+      // 正填着的不收，填的（密钥也在内）收掉就没了。
+      return provider &&
+        (hit(`${account.name} ${providerName(provider)}`) ||
+          desk.inUse(account.id))
         ? [{ account, provider }]
         : [];
     });
     const rest = mine
-      .filter((one) => hit(providerName(one)))
+      .filter((one) => hit(providerName(one)) || adding.has(one.id))
       .sort((a, b) => Number(a.own_address) - Number(b.own_address));
     return (
       <section class="ai7-set" aria-label={title}>
@@ -377,7 +409,6 @@ function Accounts(loaded: Loaded) {
               key={account.id}
               account={account}
               provider={provider}
-              dropKey={dropKey}
               {...loaded}
             />
           ))}
@@ -391,7 +422,10 @@ function Accounts(loaded: Loaded) {
                   <span>
                     <strong>{providerName(provider)}</strong> {!has && "未配置"}
                   </span>
-                  <button type="button" onClick={() => setAdding(provider.id)}>
+                  <button
+                    type="button"
+                    onClick={() => desk.add(provider, loaded.seen)}
+                  >
                     {has ? "再加一个账号" : "添加"}
                   </button>
                 </div>
@@ -399,11 +433,10 @@ function Accounts(loaded: Loaded) {
                 {provider.terms && (
                   <p class="ai7-subdued">条款：{provider.terms}</p>
                 )}
-                {adding === provider.id && (
+                {adding.has(provider.id) && (
                   <AddAccount
-                    provider={provider}
-                    version={loaded.version}
-                    close={() => setAdding(undefined)}
+                    key={adding.get(provider.id)!.id}
+                    add={adding.get(provider.id)!}
                   />
                 )}
               </li>
@@ -422,17 +455,23 @@ function Accounts(loaded: Loaded) {
         <input
           type="search"
           value={search}
-          onInput={(event) => setSearch(event.currentTarget.value)}
+          onInput={(event) => desk.search.set(event.currentTarget.value)}
         />
       </label>
-      {leftover.map(({ account, error }) => (
-        <div key={account} class="ai7-panel">
-          <p>账号已经移除，它的密钥还没有删掉。</p>
-          <KeyProblem account={account} error={error} />
-          <button type="button" onClick={() => void dropKey(account)}>
+      {leftover.map((one) => (
+        <div key={one.account} class="ai7-panel">
+          <p>
+            账号“{one.name}”已经移除，它的密钥
+            {one.error ? "还没有删掉。" : "可能还留在系统的保险箱里。"}
+          </p>
+          {one.error && <KeyProblem account={one.account} error={one.error} />}
+          <button type="button" onClick={() => void desk.dropKey(one)}>
             再删一次密钥
           </button>
         </div>
+      ))}
+      {desk.strays(settings).map((one) => (
+        <EditAccount key={one.id} edit={one} />
       ))}
       {zone(
         "direct",
@@ -474,10 +513,11 @@ function KeyProblem({
   );
 }
 
-/** 密码框。`take` 读出来的同时把框换成新的。 */
-function useSecret() {
+/** 密码框。`take` 读出来的同时把框换成新的。框里有没有字记在 `slot` 上，字不记。 */
+function useSecret(slot: KeySlot) {
   const input = useRef<HTMLInputElement>(null);
   const [turn, setTurn] = useState(0);
+  const filled = () => !!input.current?.value.trim();
   const field = (label: string): JSX.Element => (
     <label>
       {label}
@@ -487,10 +527,10 @@ function useSecret() {
         type="password"
         autocomplete="new-password"
         spellcheck={false}
+        onInput={() => slot.type(filled())}
       />
     </label>
   );
-  const filled = () => !!input.current?.value.trim();
   const take = (): SecretText | undefined => {
     const element = input.current;
     const secret = element?.value.trim();
@@ -502,126 +542,85 @@ function useSecret() {
   return { field, filled, take, focus: () => input.current?.focus() };
 }
 
-function AddAccount({
-  provider,
-  version,
-  close,
-}: {
-  provider: Provider;
-  version: DataVersion;
-  close: () => void;
-}) {
-  const app = useApp();
-  const { write, busy } = useWrite();
-  const secret = useSecret();
-  const [id] = useState(() => randomId<AccountId>());
-  const [name, setName] = useState(providerName(provider));
-  const [address, setAddress] = useState("");
-  const [sure, setSure] = useState(false);
-  const [missing, setMissing] = useState("");
-  // 账号存上以后交密钥：正在交，或者没办成。
-  const [keyed, setKeyed] = useState<"sending" | ServiceError>();
-  /** 账号存上了，名字或地址后来又改过。 */
-  const [later, setLater] = useState(false);
-  const same = useSame([name, address]);
+function AddAccount({ add }: { add: AddForm }) {
+  const { form, provider, key } = add;
+  const secret = useSecret(key);
+  const draft = useStore(form.draft);
+  const said = useStore(form.said);
+  const sure = useStore(add.sure);
+  const missing = useStore(add.missing);
+  const later = useStore(add.later);
+  const ready = useReady();
+  const busy = useStore(form.busy) || !ready;
+  // 刚存成、正要交密钥的那一下，框还得在。
+  const last = useRef(draft);
+  if (draft) last.current = draft;
+  const { typed, from } = last.current!;
   const direct = provider.track === "direct";
 
-  function submit(event: Event) {
-    event.preventDefault();
-    const lack = !name.trim()
-      ? "给这个账号起个名字。"
-      : provider.own_address && !address.trim()
-        ? "先填接口地址。"
-        : provider.own_address && !sure
-          ? "先确认密钥只发到这个地址。"
-          : direct && !secret.filled()
-            ? "先把密钥贴进来。"
-            : "";
-    setMissing(lack);
-    if (lack) return;
-    const account: Account = {
-      id,
-      name: name.trim(),
-      provider: provider.id,
-      address: provider.own_address ? address.trim() : null,
-    };
-    setLater(false);
-    const unchanged = same();
-    void write(
-      settingsChange(version, [{ kind: "save_account", account }]),
-      async () => {
-        // 存的途中又改过的，表单留着，密钥等下一次一起交。
-        if (!unchanged()) return setLater(true);
-        const key = secret.take();
-        if (!key) return close();
-        setKeyed("sending");
-        try {
-          await app.client.act({
-            name: "credential.write",
-            params: { account: id, secret: key },
-          });
-          close();
-        } catch (caught) {
-          setKeyed(toFailure(caught).error);
-        }
-        app.cache.check(statusOp(id));
-      },
-    );
-  }
-
-  if (keyed) {
-    return (
-      <div class="ai7-panel">
-        {keyed === "sending" ? (
-          <p>账号存好了，正在存密钥…</p>
-        ) : (
-          <>
-            <p>账号存好了。密钥要再填的话，在这个账号那一行重新贴一次。</p>
-            <KeyProblem account={id} error={keyed} />
-            <button type="button" onClick={close}>
-              知道了
-            </button>
-          </>
-        )}
-      </div>
-    );
-  }
-
   return (
-    <form class="ai7-panel" autocomplete="off" onSubmit={submit}>
-      <label>
-        账号名字
-        <input
-          value={name}
-          onInput={(event) => setName(event.currentTarget.value)}
-        />
-      </label>
-      {provider.own_address && (
-        <Address
-          address={address}
-          setAddress={(next) => {
-            setAddress(next);
-            setSure(false);
-          }}
-          sure={sure}
-          setSure={setSure}
-        />
-      )}
+    <form
+      class="ai7-panel"
+      autocomplete="off"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (draft) void add.submit(secret.filled, secret.take);
+      }}
+    >
+      <Fields edit={add} typed={typed} there={from} sure={sure} />
       {direct && secret.field(`${providerName(provider)}的密钥`)}
       {missing && <p class="ai7-attention">{missing}</p>}
+      <Said said={said} />
       {later && (
         <p class="ai7-attention">
-          账号按刚才那一份存好了，后来改的还没有存。再点一次“保存账号”
-          {direct && "，密钥这时一起交"}。
+          {form.draft.unstored
+            ? "账号按刚才那一份存好了，后来改的还没有存。"
+            : "账号存好了，密钥还没有交。"}
+          再点一次“保存账号”{direct && "，密钥这时一起交"}。
         </p>
       )}
       <button type="submit" class="primary" disabled={busy}>
         保存账号
       </button>
-      <button type="button" onClick={close}>
+      <button type="button" onClick={() => add.giveUp()}>
         取消
       </button>
     </form>
+  );
+}
+
+/** 账号的名字和地址。 */
+function Fields({
+  edit,
+  typed,
+  there,
+  sure,
+}: {
+  edit: AccountForm;
+  typed: AccountText;
+  there: Seen<AccountText>;
+  sure: boolean;
+}) {
+  return (
+    <>
+      <label>
+        账号名字
+        <input
+          value={typed.name}
+          onInput={(event) =>
+            edit.form.change({ name: event.currentTarget.value }, there)
+          }
+        />
+      </label>
+      {edit.provider.own_address && (
+        <Address
+          address={typed.address}
+          setAddress={(next) => edit.setAddress(next, there)}
+          sure={sure}
+          setSure={(next) => edit.sure.set(next)}
+        />
+      )}
+    </>
   );
 }
 
@@ -658,21 +657,26 @@ function AccountRow({
   account,
   provider,
   settings,
-  version,
-  dropKey,
+  seen,
 }: Loaded & {
   account: Account;
   provider: Provider;
-  dropKey: (account: AccountId) => Promise<void>;
 }) {
-  const { write, busy, ready } = useWrite();
+  const desk = useDesk();
+  const busy = useBusy();
+  const ready = useReady();
   const direct = provider.track === "direct";
   const status = useRead(direct ? statusOp(account.id) : undefined);
-  const [panel, setPanel] = useState<"key" | "edit" | "remove" | "used">();
+  useStore(desk.panels);
+  const isOpen = (panel: Panel) => desk.isOpen(account.id, panel);
+  const open = (panel: Panel) => desk.toggle(account.id, panel, true);
   const used = settings.tiers.filter(
     (one) => one.route?.account === account.id,
   );
   const state = status.value?.state;
+  const has = state === "configured" || state === "unreadable";
+  const edit = desk.account(account, provider);
+  const key = desk.key(account.id, () => account.name);
 
   return (
     <li aria-label={account.name}>
@@ -683,18 +687,29 @@ function AccountRow({
           {state && ` · ${STATES[state]}`}
         </span>
         {direct && (
-          <button type="button" onClick={() => setPanel("key")}>
-            {state === "configured" || state === "unreadable"
-              ? "换密钥"
-              : "填写密钥"}
+          <button
+            type="button"
+            disabled={!state}
+            title={state ? undefined : "还没有读到密钥现在的情况"}
+            onClick={() => open("key")}
+          >
+            {has || !state ? "换密钥" : "填写密钥"}
           </button>
         )}
-        <button type="button" onClick={() => setPanel("edit")}>
+        <button
+          type="button"
+          onClick={() =>
+            edit.open({
+              ...seen,
+              value: { name: account.name, address: account.address ?? "" },
+            })
+          }
+        >
           {provider.own_address ? "改名字和地址" : "改名字"}
         </button>
         <button
           type="button"
-          onClick={() => setPanel(used.length ? "used" : "remove")}
+          onClick={() => open(used.length ? "used" : "remove")}
         >
           移除
         </button>
@@ -715,28 +730,22 @@ function AccountRow({
           ).join("")}
         </p>
       )}
-      {panel === "key" && (
-        <KeyForm
-          account={account.id}
-          replace={state === "configured" || state === "unreadable"}
-          close={() => setPanel(undefined)}
+      {direct && (
+        <KeyPart
+          slot={key}
+          replace={has}
+          open={isOpen("key")}
+          close={() => desk.toggle(account.id, "key", false)}
         />
       )}
-      {panel === "edit" && (
-        <EditAccount
-          account={account}
-          provider={provider}
-          version={version}
-          close={() => setPanel(undefined)}
-        />
-      )}
-      {panel === "used" && (
+      <EditAccount edit={edit} />
+      {isOpen("used") && !!used.length && (
         <p class="ai7-attention">
           {used.map((one) => TIERS[one.tier].name).join("、")}
           正在用它。先在上面把这几档换成别的，再移除。
         </p>
       )}
-      {panel === "remove" && (
+      {isOpen("remove") && !used.length && (
         <div class="ai7-panel">
           <p>
             移除“{account.name}
@@ -745,24 +754,17 @@ function AccountRow({
           <button
             type="button"
             disabled={busy}
-            onClick={() =>
-              void write(
-                settingsChange(version, [
-                  { kind: "remove_account", account: account.id },
-                ]),
-                () => (direct ? dropKey(account.id) : undefined),
-              )
-            }
+            onClick={() => void desk.remove(account, direct, seen)}
           >
             确认移除
           </button>
-          <button type="button" onClick={() => setPanel(undefined)}>
+          <button type="button" onClick={() => desk.keep(account.id)}>
             取消
           </button>
         </div>
       )}
       <Test
-        key={panel === "key" ? "changing" : "steady"}
+        key={isOpen("key") ? "changing" : "steady"}
         account={account}
         provider={provider}
         model={used[0]?.route?.model ?? null}
@@ -772,144 +774,119 @@ function AccountRow({
   );
 }
 
+/** 一个账号的密钥：填的框，和交出去以后怎么样了。框收起来了，没存上也照样说。 */
+function KeyPart({
+  slot,
+  replace,
+  open,
+  close,
+}: {
+  slot: KeySlot;
+  replace: boolean;
+  open: boolean;
+  close: () => void;
+}) {
+  const state = useStore(slot.state);
+  return (
+    <>
+      {open && <KeyForm slot={slot} replace={replace} close={close} />}
+      {state === "sending" && !open && (
+        <p>{slot.fresh && "账号存好了，"}正在存密钥…</p>
+      )}
+      {typeof state === "object" && (
+        <>
+          <KeyProblem account={slot.account} error={state} />
+          <p>
+            {slot.fresh && "账号存好了。"}
+            密钥没有留在页面里，要再试就重新贴一次。
+            {!open && (
+              <button type="button" onClick={slot.seen}>
+                知道了
+              </button>
+            )}
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
 function KeyForm({
-  account,
+  slot,
   replace,
   close,
 }: {
-  account: AccountId;
+  slot: KeySlot;
   replace: boolean;
   close: () => void;
 }) {
-  const app = useApp();
-  const secret = useSecret();
+  const secret = useSecret(slot);
   // 没接上时不收：收了也交不出去，还得重新贴。
-  const ready = useStore(app.link).state === "ready";
-  const [state, setState] = useState<"idle" | "sending" | ServiceError>("idle");
-  const [swap, setSwap] = useState(replace);
-  /** 上一把存上了，框里又有了没交的。 */
-  const [kept, setKept] = useState(false);
-  const same = useSame(account);
+  const ready = useReady();
+  const sending = useStore(slot.state) === "sending";
+  const kept = useStore(slot.kept);
+  const [had] = useState(replace);
+  const swap = slot.swap ?? had;
+  // 交着的时候点了取消、又开了一张的，晚到的回话不收走新的这一张。
+  const gone = useRef(false);
+  useLayoutEffect(() => () => void (gone.current = true), []);
 
   async function submit(event: Event): Promise<void> {
     event.preventDefault();
-    if (state === "sending") return;
+    if (sending) return;
     const key = secret.take();
     if (!key) return secret.focus();
-    setState("sending");
-    setKept(false);
-    const here = same();
-    try {
-      await app.client.act({
-        name: swap ? "credential.replace" : "credential.write",
-        params: { account, secret: key },
-      });
-      app.cache.check(statusOp(account));
-      if (secret.filled()) {
-        // 存的途中又贴了一把：框不收走。
-        setState("idle");
-        setSwap(true);
-        setKept(true);
-      } else if (here()) close();
-    } catch (caught) {
-      const { error } = toFailure(caught);
-      setState(error);
-      if (error.next === "use_replace") setSwap(true);
-      app.cache.check(statusOp(account));
-    }
+    if ((await slot.send(key, swap)) && !gone.current) close();
   }
 
   return (
     <form class="ai7-panel" autocomplete="off" onSubmit={submit}>
       {secret.field(swap ? "新的密钥" : "密钥")}
       {kept && <p>刚才那一把存好了。框里后来填的还没有存。</p>}
-      {typeof state === "object" && (
-        <>
-          <KeyProblem account={account} error={state} />
-          <p>密钥没有留在页面里，要再试就重新贴一次。</p>
-        </>
-      )}
-      <button
-        type="submit"
-        class="primary"
-        disabled={!ready || state === "sending"}
-      >
+      <button type="submit" class="primary" disabled={!ready || sending}>
         保存密钥
       </button>
-      <button type="button" onClick={close}>
+      <button
+        type="button"
+        onClick={() => {
+          // 已经交出去的还在路上，登记着等它回话。
+          if (!sending) slot.type(false);
+          close();
+        }}
+      >
         取消
       </button>
     </form>
   );
 }
 
-function EditAccount({
-  account,
-  provider,
-  version,
-  close,
-}: {
-  account: Account;
-  provider: Provider;
-  version: DataVersion;
-  close: () => void;
-}) {
-  const { write, busy } = useWrite();
-  const [name, setName] = useState(account.name);
-  const [address, setAddress] = useState(account.address ?? "");
-  const [sure, setSure] = useState(true);
-  const same = useSame([name, address]);
+/** 改一个账号。没有打开时什么也不摆。 */
+function EditAccount({ edit }: { edit: AccountForm }) {
+  const { form, provider } = edit;
+  const draft = useStore(form.draft);
+  const said = useStore(form.said);
+  const sure = useStore(edit.sure);
+  const ready = useReady();
+  const busy = useStore(form.busy) || !ready;
+  if (!draft) return null;
+  const { typed, from } = draft;
+  const lack =
+    !typed.name.trim() ||
+    (provider.own_address && (!sure || !typed.address.trim()));
   return (
     <form
       class="ai7-panel"
       onSubmit={(event) => {
         event.preventDefault();
-        const unchanged = same();
-        void write(
-          settingsChange(version, [
-            {
-              kind: "save_account",
-              account: {
-                ...account,
-                name: name.trim(),
-                address: provider.own_address ? address.trim() : null,
-              },
-            },
-          ]),
-          () => unchanged() && close(),
-        );
+        if (!lack) void form.save();
       }}
     >
-      <label>
-        账号名字
-        <input
-          value={name}
-          onInput={(event) => setName(event.currentTarget.value)}
-        />
-      </label>
-      {provider.own_address && (
-        <Address
-          address={address}
-          setAddress={(next) => {
-            setAddress(next);
-            setSure(next === account.address);
-          }}
-          sure={sure}
-          setSure={setSure}
-        />
-      )}
-      <button
-        type="submit"
-        class="primary"
-        disabled={
-          busy ||
-          !name.trim() ||
-          (provider.own_address && (!sure || !address.trim()))
-        }
-      >
+      <Fields edit={edit} typed={typed} there={from} sure={sure} />
+      <Said said={said} />
+      <button type="submit" class="primary" disabled={busy || lack}>
         保存账号
       </button>
-      <button type="button" onClick={close}>
+      <button type="button" onClick={form.giveUp}>
         取消
       </button>
     </form>
@@ -982,51 +959,57 @@ function Test({
   );
 }
 
-function Switches({ settings, version }: Loaded) {
-  const { write, busy } = useWrite();
-  const [proxy, setProxy] = useState<string>();
-  const shown = proxy ?? settings.proxy ?? "";
+function Switches({ settings, seen }: Loaded) {
+  const desk = useDesk();
+  const { proxy } = desk;
+  const busy = useBusy();
+  const ready = useReady();
+  const draft = useStore(proxy.draft);
+  const said = useStore(proxy.said);
+  const saving = useStore(proxy.busy) || !ready;
+  const there = { ...seen, value: { address: settings.proxy ?? "" } };
+  const label = "时段额度用完后，到点自动继续";
   return (
     <section class="ai7-set" aria-label="额度和代理">
       <h2>额度用完以后</h2>
       <Switch
-        label="时段额度用完后，到点自动继续"
+        label={label}
         on={settings.auto_continue}
         busy={busy}
-        set={(on) =>
-          void write(settingsChange(version, [{ kind: "auto_continue", on }]))
-        }
+        set={(on) => void desk.flip("auto_continue", on, label, seen)}
       />
       <form
         class="ai7-panel"
         onSubmit={(event) => {
           event.preventDefault();
-          void write(
-            settingsChange(version, [
-              { kind: "proxy", address: shown.trim() || null },
-            ]),
-            // 存的途中接着写的留着。
-            () => setProxy((now) => (now === proxy ? undefined : now)),
-          );
+          void proxy.save();
         }}
       >
         <label>
           本机代理（只用于发给模型和搜索，留空是不用）
           <input
-            value={shown}
+            value={(draft?.typed ?? there.value).address}
             placeholder="http://127.0.0.1:7890"
-            onInput={(event) => setProxy(event.currentTarget.value)}
+            onInput={(event) =>
+              proxy.change({ address: event.currentTarget.value }, there)
+            }
           />
         </label>
-        <button type="submit" disabled={busy}>
+        <Said said={said} />
+        <button type="submit" disabled={saving || !draft}>
           保存代理
         </button>
+        {draft && (
+          <button type="button" onClick={proxy.giveUp}>
+            不改了
+          </button>
+        )}
       </form>
     </section>
   );
 }
 
-/** 开关照读到的样子摆：点下去先不动，存上了跟着变。 */
+/** 开关照读到的样子摆：点下去先不动，存上了跟着变。正忙着时不真的关掉它：键盘拨的，焦点还要留在上面。 */
 export function Switch({
   label,
   on,
@@ -1044,10 +1027,10 @@ export function Switch({
         type="checkbox"
         role="switch"
         checked={on}
-        disabled={busy}
+        aria-disabled={busy}
         onClick={(event) => {
           event.preventDefault();
-          set(!on);
+          if (!busy) set(!on);
         }}
       />
       {label}
