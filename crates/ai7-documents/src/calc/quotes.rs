@@ -23,59 +23,50 @@ pub struct Filled {
     pub(crate) dropped_at: Option<usize>,
     pub(crate) unverified_at: Option<usize>,
     pub(crate) needs_placeholder: bool,
+    /// 保留左右引号，以便只跳过核实过的原话，不跳过同样措辞的正文。
+    pub(crate) verified_literals: Vec<String>,
 }
 
 /// 【初值】不超过这个字数、又不是引出一句话的短引号，可以是概念名。
 const CONCEPT_LENGTH: usize = 8;
-/// 【初值】在核查共用的说话词和排除表之外，补起草时常见的写法。
-const EXTRA_SPEECH: &[&str] = &[
-    "道",
-    "回答",
-    "说过",
-    "补充",
-    "指出",
-    "感叹",
-    "告诉我",
-    "承认",
-    "坦白",
-    "回应",
-    "吼",
-    "叹",
-    "说着",
-    "原话是",
-];
-const NON_SPEECH: &[&str] = &[
-    "知道", "报道", "味道", "道路", "渠道", "轨道", "隧道", "街道", "公道", "难道", "指导", "地道",
-];
-
-fn speech(prefix: &str) -> bool {
-    crate::check::SAYS
-        .iter()
-        .chain(EXTRA_SPEECH)
-        .any(|word| prefix.ends_with(word))
-        && !crate::check::NOT_SAYS
-            .iter()
-            .chain(NON_SPEECH)
-            .any(|word| prefix.ends_with(word))
-}
-
+// 只看引号两侧的标点和句式，不按上下文里的词猜说话意图。
 fn concept(before: &str, said: &str, after: &str) -> bool {
-    let separator =
-        |c: char| c.is_whitespace() || matches!(c, ':' | '：' | ',' | '，' | '—' | '–' | '-');
-    let prefix = before.trim_end_matches(|c| closing(c).is_some() || separator(c));
-    let tail = after.trim_start_matches(|c| closes_only(c) || closing(c).is_some() || separator(c));
-    let speaker = tail
-        .split(|c: char| !c.is_alphanumeric())
-        .next()
-        .unwrap_or_default();
-    !(speech(prefix)
-        || (speaker.chars().count() <= crate::check::limits::SAID_WITHIN && speech(speaker)))
-        && !said.contains(['，', ',', '。', '！', '!', '？', '?', '…', '；', ';'])
-        && !said.char_indices().any(|(i, c)| {
+    if said.contains(['，', ',', '。', '！', '!', '？', '?', '…', '；', ';'])
+        || said.char_indices().any(|(i, c)| {
             c == '.'
                 && !(said[..i].ends_with(|c: char| c.is_ascii_digit())
                     && said[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
         })
+    {
+        return false;
+    }
+    let verbs = ['说', '道', '问', '答', '喊'];
+    let prefix = before.trim_end_matches(|c| closing(c).is_some()).trim_end();
+    if prefix
+        .strip_suffix(['：', ':', '，', ','])
+        .is_some_and(|s| s.trim_end().ends_with(verbs))
+    {
+        return false;
+    }
+    let tail = after
+        .trim_start_matches(|c| closes_only(c) || closing(c).is_some())
+        .trim_start();
+    if let Some(s) = tail.strip_prefix(['，', ',']) {
+        let s = s.trim_start();
+        let end = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+        let (speaker, rest) = s.split_at(end);
+        if speaker
+            .strip_suffix(verbs)
+            .is_some_and(|name| !name.is_empty())
+            && (rest.trim().is_empty()
+                || rest
+                    .trim_start()
+                    .starts_with(['。', '！', '？', '!', '?', '.', '…']))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// 原话在核对稿里的记号。用私用区的字，模型写的里面先去掉。
@@ -594,6 +585,7 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
     }
 
     let mut unverified = Vec::new();
+    let mut verified_literals = Vec::new();
     let mut review = Vec::new();
     for span in quoted_spans(&marked) {
         if !span.contains(char::is_alphanumeric) {
@@ -612,6 +604,14 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
+        if known
+            && !matches!(policy, Policy::Legacy)
+            && let Some(open) = marked[..start].chars().next_back()
+            && let Some(close) = marked[start + span.len()..].chars().next()
+            && closing(open).is_some_and(|ends| ends.contains(&close))
+        {
+            verified_literals.push(format!("{open}{said}{close}"));
+        }
         if !matches!(policy, Policy::Legacy) && said.chars().count() <= CONCEPT_LENGTH {
             if known {
                 continue;
@@ -640,5 +640,6 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
         dropped_at,
         unverified_at,
         needs_placeholder,
+        verified_literals,
     }
 }

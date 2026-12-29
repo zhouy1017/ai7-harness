@@ -34,6 +34,14 @@ pub fn comment_sections(
     now: &Scored,
 ) -> BTreeSet<String> {
     let mut wanted = calc::affected(&old.body, relies, changes);
+    for section in &old.body.sections {
+        if section.set_by != SetBy::Editor
+            && let Some(mut on) = relies.get(&section.key).cloned()
+            && !super::publication::normalize_relies(&mut on, now)
+        {
+            wanted.insert(section.key.clone());
+        }
+    }
     if changes.conclusion {
         for section in &old.body.sections {
             if section.set_by != SetBy::Editor
@@ -64,7 +72,14 @@ pub fn rewrite_comments(
 ) -> PreparedDraft {
     let changes = calc::changed(&before.sheet, &now.sheet);
     let wanted = comment_sections(old, relies, &changes, now);
-    reply.changed_items = Some(changes.items);
+    // 已撤销的项会影响旧节，但新方案里不可能再为它写一条评语。
+    reply.changed_items = Some(
+        changes
+            .items
+            .into_iter()
+            .filter(|key| now.sheet.items.iter().any(|item| item.key == *key))
+            .collect(),
+    );
     reply.relies.retain(|key, _| wanted.contains(key));
     splice(old, &wanted, &mut reply);
     for (key, on) in relies {
@@ -104,6 +119,10 @@ fn splice(old: &Draft, wanted: &BTreeSet<String>, reply: &mut PreparedDraft) {
         .collect();
     reply.relies.retain(|key, _| !reply.retained.contains(key));
     reply.retry.extend(spliced.missing);
+    // 局部改稿从不替换旧标题，也不沿用本次答复里未采用的标题问题。
+    reply.title_by = SetBy::Editor;
+    reply.retry_title = false;
+    reply.notices.retain(|n| n.section != "标题");
     reply.draft = Draft {
         title: old.title.clone(),
         body: spliced.body,
@@ -236,8 +255,13 @@ pub(super) fn check_coverage(reply: &mut PreparedDraft) {
     if reply.read_through {
         return;
     }
-    if !calc::absence_claims(&reply.draft.title, false).is_empty() {
-        reply.retry_title = true;
+    for line in calc::absence_claims(&reply.draft.title, false) {
+        reply.notices.push(Notice::new(
+            "标题",
+            &line,
+            "未通读，不能断言全书没有，未复核",
+        ));
+        reply.retry_title |= reply.title_by != SetBy::Editor;
     }
     for section in &reply.draft.body.sections {
         for line in super::writing::section_passages(section)

@@ -143,6 +143,7 @@ pub struct PreparedDraft {
     pub(super) retry: Vec<String>,
     pub(super) retry_title: bool,
     pub(super) title_by: SetBy,
+    pub(super) verified_literals: BTreeSet<String>,
     pub(super) read_through: bool,
 }
 
@@ -167,23 +168,42 @@ impl PreparedDraft {
         let mut retry = Vec::new();
         let mut keys = BTreeSet::new();
         let source = Source::new(shown);
+        let mut verified_literals = BTreeSet::new();
         for section in &mut draft.body.sections {
             if section.key.is_empty() || !keys.insert(section.key.clone()) {
                 retry.push(section.key.clone());
             }
-            if !verify_section(section, &source, &mut notices) && section.set_by != SetBy::Editor {
+            let editor = section.set_by == SetBy::Editor;
+            if !verify_section(
+                section,
+                &source,
+                &mut notices,
+                editor,
+                &mut verified_literals,
+            ) && !editor
+            {
                 retry.push(section.key.clone());
             }
         }
         check_findings(&mut draft, &mut retry, &mut notices);
-        let retry_title = draft.title.trim().is_empty()
-            || (!verify_words("标题", &draft.title, &source, &mut notices)
-                && title_by != SetBy::Editor);
+        let retry_title = if draft.title.trim().is_empty() {
+            notices.push(Notice::new("标题", "", "标题为空，请补写标题"));
+            true
+        } else {
+            !verify_words(
+                "标题",
+                &draft.title,
+                &source,
+                &mut notices,
+                &mut verified_literals,
+            ) && title_by != SetBy::Editor
+        };
         let mut prepared = Self {
             draft,
             retry,
             retry_title,
             title_by,
+            verified_literals,
             read_through,
             notices,
             retained: BTreeSet::new(),
@@ -215,6 +235,10 @@ pub(super) fn check_findings(
     let mut places = BTreeMap::<FindingId, Vec<usize>>::new();
     let mut conflicts = BTreeSet::new();
     for (index, section) in draft.body.sections.iter_mut().enumerate() {
+        // 程序补排的漏列项会在归并时扣掉新认领的编号，不参与作者之间的查重。
+        if super::scan::is_other(section) {
+            continue;
+        }
         let mut ids = BTreeSet::new();
         for block in &section.blocks {
             if let Block::Item { finding, .. } = block
@@ -271,8 +295,15 @@ pub(super) fn check_findings(
     }
 }
 
-fn verify_words(key: &str, text: &str, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
+fn verify_words(
+    key: &str,
+    text: &str,
+    source: &Source<'_>,
+    notices: &mut Vec<Notice>,
+    verified: &mut BTreeSet<String>,
+) -> bool {
     let filled = source.assembled(text);
+    verified.extend(filled.verified_literals.iter().cloned());
     if let Some((line, reason)) = quote_issue(key, text, &filled, notices) {
         notices.push(Notice::new(key, line, reason));
         return false;
@@ -284,7 +315,13 @@ fn verify_words(key: &str, text: &str, source: &Source<'_>, notices: &mut Vec<No
     true
 }
 
-fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
+fn verify_section(
+    section: &mut Section,
+    source: &Source<'_>,
+    notices: &mut Vec<Notice>,
+    editor: bool,
+    literals: &mut BTreeSet<String>,
+) -> bool {
     let key = &section.key;
     let mut ok = true;
     let mut unverified = Vec::new();
@@ -339,14 +376,20 @@ fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<
             valid
         });
         for child in &mut entry.merged {
-            ok &= verify_section(child, source, notices);
+            ok &= verify_section(
+                child,
+                source,
+                notices,
+                editor || child.set_by == SetBy::Editor,
+                literals,
+            );
         }
     }
-    if section.set_by == SetBy::Editor {
+    if editor {
         keep_unverified(section, unverified);
     }
     for passage in visible_words(section) {
-        ok &= verify_words(&section.key, passage.text, source, notices);
+        ok &= verify_words(&section.key, passage.text, source, notices, literals);
     }
     ok
 }
@@ -357,11 +400,10 @@ pub(super) fn keep_unverified(
     quotes: Vec<ai7_protocol::work::standard::Quoted>,
 ) {
     for q in quotes {
-        if !section
-            .blocks
-            .iter()
-            .any(|b| matches!(b,Block::Quote{verified:false,text,..} if text==&q.quote))
-        {
+        if !section.blocks.iter().any(|b| {
+            matches!(b,Block::Quote{verified:false,text,..} if text==&q.quote)
+                || matches!(b,Block::Paragraph{text} if text.contains(&q.quote))
+        }) {
             section.blocks.push(Block::Quote {
                 text: q.quote,
                 at: None,
@@ -404,9 +446,9 @@ pub(super) fn quote_issue<'a>(
         Some((
             sentence(at),
             if filled.needs_placeholder {
-                "请改用引文占位"
+                "请改用引文占位，不是引原话就去掉引号"
             } else {
-                "稿件里找不到这句话，请核对引文"
+                "稿件里找不到这句话，请核对引文，不是引原话就去掉引号"
             },
         ))
     } else {
@@ -421,10 +463,12 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
     let mut keys = BTreeSet::new();
     let mut relies = BTreeMap::new();
     let mut notices = Vec::new();
+    let mut verified_literals = BTreeSet::new();
     let mut check = |key: &str, text: &str| {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = normalized.as_str();
         let filled = source.fill(text);
+        verified_literals.extend(filled.verified_literals.iter().cloned());
         let reason = quote_issue(key, text, &filled, &mut notices).or_else(|| {
             (!calc::absence_claims(&filled.text, read_through).is_empty())
                 .then_some((text, "没有通读完，不能断言全书没有"))
@@ -500,6 +544,9 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
     }
     let title = check("标题", &reply.title).filter(|one| !one.text.trim().is_empty());
     let retry_title = title.is_none();
+    if retry_title && !notices.iter().any(|n| n.section == "标题") {
+        notices.push(Notice::new("标题", "", "标题为空，请补写标题"));
+    }
     PreparedDraft {
         retained: BTreeSet::new(),
         draft: Draft {
@@ -509,6 +556,7 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
         retry,
         retry_title,
         title_by: SetBy::Ai7,
+        verified_literals,
         read_through,
         relies,
         comments,
@@ -681,7 +729,13 @@ pub fn screen_draft(draft: &Draft, context: ReviewContext<'_>) -> check::Report 
 /// 第二项只在程序原本查全、仅因揭底章或人物表不完整才降为部分核查时成立。
 pub(super) fn screened(draft: &Draft, context: ReviewContext<'_>) -> (check::Report, bool) {
     let passages = passages(draft);
-    let extracted = context.people.is_some();
+    // 人物表声称无人却又按人物列了谜底，不能据此认定人名和泄底均已查全。
+    let extracted = context.people.is_some_and(|people| {
+        !people.is_empty()
+            || !context
+                .secrets
+                .is_some_and(|secrets| secrets.list.iter().any(|s| !s.who.is_empty()))
+    });
     let context = check::Article {
         channel: context.channel,
         passages: &passages,
@@ -749,6 +803,16 @@ pub(super) fn screened(draft: &Draft, context: ReviewContext<'_>) -> (check::Rep
         }),
         ..context
     });
+    // 确实没有人物的书，谜底也没有人物时，程序无法按人名核对。
+    // 仍须有结果词并逐条交语义复核，原说明保留。人物信息相互矛盾时 extracted 已为假。
+    let no_characters = extracted
+        && context.people.is_empty()
+        && !list.is_empty()
+        && list.iter().all(|s| {
+            s.words
+                .iter()
+                .any(|word| word.contains(char::is_alphanumeric))
+        });
     let mut reviewable = false;
     if context.channel == Channel::External {
         for block in &mut report.blocks {
@@ -781,13 +845,17 @@ pub(super) fn screened(draft: &Draft, context: ReviewContext<'_>) -> (check::Rep
         {
             details.push("缺揭底章，未查全");
         }
+        if no_characters {
+            details.push("稿件没有人物，谜底须逐条复核");
+        }
         if !details.is_empty() {
-            reviewable = extracted
-                && !list.is_empty()
-                && matches!(
-                    report.items.get(&check::Check::Spoilers),
-                    Some(check::State::Done(_))
-                );
+            reviewable = no_characters
+                || (extracted
+                    && !list.is_empty()
+                    && matches!(
+                        report.items.get(&check::Check::Spoilers),
+                        Some(check::State::Done(_))
+                    ));
             if let Some(check::State::Partly(s) | check::State::Done(s)) =
                 report.items.get(&check::Check::Spoilers)
             {

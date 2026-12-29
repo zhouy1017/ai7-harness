@@ -95,8 +95,22 @@ pub fn publish(
         channel,
         ..delivery.context
     };
-    if channel == Channel::Author && author_scores(prepared, &mut notices) {
-        return Ok(Published::RewriteNeeded(notices));
+    let previous = started
+        .from()
+        .map(|id| read_score(write, id))
+        .transpose()?
+        .flatten();
+    if channel == Channel::Author {
+        let names: Vec<_> = match &delivery.rating {
+            Rating::Rate { method, .. } => method.items.iter().map(|i| i.name.as_str()).collect(),
+            Rating::Keep => previous
+                .iter()
+                .flat_map(|s| s.sheet.items.iter().map(|i| i.name.as_str()))
+                .collect(),
+        };
+        if author_scores(prepared, &names, &mut notices) {
+            return Ok(Published::RewriteNeeded(notices));
+        }
     }
     if channel == Channel::Author && context.materials.is_none() {
         return Ok(Published::Missing(vec!["对内材料清单"]));
@@ -153,11 +167,6 @@ pub fn publish(
             return Ok(Published::FactsNeeded(missing));
         }
     }
-    let previous = started
-        .from()
-        .map(|id| read_score(write, id))
-        .transpose()?
-        .flatten();
     let old_relies = previous
         .as_ref()
         .map(|s| s.relies.clone())
@@ -234,22 +243,15 @@ pub fn publish(
                     .filter(|_| prepared.retained.contains(&section.key))
                     .cloned()
             }) {
-                let valid = normalize(
-                    &mut on.items,
-                    score.sheet.items.iter().map(|i| (&i.key, &i.name)),
-                ) && normalize(
-                    &mut on.risks,
-                    score.sheet.risks.iter().map(|r| (&r.key, &r.name)),
-                );
+                let valid = normalize_relies(&mut on, score);
                 if !valid {
                     notices.push(Notice::new(
                         &section.key,
                         "",
                         "评分项或风险项对不上，请核对项名",
                     ));
-                    retry = true;
-                }
-                if on == Default::default() {
+                    retry |= section.set_by != ai7_protocol::work::standard::SetBy::Editor;
+                } else if on == Default::default() {
                     notices.push(Notice::new(
                         &section.key,
                         "",
@@ -276,7 +278,7 @@ pub fn publish(
                         "正文和评估结论不一致，请核对",
                     ));
                     retry |= section.set_by != ai7_protocol::work::standard::SetBy::Editor;
-                } else if let Some(line) = unclear(passage.text) {
+                } else if let Some(line) = unclear(passage.text, score.sheet.conclusion) {
                     notices.push(Notice::new(
                         &section.key,
                         line,
@@ -343,65 +345,137 @@ pub fn publish(
 }
 
 /// 给作者的意见不报分。只认有打分语境或写明分母的数字，时长和钟点不是分数。
-fn has_score(line: &str) -> bool {
-    let compact = line.split_whitespace().collect::<String>();
-    let number = |c: char| {
-        c.is_ascii_digit()
-            || "０１２３４５６７８９零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰"
-                .contains(c)
-    };
-    for label in ["总分", "得分", "评分", "打分", "满分"] {
-        for (i, _) in compact.match_indices(label) {
-            let tail = compact[i + label.len()..].trim_start_matches([
-                ':', '：', '为', '是', '约', '达', '到', '在', '=', '给', '了', '有', '共',
-            ]);
-            if tail.starts_with(number) {
-                return true;
-            }
-        }
-    }
-    for mark in ["分之", "/", "／"] {
-        for (at, _) in compact.match_indices(mark) {
-            if !compact[..at].ends_with(number) {
-                continue;
-            }
-            let denominator = &compact[at + mark.len()..];
-            if mark == "分之" && denominator.starts_with(number) {
-                return true;
-            }
-            if ["100", "１００", "一百"].iter().any(|hundred| {
-                denominator
-                    .strip_prefix(hundred)
-                    .is_some_and(|rest| !rest.starts_with(number))
-            }) {
-                return true;
-            }
-        }
-    }
-    false
+fn digit(c: char) -> bool {
+    c.is_ascii_digit() || ('０'..='９').contains(&c)
 }
 
-fn author_scores(prepared: &PreparedDraft, notices: &mut Vec<Notice>) -> bool {
+fn number(c: char) -> bool {
+    digit(c) || "零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰".contains(c)
+}
+
+fn score_number(tail: &str) -> Option<(bool, &str)> {
+    let tail = tail.trim_start_matches([
+        ':', '：', '为', '是', '约', '达', '到', '在', '=', '给', '了', '有', '共', '“', '「', '‘',
+        '"',
+    ]);
+    if !tail.starts_with(number) {
+        return None;
+    }
+    let mut rest = tail.trim_start_matches(number);
+    if let Some(part) = rest.strip_prefix(['.', '．', '点'])
+        && part.starts_with(number)
+    {
+        rest = part.trim_start_matches(number);
+    }
+    if rest.starts_with("分之") || rest.starts_with("分钟") {
+        return None;
+    }
+    Some((
+        tail.starts_with(digit),
+        rest.trim_start_matches(['”', '」', '’', '"']),
+    ))
+}
+
+fn at_end(rest: &str) -> bool {
+    rest.trim_matches(['。', '！', '？', '!', '?', '.', '…', '”', '」', '’', '"'])
+        .is_empty()
+}
+
+fn has_score(line: &str, names: &[&str]) -> bool {
+    let compact = line.split_whitespace().collect::<String>();
+    let follows = |label: &str, accept: fn(bool, &str) -> bool| {
+        compact.match_indices(label).any(|(i, _)| {
+            score_number(&compact[i + label.len()..])
+                .is_some_and(|(arabic, rest)| accept(arabic, rest))
+        })
+    };
+    if ["总分", "得分", "评分", "打分", "分数"]
+        .iter()
+        .any(|label| {
+            follows(label, |arabic, rest| {
+                arabic || rest.starts_with('分') || at_end(rest)
+            })
+        })
+        || ["得", "给", "打", "扣"]
+            .iter()
+            .any(|verb| follows(verb, |_, rest| rest.starts_with('分')))
+    {
+        return true;
+    }
+    for (i, mark) in compact.match_indices(['/', '／']) {
+        let denominator = &compact[i + mark.len()..];
+        if compact[..i].ends_with(number)
+            && ["100", "10", "１００", "１０"].iter().any(|d| {
+                denominator
+                    .strip_prefix(d)
+                    .is_some_and(|rest| !rest.starts_with(number))
+            })
+        {
+            return true;
+        }
+    }
+    // 复合项也可能只写其中一个名称，例如“文学品质与作者声音”中的“文学品质”。
+    names
+        .iter()
+        .flat_map(|name| std::iter::once(*name).chain(name.split(['与', '、'])))
+        .any(|name| {
+            !name.is_empty() && follows(name, |_, rest| rest.strip_prefix('分').is_some_and(at_end))
+        })
+}
+
+pub(super) fn author_scores(
+    prepared: &PreparedDraft,
+    names: &[&str],
+    notices: &mut Vec<Notice>,
+) -> bool {
     use ai7_protocol::work::standard::SetBy;
     let mut retry = false;
-    let mut inspect = |key: &str, text: &str, editor: bool| {
-        for line in ai7_text::sentences(text)
-            .into_iter()
-            .filter_map(|s| s.slice(text).ok())
-            .filter(|s| has_score(s))
-        {
-            notices.push(Notice::new(key, line, "给作者的稿件不写分数，请核对这一句"));
-            retry |= !editor;
-        }
-    };
+    let mut inspect =
+        |key: &str, text: &str, editor: bool, seen: &[ai7_protocol::work::standard::Quoted]| {
+            // 保持 UTF-16 长度不变，提示仍然指向原句。只遮住整段原话，不因引过一个数字就略过分数。
+            let mut own = std::borrow::Cow::Borrowed(text);
+            for quote in prepared
+                .verified_literals
+                .iter()
+                .chain(seen.iter().map(|q| &q.quote))
+            {
+                if own.contains(quote) && has_score(quote, names) {
+                    own = std::borrow::Cow::Owned(
+                        own.replace(quote, &"#".repeat(quote.encode_utf16().count())),
+                    );
+                }
+            }
+            for sentence in ai7_text::sentences(text) {
+                let Ok(line) = sentence.slice(text) else {
+                    continue;
+                };
+                if !has_score(sentence.slice(&own).unwrap_or(line), names) {
+                    continue;
+                }
+                notices.push(Notice::new(key, line, "给作者的稿件不写分数，请核对这一句"));
+                retry |= !editor;
+            }
+        };
     inspect(
         "标题",
         &prepared.draft.title,
         prepared.title_by == SetBy::Editor,
+        &[],
     );
     for section in &prepared.draft.body.sections {
-        for p in super::writing::section_passages(section) {
-            inspect(&section.key, p.text, section.set_by == SetBy::Editor);
+        let mut pending = vec![section];
+        while let Some(part) = pending.pop() {
+            let seen = part
+                .entry
+                .as_ref()
+                .map(|entry| {
+                    pending.extend(entry.merged.iter().rev());
+                    entry.seen.as_slice()
+                })
+                .unwrap_or_default();
+            for p in super::writing::visible_words(part) {
+                inspect(&section.key, p.text, section.set_by == SetBy::Editor, seen);
+            }
         }
     }
     retry
@@ -434,25 +508,39 @@ fn unanswered(draft: &super::Draft, sources: check::Sources<'_>) -> Vec<check::S
         .collect()
 }
 
+/// 两组都核完，保留仍然有效的依据。编辑的节只需提示，AI 的节要重写。
+pub(super) fn normalize_relies(on: &mut crate::calc::Relies, score: &crate::calc::Scored) -> bool {
+    let items = normalize(
+        &mut on.items,
+        score.sheet.items.iter().map(|i| (&i.key, &i.name)),
+    );
+    let risks = normalize(
+        &mut on.risks,
+        score.sheet.risks.iter().map(|i| (&i.key, &i.name)),
+    );
+    items && risks
+}
+
 fn normalize<'a>(
     keys: &mut BTreeSet<String>,
     allowed: impl Iterator<Item = (&'a String, &'a String)> + Clone,
 ) -> bool {
-    let mut normalized = BTreeSet::new();
-    for key in keys.iter() {
-        let mut matches = allowed
-            .clone()
-            .filter(|(id, name)| key == *id || key == *name);
-        let Some((id, _)) = matches.next() else {
-            return false;
-        };
-        if matches.next().is_some() {
-            return false;
-        }
-        normalized.insert(id.clone());
-    }
-    *keys = normalized;
-    true
+    let mut valid = true;
+    *keys = keys
+        .iter()
+        .filter_map(|key| {
+            let mut matches = allowed
+                .clone()
+                .filter(|(id, name)| key == *id || key == *name);
+            if let (Some((id, _)), None) = (matches.next(), matches.next()) {
+                Some(id.clone())
+            } else {
+                valid = false;
+                None
+            }
+        })
+        .collect();
+    valid
 }
 
 pub(super) fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
@@ -463,16 +551,26 @@ pub(super) fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<
             let s = line.split_whitespace().collect::<String>();
             // 明列的四种结论要逐一对上。普通否定句只说明目前不能推荐。
             let statement = s.trim_end_matches(['。', '！', '!', '.', '”', '」']);
-            let stated = statement.split_once("结论").map_or(statement, |(_, tail)| {
-                tail.trim_start_matches(['为', '是', '：', ':', '“', '「'])
+            let explicit = ["结论为", "结论是", "结论：", "结论:"]
+                .iter()
+                .find_map(|prefix| statement.strip_prefix(prefix));
+            let stated = explicit.map_or(statement, |tail| {
+                tail.trim_start_matches(['：', ':', '“', '「'])
+                    .split(['，', ',', '；', ';', '”', '」'])
+                    .next()
+                    .unwrap_or_default()
             });
-            if let Some(choice) = match stated {
+            let choice = match stated {
                 "暂缓" => Some(Conclusion::Postpone),
                 "不推荐" => Some(Conclusion::Decline),
                 "修改后再议" => Some(Conclusion::ReviseFirst),
-                "推荐出版" if !conditional(&s) => Some(Conclusion::Recommend),
+                "推荐出版" => Some(Conclusion::Recommend),
+                "暂缓出版" if explicit.is_some() => Some(Conclusion::Postpone),
+                "同意出版" if explicit.is_some() => Some(Conclusion::Recommend),
+                "不推荐出版" if explicit.is_some() => Some(Conclusion::Decline),
                 _ => None,
-            } {
+            };
+            if let Some(choice) = choice {
                 return expected != Some(choice);
             }
             if conditional(&s) {
@@ -508,15 +606,26 @@ fn recommends(sentence: &str) -> bool {
     })
 }
 
-fn unclear(text: &str) -> Option<&str> {
+fn unclear(text: &str, expected: Option<Conclusion>) -> Option<&str> {
     ai7_text::sentences(text)
         .into_iter()
         .filter_map(|r| r.slice(text).ok())
         .find(|line| {
             let s = line.split_whitespace().collect::<String>();
-            s.contains("出版")
-                && (s.contains("建议") || s.contains("推荐"))
-                && (!recommends(&s) || conditional(&s))
+            if s.contains("不推荐") {
+                return expected != Some(Conclusion::Decline);
+            }
+            [
+                ("暂缓出版", Conclusion::Postpone),
+                ("修改后再议", Conclusion::ReviseFirst),
+                ("同意出版", Conclusion::Recommend),
+                ("推荐出版", Conclusion::Recommend),
+            ]
+            .iter()
+            .any(|(word, choice)| s.contains(word) && expected != Some(*choice))
+                || (s.contains("出版")
+                    && (s.contains("建议") || s.contains("推荐"))
+                    && (!recommends(&s) || conditional(&s)))
         })
 }
 
@@ -539,6 +648,58 @@ pub fn publish_itemized(
 mod tests {
     use super::{Conclusion::*, contradiction};
 
+    #[test]
+    fn fifth_fractions_are_not_a_rating() {
+        for line in [
+            "给三分之一的读者。",
+            "给十分钟。",
+            "总分两部分展开。",
+            "得分一栏空白。",
+            "打分两次。",
+            "满分一百分。",
+            "给百分之十的篇幅。",
+            "文学品质85分以上可以参评。",
+            "当天8/1000。",
+        ] {
+            assert!(!super::has_score(line, &["文学品质"]), "{}", line);
+        }
+        for line in [
+            "本项得了八分。",
+            "打分八十。",
+            "总分“85”。",
+            "专业水准18分。",
+            "8.5/10。",
+        ] {
+            assert!(super::has_score(line, &["专业水准"]), "{}", line);
+        }
+    }
+
+    #[test]
+    fn fifth_statements_and_uncertain_choices() {
+        for (line, expected) in [
+            ("结论为暂缓出版。", Postpone),
+            ("结论是同意出版。", Recommend),
+            ("结论：不推荐出版。", Decline),
+            ("结论为修改后再议，原因见后。", ReviseFirst),
+        ] {
+            for actual in [Recommend, ReviseFirst, Decline, Postpone] {
+                assert_eq!(
+                    contradiction(line, Some(actual)).is_some(),
+                    actual != expected,
+                    "{line}"
+                );
+            }
+        }
+        for line in [
+            "目前暂缓出版。",
+            "我看修改后再议。",
+            "可以同意出版。",
+            "不推荐这本书。",
+            "不宜推荐出版。",
+        ] {
+            assert!(super::unclear(line, None).is_some(), "{line}");
+        }
+    }
     #[test]
     fn fourth_recommendations_exclude_advice_and_conditions() {
         for line in [

@@ -44,7 +44,6 @@ mod grounds;
 mod layout;
 pub mod limits;
 mod quotes;
-pub(crate) use quotes::{NOT_SAYS, SAYS};
 mod spoilers;
 mod variants;
 
