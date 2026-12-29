@@ -20,13 +20,12 @@ const WINDOW: &str = "他把那封信压在镇纸底下。";
 const ANSWER: &str = "没有发现错字。";
 
 fn lane(track: Track) -> Lane {
-    Lane {
-        track,
-        provider: "replay".into(),
-        site: "local".into(),
-        account: "pool".into(),
-        model: "m-1".into(),
+    let mut line = desk::through("m-1");
+    if let Track::Client(client) = track {
+        line.route.track = ai7_protocol::ops::settings::Track::OfficialClient;
+        line.site = client.program_name().to_string();
     }
+    Lane::of(&line).unwrap()
 }
 #[test]
 fn every_refusal_fixture_goes_through_the_gate() {

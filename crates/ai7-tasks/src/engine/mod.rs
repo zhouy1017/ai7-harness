@@ -49,12 +49,12 @@ pub enum Track {
 /// 一道。节流、冷却和断路都按道算。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lane {
-    pub track: Track,
-    pub provider: String,
-    pub site: String,
+    track: Track,
+    provider: String,
+    site: String,
     /// 额度池号；官方客户端填登录槽。
-    pub account: String,
-    pub model: String,
+    account: String,
+    model: String,
 }
 
 /// 现在为什么不能发。

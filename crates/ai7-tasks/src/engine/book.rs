@@ -149,12 +149,40 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
         .collect::<Result<Vec<_>, _>>()
         .map_err(unreadable)?
     };
+    use ai7_model::send::{AfterRestart, Stage, after_restart, may_register};
     let mut result = Restart {
         held,
         ..Restart::default()
     };
     for (step, id, stage, outcome) in pending {
         match (stage.as_str(), outcome.as_deref()) {
+            // 同键第一次明确未受理，重试登记后还没出站就退出，settle
+            // 取消新登记后上一份回执仍在。只放回待审队列，实际再发仍要过闸门。
+            (
+                "received",
+                Some(
+                    "rate_limited" | "window_exhausted" | "balance_exhausted" | "context_too_long",
+                ),
+            ) => {
+                let Some(answer) = guard::answer(w, parse(&id)?)? else {
+                    continue;
+                };
+                let Ok(outcome) = serde_json::from_str(&answer.text) else {
+                    continue;
+                };
+                let last = Stage::Received(outcome);
+                if after_restart(&last, true) == AfterRestart::DeliverOnly
+                    && may_register(Some(&last), true)
+                {
+                    change(
+                        w,
+                        "UPDATE run_steps SET state='ready' WHERE id=?1 AND state='running'",
+                        [&step],
+                    )?;
+                    touch(w)?;
+                    result.ready.push(step);
+                }
+            }
             ("cancelled", None) => {
                 change(
                     w,

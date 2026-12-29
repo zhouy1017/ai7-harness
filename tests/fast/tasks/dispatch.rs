@@ -329,6 +329,101 @@ async fn a_different_gateway_cannot_borrow_this_account() {
     assert_eq!(d.count("SELECT count(*) FROM attempts"), 0);
 }
 
+#[tokio::test]
+async fn stale_request_time_does_not_advance_the_engines_clock() {
+    let d = Desk::new();
+    let line = through("m-1");
+    let p = d.whole(&d.open_with(1, &[&line]));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let e = Engine::using_clock(d.machine.shelf().library(), d.process, &|| {
+        Duration::from_secs(200)
+    });
+    let got = timed(
+        &e,
+        &d,
+        &p,
+        &line,
+        fake_with_header(
+            429,
+            r#"{"error":{"code":"slow_down"}}"#,
+            "retry-after: 90\r\n",
+            &calls,
+        ),
+        200,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        got,
+        Dispatch::Sent {
+            next: Next::RetryAt(_),
+            ..
+        }
+    ));
+    let next = timed(&e, &d, &p, &line, http::prepare(request()).unwrap(), 100)
+        .await
+        .unwrap();
+    assert!(matches!(next,Dispatch::Blocked(Blocked::Cooling{until}) if until.as_secs()>=290));
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='held' AND not_before>=290"),
+        1
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+}
+
+#[tokio::test]
+async fn losing_the_retry_before_departure_can_take_over_the_last_refusal() {
+    let mut d = Desk::new();
+    let line = through("m-1");
+    let p = d.whole(&d.open_with(1, &[&line]));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let e = Engine::using_clock(d.machine.shelf().library(), d.process, &|| {
+        Duration::from_secs(200)
+    });
+    let got = timed(
+        &e,
+        &d,
+        &p,
+        &line,
+        fake_with_header(
+            429,
+            r#"{"error":{"code":"slow_down"}}"#,
+            "retry-after: 10\r\n",
+            &calls,
+        ),
+        200,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        got,
+        Dispatch::Sent {
+            next: Next::RetryAt(_),
+            ..
+        }
+    ));
+    drop(e);
+    d.sql("UPDATE run_steps SET state='running',not_before=NULL WHERE state='held'");
+    assert!(matches!(
+        d.register(&p, &line),
+        ai7_runtime::guard::Answered::Go(_)
+    ));
+    d.restart();
+    let process = d.process;
+    let r = d.write(move |w| ai7_tasks::engine::restart(w, process));
+    assert_eq!(r.ready.len(), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='cancelled'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='ready'"),
+        1
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 fn fake(status: u16, body: &str, counter: &Arc<AtomicUsize>) -> http::Prepared {
     fake_with_header(status, body, "", counter)
 }

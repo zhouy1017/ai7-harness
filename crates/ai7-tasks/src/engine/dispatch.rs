@@ -88,14 +88,30 @@ struct Counts {
 
 impl Lane {
     pub fn of(line: &Through) -> Result<Self, Blocked> {
-        if line.route.track == Channel::OfficialClient {
-            return Err(Blocked::ClientNotProven);
-        }
+        use ai7_model::cli::OfficialClient;
+        let track = match line.route.track {
+            Channel::Direct => Track::Direct,
+            Channel::OfficialClient => {
+                let client = [
+                    OfficialClient::Claude,
+                    OfficialClient::Codex,
+                    OfficialClient::Agy,
+                ]
+                .into_iter()
+                .find(|c| c.program_name() == line.site)
+                .ok_or(Blocked::ClientNotProven)?;
+                Track::Client(client)
+            }
+        };
         Ok(Self {
-            track: Track::Direct,
+            track,
             provider: line.route.provider.clone(),
             site: line.site.clone(),
-            account: line.pool.clone(),
+            account: if line.route.track == Channel::Direct {
+                line.pool.clone()
+            } else {
+                line.route.account.to_string()
+            },
             model: line.route.model.clone(),
         })
     }

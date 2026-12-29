@@ -127,6 +127,17 @@ impl Engine<'_> {
         if !self.same_origin(store, p.order.task)? {
             return Ok(false);
         }
+        let same = store
+            .read()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_orders WHERE task=?1 AND key=?2 AND body=?3)",
+                params![p.order.task.to_string(), p.order.key.0, json(&p.order)],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(unreadable)?;
+        if !same {
+            return Ok(false);
+        }
         let raw: String = store
             .read()?
             .query_row(
@@ -136,9 +147,15 @@ impl Engine<'_> {
             )
             .map_err(unreadable)?;
         let frozen: Value = serde_json::from_str(&raw).map_err(|_| broken())?;
-        Ok(frozen["lines"]
-            .as_array()
-            .is_some_and(|lines| lines.contains(&address(line)))
+        let approved = p.agreed.iter().all(|id| {
+            frozen["resend"]
+                .as_array()
+                .is_some_and(|values| values.contains(&json!(id)))
+        });
+        Ok(approved
+            && frozen["lines"]
+                .as_array()
+                .is_some_and(|lines| lines.contains(&address(line)))
             && frozen["versions"]
                 .as_array()
                 .is_some_and(|values| p.versions.iter().all(|v| values.contains(&json!(v)))))
