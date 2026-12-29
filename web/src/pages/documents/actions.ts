@@ -22,8 +22,8 @@ import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
 import { howItWent, sameLibrary, taskNow, whyNot } from "../tasks/check";
-import { jobOf, startsOf } from "../tasks/starts";
-import { libraryOf, swapping } from "../tasks/swaps";
+import { jobOf, movedSince, startsOf } from "../tasks/starts";
+import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
 import { SWAPPED as RESTORED, wasKept } from "./kept";
 import { atOf, contentOf } from "./model";
@@ -346,12 +346,10 @@ export function useActions() {
         ? "你说的还在，要改就再发一次。"
         : `要做就再点一次“${what}”。`;
     const sameBooks = (): boolean => {
-      const changed = library !== libraryOf(app);
-      if (!changed && !swapping(app)) return true;
+      const moved = movedSince(app, library);
+      if (!moved) return true;
       refuse(
-        changed
-          ? `中间恢复或者合并过备份，AI 没有开始改。看看“${title}”现在的样子。${again}`
-          : `正在恢复备份，或者后台服务刚刚重新接上，AI 没有开始改。等一会儿，看看“${title}”现在的样子。${again}`,
+        `${moved}，AI 没有开始改。看看“${title}”现在的样子。${again}`,
         document,
       );
       return false;
@@ -464,6 +462,12 @@ export function useActions() {
   ): Promise<DocumentId | "unsure" | false> => {
     const job = jobOf.write(where.book, wanted.what);
     if (blocked(job, from)) return false;
+    // 框里点的，框自己核过了；右栏里说的，正在换的时候也不能开始。
+    const moved = movedSince(app, libraryOf(app));
+    if (moved) {
+      refuse(`${moved}，AI 没有开始写。你说的还在，要写就再来一次。`, from);
+      return false;
+    }
     const document = randomId<DocumentId>();
     if (asked) desk.say(document, { from: "me", text: asked });
     const said = `好，另写一篇${wantedWords(wanted)}，不动已有的。`;

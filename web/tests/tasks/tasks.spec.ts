@@ -1697,3 +1697,39 @@ test("补查说了“不查了”不等于同意重发：再补查，结果不�
   const [, { params }] = (await calls(page, "tasks.start")) as [any, any];
   expect(params.resend).toEqual(["00000000-0000-4000-8000-000000006028"]);
 });
+
+/** 换库的那件事：正在做，或者办成了。 */
+const swapping = (page: Page, done: boolean) =>
+  page.evaluate(
+    (done) =>
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status: done
+          ? { state: "ended", end: { result: "succeeded" } }
+          : { state: "running" },
+      }),
+    done,
+  );
+
+for (const done of [false, true]) {
+  test(`补查框开着时${done ? "换过书库" : "正在换书库"}：点开始不开始，说清楚，勾的留着；换好了看过再点才开始`, async ({
+    page,
+  }) => {
+    await unknownBefore(page, 1);
+    const box = await openFill(page);
+    await box.getByRole("checkbox").check();
+    const start = box.getByRole("button", { name: "开始补查" });
+    await swapping(page, done);
+    await start.click();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    await expect(box.getByRole("alert")).toContainText(
+      done ? "中间恢复或者合并过备份，AI 没有开始" : "正在恢复备份",
+    );
+    await expect(box.getByRole("checkbox")).toBeChecked();
+    if (!done) await swapping(page, true);
+    if (!done) await start.click();
+    await start.click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  });
+}

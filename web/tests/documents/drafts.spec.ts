@@ -1693,3 +1693,54 @@ test("重新接上以后状态头一次没读成、第二次读准，没去过�
     .poll(async () => JSON.stringify((await press(page)).working))
     .toContain("上次的");
 });
+
+/** 换库的那件事：正在做，或者办成了。 */
+const swapping = (page: Page, done: boolean) =>
+  page.evaluate(
+    (done) =>
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status: done
+          ? { state: "ended", end: { result: "succeeded" } }
+          : { state: "running" },
+      }),
+    done,
+  );
+
+for (const done of [false, true]) {
+  test(`“新建”框开着时${done ? "换过书库" : "正在换书库"}：点开始不开始，说清楚，填的留着；换好了看过再点才开始`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    await startNew(page, "书讯");
+    await wish(page).fill("要突出校注");
+    await expect(goOn(page)).toBeEnabled();
+    await swapping(page, done);
+    await goOn(page).click();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    await expect(created(page).getByRole("alert")).toContainText(
+      done ? "中间恢复或者合并过备份，AI 没有开始" : "正在恢复备份",
+    );
+    await expect(wish(page)).toHaveValue("要突出校注");
+    await expect(created(page).getByLabel("书讯")).toBeChecked();
+    if (!done) await swapping(page, true);
+    if (!done) await goOn(page).click();
+    await goOn(page).click();
+    expect(await started(page)).toMatchObject({ asked: "要突出校注" });
+  });
+}
+
+test("右栏另写一篇，正在换书库：不开始，说清楚，话还在", async ({ page }) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await swap(page);
+  await target(page, "另写一篇").click();
+  await swapping(page, false);
+  await say(page, "要突出校注");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await expect(talk(page)).toContainText("正在恢复备份");
+  await expect(chat(page)).toHaveValue("要突出校注");
+});

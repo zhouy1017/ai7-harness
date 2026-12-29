@@ -2,7 +2,7 @@
 // 要不要拦只在这里定，各页的入口都照它。拦着的总有“查一下结果”；一直查不清的，编辑认了可能花两份钱，
 // 才能“不查了”。放在页面之外：收了提示、切页、换书再回来都一样。
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { BookId } from "../../generated/BookId";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentKind } from "../../generated/DocumentKind";
@@ -13,7 +13,7 @@ import { useApp } from "../../shell/context";
 import type { Notice } from "../../shell/nextStep";
 import { Store, useStore } from "../../shell/store";
 import { type Handed, stillUnknown, taskNow, whyNot } from "./check";
-import { libraryOf, replacedOf } from "./swaps";
+import { libraryOf, replacedOf, swapping } from "./swaps";
 
 /** 哪一件事。写成一样的就是同样的一件，不管从哪一页叫的。 */
 export const jobOf = {
@@ -171,6 +171,38 @@ export class Starts {
   changed(): void {
     this.tick.set(this.tick.value + 1);
   }
+}
+
+/**
+ * 编辑是看着第 `library` 个书库决定开始的，现在还能不能照着做。换过了、正在换的返回缘由，后面接“AI 没有开始”；
+ * 能的返回空。
+ */
+export function movedSince(app: App, library: number): string {
+  if (library !== libraryOf(app)) return "中间恢复或者合并过备份";
+  return swapping(app)
+    ? "正在恢复备份，或者后台服务刚刚重新接上，要等一会儿"
+    : "";
+}
+
+/**
+ * 开着的确认框用的：打开时记下是第几个书库，交出去以前叫 `same` 核一次。换过、正在换的返回假，不要开始，
+ * 框和填的都留着，`why` 摆在框里。编辑看过缘由再点的，照换过以后的书库算。
+ */
+export function useSameLibrary(): { same: () => boolean; why: string } {
+  const app = useApp();
+  const seen = useRef<number>(undefined);
+  seen.current ??= libraryOf(app);
+  const [why, setWhy] = useState("");
+  const same = (): boolean => {
+    const moved = movedSince(app, seen.current!);
+    seen.current = libraryOf(app);
+    setWhy(
+      moved &&
+        `${moved}，AI 没有开始。填的都还在，看看现在的样子，要做就再点一次。`,
+    );
+    return !moved;
+  };
+  return { same, why };
 }
 
 const all = new WeakMap<App, Starts>();

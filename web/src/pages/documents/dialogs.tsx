@@ -12,7 +12,7 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import { Blocked, useStarts } from "../tasks/starts";
+import { Blocked, useSameLibrary, useStarts } from "../tasks/starts";
 import type { Filling, Written } from "./desk";
 import { WantedFields } from "./wanted";
 
@@ -211,6 +211,7 @@ export function NewDocument({
     asked: null,
   } as const;
   const check = useCheck(manuscript, request, job);
+  const { same, why } = useSameLibrary();
   return (
     <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
       {again && <p>上回没有开始写，填的都还在。</p>}
@@ -233,6 +234,7 @@ export function NewDocument({
         />
       </label>
       {check.node}
+      {why && <p role="alert">{why}</p>}
       <footer>
         <button type="button" onClick={onClose}>
           取消
@@ -241,7 +243,9 @@ export function NewDocument({
           type="button"
           class="primary"
           disabled={!check.ready}
-          onClick={() => onStart({ wanted, asked: asked.trim() }, check.resend)}
+          onClick={() =>
+            same() && onStart({ wanted, asked: asked.trim() }, check.resend)
+          }
         >
           开始写
         </button>

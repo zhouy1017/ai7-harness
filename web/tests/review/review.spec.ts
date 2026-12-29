@@ -1926,3 +1926,62 @@ test("在审阅页开始、没有查清：到任务页也不能给这本书补�
   await expect(button(page, "查一下结果")).toHaveCount(0);
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
+
+/** 换库的那件事：正在做，或者办成了。 */
+const swapping = (page: Page, done: boolean) =>
+  page.evaluate(
+    (done) =>
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status: done
+          ? { state: "ended", end: { result: "succeeded" } }
+          : { state: "running" },
+      }),
+    done,
+  );
+
+for (const [range, done] of [
+  ["全书", false],
+  ["全书", true],
+  ["补查缺口", false],
+  ["补查缺口", true],
+] as const) {
+  test(`审阅页开始的框开着时${done ? "换过书库" : "正在换书库"}（${range}）：点开始不开始，说清楚，选的留着；换好了看过再点才开始`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    await button(page, "开始审阅").click();
+    const box = dialog(page);
+    const pick = box.getByRole("radio", { name: new RegExp(`^${range}`) });
+    await pick.check();
+    const start = box.getByRole("button", { name: /^开始(审阅|补查)$/ });
+    await expect(start).toBeEnabled();
+    await swapping(page, done);
+    await start.click();
+    await page.waitForTimeout(300);
+    expect(await sent(page, "tasks.start")).toEqual([]);
+    await expect(box.getByRole("alert")).toContainText(
+      done ? "中间恢复或者合并过备份，AI 没有开始" : "正在恢复备份",
+    );
+    await expect(pick).toBeChecked();
+    if (!done) await swapping(page, true);
+    if (!done) await start.click();
+    await start.click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("开始审阅在等手头的字存好时换过书库：存好了也不开始，说清楚，框还在", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [] }, typeUnsaved(page));
+  await button(page, "开始审阅").click();
+  const box = dialog(page);
+  await box.getByRole("button", { name: "开始审阅" }).click();
+  await expect(box).toContainText("正在存手头的字…");
+  await swapping(page, true);
+  await saveNow(page);
+  await page.waitForTimeout(500);
+  expect(await sent(page, "tasks.start")).toEqual([]);
+  await expect(box.getByRole("alert")).toContainText("AI 没有开始");
+});

@@ -28,6 +28,7 @@ import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
 import { idOf, nameOf, OnlyThisTime } from "./routes";
+import { useSameLibrary } from "./starts";
 import { TIERS } from "./words";
 
 interface Props {
@@ -359,6 +360,7 @@ export function FillDialog({
     params: { manuscript: task.manuscript, request },
   } as const;
   const { value: preview, error } = useRead(op);
+  const { same, why } = useSameLibrary();
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
   const settings = useRead(settingsOp);
@@ -486,6 +488,7 @@ export function FillDialog({
           )}
         </>
       )}
+      {why && <p role="alert">{why}</p>}
       <div class="ai7-ask-acts">
         <button type="button" onClick={onClose}>
           先不开始
@@ -504,6 +507,7 @@ export function FillDialog({
             (major && !reread)
           }
           onClick={() =>
+            same() &&
             onSure({
               task: id,
               manuscript: task.manuscript,

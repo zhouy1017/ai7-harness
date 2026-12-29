@@ -21,6 +21,7 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
+import { useSameLibrary } from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
 import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
@@ -71,6 +72,7 @@ export function StartBox(props: Props) {
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
   const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
+  const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
   const settings = useRead({ name: "settings.read" }).value;
   const providers = useRead({ name: "settings.providers" }).value;
@@ -161,7 +163,8 @@ export function StartBox(props: Props) {
     act.run(
       async () => {
         await session.settle(SETTLE_MS);
-        if (!session.unsaved) return op;
+        // 存好了、要交了才核：等存盘的时候也可能换。
+        if (!session.unsaved) return same() ? op : undefined;
         setUnsaved(true);
         return undefined;
       },
@@ -354,6 +357,7 @@ export function StartBox(props: Props) {
           )}
         </>
       )}
+      {why && <p role="alert">{why}</p>}
       {unsaved && (
         <p role="alert">
           手头还有字没有存好，先没有开始。等右上角写着“已保存”，再来一次。
