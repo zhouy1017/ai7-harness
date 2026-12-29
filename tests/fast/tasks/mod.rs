@@ -1,6 +1,7 @@
 //! 闸门接上回放走一遍全程：登记、出站、回执，六种故障各一次。
 
 mod desk;
+mod dispatch;
 mod restart;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,6 +26,52 @@ fn lane(track: Track) -> Lane {
         account: "pool".into(),
         model: "m-1".into(),
     }
+}
+#[test]
+fn every_refusal_fixture_goes_through_the_gate() {
+    use ai7_model::send::Outcome;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures09/faults/refusals");
+    let mut n = 0;
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let expected = &doc["expected"];
+        let outcome: Outcome = serde_json::from_value(expected["outcome"].clone()).unwrap();
+        let now = Duration::from_secs(doc["input"]["now"].as_u64().unwrap_or(1787184000));
+        let gate = Gate::new();
+        let attempt = Attempt {
+            key: SendKey("key".into()),
+            step: "step".into(),
+            process: "p".into(),
+            number: 1,
+        };
+        let next = gate
+            .acquire(&lane(Track::Direct), now)
+            .unwrap()
+            .settle(&attempt, &outcome, now);
+        let class = expected["outcome"]["class"].as_str().unwrap();
+        match class {
+            "rate_limited" => assert!(matches!(next,Next::RetryAt(at) if at>=now)),
+            "window_exhausted" => {
+                if let Some(reset) = expected["outcome"]["resets_at"].as_u64() {
+                    assert_eq!(next, Next::ScheduleAt(Duration::from_secs(reset)));
+                } else {
+                    assert_eq!(next, Next::WaitForEditor)
+                }
+            }
+            "balance_exhausted" => assert_eq!(next, Next::NextPoolOrPause),
+            "context_too_long" => assert_eq!(next, Next::LessInput),
+            "truncated" => assert_eq!(next, Next::MissingPartOnly),
+            "unknown" => assert_eq!(next, Next::Never),
+            _ => panic!("新的拒单种类"),
+        }
+        n += 1;
+    }
+    assert!(n >= 16);
 }
 
 #[tokio::test(flavor = "multi_thread")]

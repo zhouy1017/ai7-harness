@@ -36,7 +36,7 @@ use ai7_protocol::ids::RequestId;
 use ai7_runtime::guard::Departed;
 use reqwest::{
     Client, Url,
-    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT},
+    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
     redirect, retry,
 };
 use serde::Deserialize;
@@ -483,6 +483,33 @@ fn set(body: &mut Value, path: &str, value: Value) {
 }
 
 impl Prepared {
+    /// 实际请求的摘要，不含鉴权头。登记和出站前各核对一次。
+    pub fn digest(&self) -> ai7_protocol::work::keys::Digest {
+        let bytes = self
+            .request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .expect("已编码成 JSON");
+        ai7_store::digest::Digest::default()
+            .text(self.request.url().as_str())
+            .hash(bytes)
+            .done()
+            .into()
+    }
+
+    pub fn matches(&self, line: &ai7_runtime::guard::Through) -> bool {
+        line.route.track == ai7_protocol::ops::settings::Track::Direct
+            && line.route.model == self.model
+            && match profile::at(
+                self.endpoint.format,
+                &self.model,
+                self.request.url().as_str(),
+            ) {
+                Some((profile, _)) => profile.id == line.route.provider,
+                None => profile::find(&line.route.provider).is_none(),
+            }
+    }
+
     /// 发出去，等到有结局为止。中途丢掉这个 future，盘上停在“可能已出站”。
     pub async fn send(self, departure: Departed) -> Returned {
         self.send_noting(departure).await.0
@@ -490,9 +517,7 @@ impl Prepared {
 
     pub async fn send_noting(self, departure: Departed) -> (Returned, Noted) {
         let through = departure.through();
-        if through.route.track != ai7_protocol::ops::settings::Track::Direct
-            || through.route.model != self.model
-        {
+        if !self.matches(through) {
             return (
                 Returned::new(
                     departure,
@@ -520,6 +545,8 @@ impl Prepared {
             arrived,
             Noted {
                 error: aside.note,
+                retry_after: aside.retry_after,
+                bad_request: aside.bad_request,
                 thinking_tokens: aside.thinking_tokens,
             },
         )
@@ -540,6 +567,8 @@ impl Prepared {
             .heard(aside.first_content, aside.refusal_text);
         let noted = Noted {
             error: aside.note,
+            retry_after: aside.retry_after,
+            bad_request: aside.bad_request,
             thinking_tokens: aside.thinking_tokens,
         };
         (arrived, noted)
@@ -570,11 +599,29 @@ impl Prepared {
         let status = response.status().as_u16();
         let request_id = note::request_id(response.headers(), &self.key);
         if status != 200 {
+            let (retry_after, date) = refusal::retry_after(response.headers(), unix_now());
+            aside.retry_after = retry_after;
+            let retry_after = if date && self.endpoint.base_url.is_empty() {
+                None
+            } else {
+                retry_after
+            };
             return match read_refusal(response, watch).await {
-                Ok((retry_after, body)) => {
+                Ok(body) => {
                     let mut said = String::from_utf8_lossy(&body).into_owned();
                     if !self.key.0.is_empty() {
                         said = said.replace(&self.key.0, "（密钥已抹掉）");
+                    }
+                    if status == 400 {
+                        let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+                        let reason = value
+                            .pointer("/error/message")
+                            .or_else(|| value.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(&said);
+                        if !reason.is_empty() {
+                            aside.bad_request = Some(ai7_runtime::gate::text_digest(reason));
+                        }
                     }
                     aside.refusal_text = RefusalText::new(said);
                     let refusal = refusal::classify(
@@ -630,6 +677,9 @@ impl Prepared {
 /// 回执以外的。都可以落盘和进日志，拒单原话不行。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Noted {
+    /// 同类 400 错误的摘要，绝不保存原话。
+    pub bad_request: Option<ai7_protocol::work::keys::Digest>,
+    pub retry_after: Option<u64>,
     /// 认不出的报错留下的几样。
     pub error: Option<ErrorNote>,
     /// 服务商报的思考用量，已经算在输出里。没报、档案没写在哪的，留空。
@@ -639,6 +689,8 @@ pub struct Noted {
 /// 结局和用量之外，顺路记下的。
 #[derive(Default)]
 struct Aside {
+    bad_request: Option<ai7_protocol::work::keys::Digest>,
+    retry_after: Option<u64>,
     first_content: Option<Duration>,
     refusal_text: Option<RefusalText>,
     /// 流里那条报错的原文，只用来取原因码。
@@ -650,12 +702,7 @@ struct Aside {
 async fn read_refusal(
     mut response: reqwest::Response,
     watch: &mut Watch,
-) -> Result<(Option<u64>, Vec<u8>), UnknownReason> {
-    let retry_after = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse().ok());
+) -> Result<Vec<u8>, UnknownReason> {
     let mut body = Vec::new();
     while let Some(piece) = watch
         .next(response.chunk())
@@ -667,7 +714,7 @@ async fn read_refusal(
             return Err(UnknownReason::Malformed);
         }
     }
-    Ok((retry_after, body))
+    Ok(body)
 }
 
 /// 放正文的字段：没给就是没有；给了却不是字符串，跳过去会丢字，算读不懂。

@@ -38,7 +38,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use lines::Lines;
 pub(crate) use outcome::same_model;
-pub use outcome::{Answer, Outcome, Refusal, RefusalText, Retry, Text, UnknownReason};
+pub use outcome::{
+    Answer, LONGEST_SHORT_WAIT, Outcome, Refusal, RefusalText, Retry, Text, UnknownReason,
+};
 pub use subscription::{Delivery, Subscription, anyone_waiting};
 pub use timeouts::Timeouts;
 pub(crate) use timeouts::{Watch, unix_now};

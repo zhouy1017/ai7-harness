@@ -139,7 +139,7 @@ pub enum UnknownReason {
 /// 限额窗口最长认 31 天。
 const LONGEST_WINDOW: u64 = 31 * 24 * 3600;
 /// 要等这么久以上的，不算短时限流。
-const LONGEST_SHORT_WAIT: u64 = 600;
+pub const LONGEST_SHORT_WAIT: u64 = 120;
 
 impl Refusal {
     /// 按服务商要求等的秒数，分成短时限流和窗口用尽。

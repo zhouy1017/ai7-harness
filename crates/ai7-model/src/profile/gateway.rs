@@ -7,8 +7,7 @@
 //! - 用量：照原厂的字段取，网关改过名的记未知；
 //! - 拒单：只认原厂写明的错误码，别的按结果不明，说了等多久也不当限流。
 //!   Gemini 格式的 429 没有更细的错误码，只有服务商说了等多久才算限流。
-//!   OpenAI 按天的量用完也报 `rate_limit_exceeded`，网关没说等多久的仍当短时限流：
-//!   `ai7-replay` 的假接口就这样扮短时限流，要改得两边一起改。
+//!   网关的 rate_limit_exceeded 也可能是整天用尽，没说等多久就不重试。
 
 use std::sync::LazyLock;
 
@@ -81,6 +80,8 @@ fn openai_errors() -> Value {
         "balance": [
             {"status": 402},
             code(429, "credit_balance_exhausted"),
+            code(429,"billing_not_active"),
+            code(400,"billing_not_active"),
             code(429, "insufficient_quota"),
             {"status": 429, "field": "error.type", "equals": "insufficient_quota"},
         ],
@@ -89,7 +90,7 @@ fn openai_errors() -> Value {
             code(413, "context_length_exceeded"),
         ],
         "rate_limit": [
-            code(429, "rate_limit_exceeded"),
+            {"status":429,"field":"error.code","equals":"rate_limit_exceeded","needs_wait":true},
             code(429, "slow_down"),
         ],
     })

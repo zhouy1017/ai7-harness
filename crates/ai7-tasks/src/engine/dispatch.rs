@@ -1,0 +1,454 @@
+//! 每个运行中的服务共用一个引擎。网络等待不持有锁，不占写线程。
+use super::{
+    Blocked, Gate, Lane, LaneState, Next, ThrottleSlot, Track,
+    book::{self, broken, change, json, park, step_id},
+    lock,
+};
+use ai7_model::{
+    http::{Noted, Prepared},
+    send::{Outcome, Refusal, Returned, UnknownReason},
+};
+use ai7_protocol::{
+    error::ServiceError,
+    ids::{AttemptId, ServiceEpoch},
+    ops::settings::Track as Channel,
+    work::{order::GapWhy, status::Refusal as Why},
+};
+use ai7_runtime::{
+    gate::{Refused, text_digest},
+    guard::{self, Answered, Held, Now, Piece, Sending, Through},
+};
+use ai7_store::{
+    queue::{Store, Write, identity},
+    unreadable,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug)]
+pub enum Dispatch {
+    /// 只处理本机结果，不触网。包括等待另一单、补投、复用、缩小范围。
+    Local(Answered<()>),
+    Blocked(Blocked),
+    Paused(GapWhy),
+    Sent {
+        attempt: AttemptId,
+        next: Next,
+    },
+}
+
+pub struct Engine<'a> {
+    gate: Gate,
+    library: &'a Store,
+    process: ServiceEpoch,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    loaded: BTreeMap<String, Counts>,
+    stopped: BTreeSet<String>,
+    pending: BTreeMap<AttemptId, Pending>,
+}
+
+struct Pending {
+    book: String,
+    answer: Returned,
+    next: Next,
+    lane: Lane,
+}
+
+/// 断路器的可恢复部分。作用域、上一步和报错都只记摘要。
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Counts {
+    failures: Vec<Duration>,
+    timeouts: usize,
+    openings: u32,
+    halted: bool,
+    last: Duration,
+    until: Duration,
+    probe: bool,
+    bad: BTreeMap<String, (String, String, bool)>,
+}
+
+impl Lane {
+    pub fn of(line: &Through) -> Result<Self, Blocked> {
+        if line.route.track == Channel::OfficialClient {
+            return Err(Blocked::ClientNotProven);
+        }
+        Ok(Self {
+            track: Track::Direct,
+            provider: line.route.provider.clone(),
+            site: line.site.clone(),
+            account: line.pool.clone(),
+            model: line.route.model.clone(),
+        })
+    }
+    fn key(&self) -> String {
+        let key = json(&[&self.provider, &self.site, &self.account, &self.model]);
+        format!("lane:{}", text_digest(&key))
+    }
+}
+
+impl Counts {
+    fn load(store: &Store, lane: &Lane) -> Result<Self, ServiceError> {
+        let text: Option<String> = store
+            .read()?
+            .query_row(
+                "SELECT what FROM failure_counts WHERE scope=?1 AND what LIKE '{%'",
+                [lane.key()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(unreadable)?;
+        text.map_or(Ok(Self::default()), |t| {
+            serde_json::from_str(&t).map_err(|_| broken())
+        })
+    }
+
+    fn write(&self, store: &Store, lane: &Lane) -> Result<(), ServiceError> {
+        let scope = lane.key();
+        let times = self
+            .failures
+            .len()
+            .max(self.timeouts)
+            .max(self.openings as usize);
+        let save = times > 0
+            || self.halted
+            || !self.bad.is_empty()
+            || self.probe
+            || self.until > self.last;
+        let data = json(self);
+        store.finish(move |w| {
+            change(
+                w,
+                "DELETE FROM failure_counts WHERE scope=?1 AND what LIKE '{%'",
+                [&scope],
+            )?;
+            if save {
+                change(
+                    w,
+                    "INSERT INTO failure_counts(scope,what,times) VALUES(?1,?2,?3)",
+                    params![scope, data, times.max(1) as i64],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn remember(&mut self, gate: &Gate, lane: &Lane, sent: &Returned, noted: &Noted) -> bool {
+        let gate = lock(&gate.state);
+        let (_, here) = gate
+            .lanes
+            .iter()
+            .find(|(l, _)| l == lane)
+            .expect("已取到名额");
+        self.failures.clone_from(&here.failures);
+        self.timeouts = here.timeouts;
+        self.openings = here.openings;
+        self.halted = here.halted;
+        self.last = here.last;
+        self.until = here.not_before;
+        self.probe = here.probe;
+        let kind = json(&sent.sent().work());
+        if let Some(reason) = noted.bad_request
+            && matches!(
+                sent.outcome(),
+                Outcome::Refused(Refusal::Unknown {
+                    reason: UnknownReason::OtherRefusal { status: Some(400) }
+                })
+            )
+        {
+            let step = text_digest(sent.sent().step()).to_string();
+            let reason = reason.to_string();
+            let stop = self
+                .bad
+                .get(&kind)
+                .is_some_and(|(old, last, stopped)| *stopped || (old == &reason && last != &step));
+            self.bad.insert(kind, (reason, step, stop));
+            return stop;
+        }
+        if self.bad.get(&kind).is_some_and(|(_, _, stopped)| !*stopped) {
+            self.bad.remove(&kind);
+        }
+        false
+    }
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(library: &'a Store, process: ServiceEpoch) -> Self {
+        Self {
+            library,
+            process,
+            gate: Gate::new(),
+            state: Mutex::default(),
+        }
+    }
+
+    fn claim(
+        &self,
+        line: &Through,
+        p: &Piece,
+        now: Duration,
+    ) -> Result<Result<ThrottleSlot, Blocked>, ServiceError> {
+        let lane = match Lane::of(line) {
+            Ok(l) => l,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut state = self.state.lock().expect("发送锁");
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.loaded.entry(lane.key()) {
+            let counts = Counts::load(self.library, &lane)?;
+            let mut gate = lock(&self.gate.state);
+            let mut here = LaneState::new(lane.track);
+            here.failures.clone_from(&counts.failures);
+            here.timeouts = counts.timeouts;
+            here.openings = counts.openings;
+            here.halted = counts.halted;
+            here.probe = counts.probe;
+            here.not_before = counts.until;
+            here.last = counts.last;
+            gate.lanes.push((lane.clone(), here));
+            entry.insert(counts);
+        }
+        if state.loaded[&lane.key()]
+            .bad
+            .get(&json(&p.order.work.kind()))
+            .is_some_and(|(_, _, stop)| *stop)
+        {
+            return Ok(Err(Blocked::SameError));
+        }
+        Ok(self.gate.acquire(&lane, now))
+    }
+
+    pub fn blocked(
+        &self,
+        line: &Through,
+        p: &Piece,
+        now: Duration,
+    ) -> Result<Option<Blocked>, ServiceError> {
+        Ok(self.claim(line, p, now)?.err())
+    }
+
+    pub fn resume(&self, line: &Through) -> Result<(), ServiceError> {
+        let Ok(lane) = Lane::of(line) else {
+            return Ok(());
+        };
+        let mut state = self.state.lock().expect("发送锁");
+        Counts {
+            probe: true,
+            ..Default::default()
+        }
+        .write(self.library, &lane)?;
+        if let Some(counts) = state.loaded.get_mut(&lane.key()) {
+            *counts = Counts {
+                probe: true,
+                ..Default::default()
+            };
+        }
+        self.gate.resume(&lane);
+        Ok(())
+    }
+
+    /// 开新批前重做磁盘预检。仍有没存下的回执时不许放行。
+    pub fn recheck_storage(&self, store: &Store) -> Result<bool, ServiceError> {
+        let book = store.run(|w| identity(w))?;
+        let mut state = self.state.lock().expect("发送锁");
+        if state.pending.values().any(|p| p.book == book) {
+            return Ok(false);
+        }
+        state.stopped.remove(&book);
+        Ok(true)
+    }
+
+    /// 登记、出站、收回执。需要重试时由调用者照 Next 再进本入口，不能绕过登记。
+    pub async fn send(
+        &self,
+        store: &Store,
+        p: Piece,
+        line: Through,
+        sending: Sending,
+        now: Now,
+        http: Prepared,
+    ) -> Result<Dispatch, ServiceError> {
+        let name = identity(&*store.read()?)?;
+        if self.state.lock().expect("发送锁").stopped.contains(&name) {
+            return Ok(Dispatch::Blocked(Blocked::Storage));
+        }
+        let result = self.try_send(store, p, line, sending, now, http).await;
+        if result.is_err() {
+            self.state.lock().expect("发送锁").stopped.insert(name);
+        }
+        result
+    }
+
+    async fn try_send(
+        &self,
+        store: &Store,
+        p: Piece,
+        line: Through,
+        sending: Sending,
+        now: Now,
+        http: Prepared,
+    ) -> Result<Dispatch, ServiceError> {
+        let step = step_id(&p);
+        let pause = |why: GapWhy| {
+            let step = step.clone();
+            let reason = why.clone();
+            store.finish(move |w| {
+                park(
+                    w,
+                    &step,
+                    &reason,
+                    matches!(reason, GapWhy::ResultUnknown {}),
+                )
+            })?;
+            Ok(Dispatch::Paused(why))
+        };
+        if line.route.track != Channel::Direct {
+            return pause(GapWhy::ToolsNotProvenOff {});
+        }
+        if !http.matches(&line) || sending.request != http.digest() || now.process != self.process {
+            return pause(GapWhy::OutsideGrant {});
+        }
+        let at = Duration::from_secs(now.at.max(0) as u64);
+        let open = store
+            .read()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM run_steps s JOIN tasks t ON t.id=s.task
+          JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.id=?1
+          AND t.state IN ('waiting','running') AND o.state IN ('waiting','running')
+          AND (s.state IN ('ready','running') OR (s.state='held' AND s.not_before<=?2)))",
+                params![step, now.at],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(unreadable)?;
+        if !open {
+            return Ok(Dispatch::Blocked(Blocked::Halted));
+        }
+        let slot = match self.claim(&line, &p, at)? {
+            Ok(slot) => slot,
+            Err(Blocked::SameError) => return pause(GapWhy::SameError {}),
+            Err(reason) => return Ok(Dispatch::Blocked(reason)),
+        };
+        let revocation = now.revocation;
+        let permit = match guard::register(store, p, line.clone(), sending, now)? {
+            Answered::Go(ticket) => ticket,
+            Answered::Wait { attempt } => return Ok(Dispatch::Local(Answered::Wait { attempt })),
+            Answered::Collect { attempt } => {
+                return Ok(Dispatch::Local(Answered::Collect { attempt }));
+            }
+            Answered::Reuse { artifact, differs } => {
+                return Ok(Dispatch::Local(Answered::Reuse { artifact, differs }));
+            }
+            Answered::Covered { artifacts } => {
+                return Ok(Dispatch::Local(Answered::Covered { artifacts }));
+            }
+            Answered::Narrow { spans } => return Ok(Dispatch::Local(Answered::Narrow { spans })),
+            Answered::Refused {
+                refused: Refused { why, .. },
+                ..
+            } => return pause(why.unwrap_or(GapWhy::OutsideGrant {})),
+        };
+        let book = identity(&*store.read()?)?;
+        let sent = match permit.depart(store, &line, &http.digest(), revocation) {
+            Ok(d) => d,
+            Err(Held::NotSaved(e, ticket)) => {
+                let _ = ticket.cancel(store);
+                return Err(e);
+            }
+            Err(Held::Refused(r)) => return pause(r.why.unwrap_or(GapWhy::Withdrawn {})),
+        };
+        let start = Instant::now();
+        let (answer, noted) = http.send_noting(sent).await;
+        let lane = Lane::of(&line).map_err(|_| broken())?;
+        let attempt = answer.sent().attempt();
+        let mut state = self.state.lock().expect("发送锁");
+        let mut next = slot.finish(
+            answer.sent().number(),
+            answer.outcome(),
+            at.saturating_add(start.elapsed()),
+            noted.retry_after,
+        );
+        let counts = state.loaded.get_mut(&lane.key()).expect("取名额时已载入");
+        if counts.remember(&self.gate, &lane, &answer, &noted) {
+            next = Next::StopBranch;
+        }
+        state.pending.insert(
+            attempt,
+            Pending {
+                book,
+                answer,
+                next,
+                lane,
+            },
+        );
+        self.save(store, &mut state, attempt)
+    }
+
+    /// 写失败保留原回执。这里没有网络出口。
+    pub fn retry_write(&self, store: &Store, id: AttemptId) -> Result<Dispatch, ServiceError> {
+        let mut state = self.state.lock().expect("发送锁");
+        self.save(store, &mut state, id)
+    }
+
+    fn save(
+        &self,
+        store: &Store,
+        state: &mut State,
+        id: AttemptId,
+    ) -> Result<Dispatch, ServiceError> {
+        let pending = state.pending.get(&id).ok_or_else(broken)?;
+        if pending.book != identity(&*store.read()?)? {
+            return Err(broken());
+        }
+        let receipt = pending.answer.receipt();
+        let step = pending.answer.sent().step().to_owned();
+        let next = pending.next;
+        store.finish(move |w| {
+            if guard::answer(w, id)?.as_ref() == Some(&receipt) {
+                return Ok(());
+            }
+            guard::receive(w, id, &receipt)?;
+            apply(w, &step, next, receipt.outcome.refusal())
+        })?;
+        state.loaded[&pending.lane.key()].write(self.library, &pending.lane)?;
+        pending.answer.record(store);
+        state.pending.remove(&id);
+        Ok(Dispatch::Sent { attempt: id, next })
+    }
+}
+
+fn apply(
+    w: &mut Write<'_>,
+    step: &str,
+    next: Next,
+    refusal: Option<Why>,
+) -> Result<(), ServiceError> {
+    match next {
+        Next::Done | Next::MissingPartOnly | Next::LessInput => Ok(()),
+        Next::RetryAt(at) => {
+            change(
+                w,
+                "UPDATE run_steps SET state='held',not_before=?2,at=unixepoch()
+             WHERE id=?1 AND state IN ('ready','running','held')",
+                params![step, at.as_secs_f64().ceil() as i64],
+            )?;
+            book::touch(w)
+        }
+        Next::Never => park(w, step, &GapWhy::ResultUnknown {}, true),
+        Next::StopBranch => park(w, step, &GapWhy::SameError {}, true),
+        _ => park(
+            w,
+            step,
+            &refusal.map_or(GapWhy::ResultUnknown {}, |refusal| GapWhy::Refused {
+                refusal,
+            }),
+            refusal.is_none(),
+        ),
+    }
+}

@@ -1,14 +1,16 @@
 //! 任务的派发、节流和取消。
 //!
-//! 现在只有发送前后的闸门：同时发几条、被限流和出错后怎么退、哪些客户端不许给书稿。
+//! [`Engine`] 共用一个闸门：同时发几条、被限流和出错后怎么退、哪些客户端不许给书稿。
 //!
 //! 1. 发之前 [`Gate::acquire`]。拿不到就按 [`Blocked`] 等或者停。
 //! 2. 有了结局 [`ThrottleSlot::settle`]，照 [`Next`] 办。没发成、取消了，丢掉 [`ThrottleSlot`] 就行。
 //!
-//! 时间由调用方给，一律是从 Unix 纪元起的时长。记的数只在内存里，重启清零。
+//! 时间由调用方给，一律是从 Unix 纪元起的时长。失败计数由引擎保存到本社库。
 
 mod book;
+mod dispatch;
 pub use book::{Delivery, Restart, cancel, deliver, restart, withdraw};
+pub use dispatch::{Dispatch, Engine};
 mod limits;
 #[cfg(test)]
 mod tests;
@@ -53,12 +55,17 @@ pub struct Lane {
 /// 现在为什么不能发。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
+    SameError,
+    Storage,
+    WrongRoute,
     /// 这家客户端没证明过工具全关，不给书稿。等不来，要换别的办法。
     ClientNotProven,
     /// 这一道停了，等编辑处理以后 [`Gate::resume`]。
     Halted,
     /// 整道冷却中，到这个时刻再来。
-    Cooling { until: Duration },
+    Cooling {
+        until: Duration,
+    },
     /// 这一道在途的已经到上限。
     LaneFull,
     /// 这个客户端登录正在跑另一条。
@@ -127,6 +134,9 @@ struct LaneState {
     /// 这个编号以前发出的，断路器不再看。
     opened_at: u64,
     failures: Vec<Duration>,
+    timeouts: usize,
+    probe: bool,
+    last: Duration,
     /// 断路器连续打开了几次。不是 0 就是还没好，一次只试一条。
     openings: u32,
 }
@@ -145,6 +155,9 @@ impl LaneState {
             halved_at: 0,
             opened_at: 0,
             failures: Vec::new(),
+            timeouts: 0,
+            probe: false,
+            last: Duration::ZERO,
             openings: 0,
         }
     }
@@ -190,7 +203,8 @@ impl Gate {
                 state.lanes.push(new);
                 state.lanes.len() - 1
             });
-        let here = &state.lanes[index].1;
+        let here = &mut state.lanes[index].1;
+        here.advance(now);
         if here.halted {
             return Err(Blocked::Halted);
         }
@@ -199,7 +213,11 @@ impl Gate {
                 until: here.not_before,
             });
         }
-        let limit = if here.openings > 0 { 1 } else { here.limit };
+        let limit = if here.probe || here.openings > 0 {
+            1
+        } else {
+            here.limit
+        };
         if here.in_flight >= limit {
             return Err(Blocked::LaneFull);
         }
@@ -227,11 +245,15 @@ impl Gate {
     /// 编辑处理过了（换了密钥、充了值、点了立即重试）。解开停着和冷却中的道。
     pub fn resume(&self, lane: &Lane) {
         let mut state = lock(&self.state);
+        let issued = state.issued;
         if let Some((_, here)) = state.lanes.iter_mut().find(|(one, _)| one == lane) {
             here.halted = false;
             here.not_before = Duration::ZERO;
             here.failures.clear();
             here.openings = 0;
+            here.timeouts = 0;
+            here.probe = true;
+            here.opened_at = issued;
         }
     }
 }
@@ -239,9 +261,33 @@ impl Gate {
 impl ThrottleSlot {
     /// 交回结局。`attempt` 是这次发送的身份，尝试号决定还能不能自动再发。
     pub fn settle(self, attempt: &Attempt, outcome: &Outcome, now: Duration) -> Next {
+        self.settle_noted(attempt, outcome, now, None)
+    }
+
+    pub fn settle_noted(
+        self,
+        attempt: &Attempt,
+        outcome: &Outcome,
+        now: Duration,
+        retry_after: Option<u64>,
+    ) -> Next {
+        self.finish(attempt.number, outcome, now, retry_after)
+    }
+    fn finish(
+        self,
+        number: u32,
+        outcome: &Outcome,
+        now: Duration,
+        retry_after: Option<u64>,
+    ) -> Next {
         let mut state = lock(&self.state);
         let issued = state.issued;
         let (lane, here) = &mut state.lanes[self.lane];
+        here.advance(now);
+        if !matches!(outcome, Outcome::Refused(Refusal::Unknown { .. })) {
+            here.timeouts = 0;
+            here.failures.clear();
+        }
         match outcome {
             Outcome::Completed(_) => {
                 here.answered(lane.track, self.number);
@@ -263,9 +309,12 @@ impl ThrottleSlot {
                     let told = wait_seconds.map(Duration::from_secs);
                     let at = now.saturating_add(backoff(told));
                     here.not_before = here.not_before.max(at);
-                    if told.is_some_and(|wait| wait > limits::LONGEST_SHORT_WAIT) {
+                    if told.is_some_and(|wait| wait.as_secs() > ai7_model::send::LONGEST_SHORT_WAIT)
+                    {
+                        here.probe = true;
+                        here.opened_at = issued;
                         Next::ScheduleAt(here.not_before)
-                    } else if attempt.number <= limits::AUTOMATIC_RETRIES {
+                    } else if number <= limits::AUTOMATIC_RETRIES {
                         Next::RetryAt(here.not_before)
                     } else {
                         Next::Suspend
@@ -285,10 +334,16 @@ impl ThrottleSlot {
                     here.successes = 0;
                     let at = Duration::from_secs(*at);
                     here.not_before = here.not_before.max(at);
-                    Next::ScheduleAt(at)
+                    here.probe = true;
+                    here.opened_at = issued;
+                    Next::ScheduleAt(here.not_before)
                 }
                 Refusal::Unknown { reason } => {
                     here.successes = 0;
+                    if matches!(reason, UnknownReason::OtherRefusal { status: Some(429) }) {
+                        let wait = backoff(retry_after.map(Duration::from_secs));
+                        here.not_before = here.not_before.max(now.saturating_add(wait));
+                    }
                     here.unclear(*reason, self.number, issued, now)
                 }
             },
@@ -305,11 +360,29 @@ impl Drop for ThrottleSlot {
 }
 
 impl LaneState {
+    fn advance(&mut self, now: Duration) {
+        if now < self.last {
+            let by = self.last - now;
+            self.not_before = self.not_before.saturating_sub(by);
+            for time in &mut self.failures {
+                *time = time.saturating_sub(by);
+            }
+        }
+        self.last = now;
+    }
+
     /// 服务商正常处理了。上一波晚到的不算数。
     fn answered(&mut self, track: Track, number: u64) {
         if number > self.opened_at {
             self.failures.clear();
-            self.openings = 0;
+            self.timeouts = 0;
+            if self.probe || self.openings > 0 {
+                self.limit = Self::new(track).limit;
+                self.successes = 0;
+                self.probe = false;
+                self.openings = 0;
+                return;
+            }
         }
         if number > self.halved_at && number > self.opened_at {
             self.successes += 1;
@@ -342,6 +415,15 @@ impl LaneState {
             Why::OtherRefusal { status } => status,
             _ => None,
         };
+        let timeout = matches!(
+            reason,
+            Why::FirstByteTimeout | Why::SilenceTimeout | Why::TotalTimeout
+        );
+        self.timeouts = if timeout {
+            self.timeouts.saturating_add(1)
+        } else {
+            0
+        };
         if matches!(status, Some(401..=404)) || reason == Why::ClientSaysLimit {
             self.halt();
             return Next::WaitForEditor;
@@ -358,13 +440,16 @@ impl LaneState {
                     | Why::SilenceTimeout
                     | Why::TotalTimeout
             );
+        if !server_failed {
+            self.failures.clear();
+        }
         if !server_failed || number <= self.opened_at {
             return Next::Never;
         }
         self.failures
             .retain(|at| now.saturating_sub(*at) <= limits::FAILURE_WINDOW);
         self.failures.push(now);
-        if self.openings == 0 && self.failures.len() < limits::FAILURES_TO_OPEN {
+        if self.openings == 0 && self.failures.len().max(self.timeouts) < limits::FAILURES_TO_OPEN {
             return Next::Never;
         }
         // 打开。半开时试的那一条失败，也是再打开一次。

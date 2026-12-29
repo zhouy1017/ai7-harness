@@ -37,14 +37,14 @@ pub enum Fault {
     Truncate { keep_chars: usize },
     /// 发到一半连接断了。
     Disconnect { keep_chars: usize },
-    /// 短时限流。等待最多 600 秒，再长就不叫短时了。
+    /// 短时限流。等待最多 120 秒，再长就不叫短时了。
     RateLimit { wait_seconds: Option<u64> },
-    /// 额度窗口用尽，多少秒后重置。要在 600 秒到 31 天之间，或者不知道。
+    /// 额度窗口用尽，多少秒后重置。要在 120 秒到 31 天之间，或者不知道。
     WindowExhausted { reset_after: Option<u64> },
 }
 
 /// 这两个界限和 `ai7-model` 的分类一致，超出去它会读成别的。
-const LONGEST_SHORT_WAIT: u64 = 600;
+use ai7_model::send::LONGEST_SHORT_WAIT;
 const LONGEST_WINDOW: u64 = 31 * 24 * 3600;
 
 struct Scripted {

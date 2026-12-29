@@ -741,6 +741,18 @@ fn chat_refusals_follow_the_documented_codes() {
             body("slow_down", "rate_limit_error"),
             limited(None),
         ),
+        (
+            429,
+            None,
+            body("rate_limit_exceeded", "requests"),
+            other(429),
+        ),
+        (
+            429,
+            None,
+            body("billing_not_active", "x"),
+            Refusal::BalanceExhausted,
+        ),
         // 等得太久，不算短时限流。
         (
             429,
@@ -1496,4 +1508,18 @@ fn a_confirmed_address_is_used_only_while_it_stays_the_same() {
             "{model}"
         );
     }
+}
+#[tokio::test]
+async fn gateway_without_numeric_retry_seconds_is_never_retried_blindly() {
+    let body = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
+    for header in ["", "retry-after: Sun, 06 Nov 2095 08:49:37 GMT\r\n"] {
+        let settled = receive(Format::ChatCompletions, error(429, header, body)).await;
+        assert_eq!(settled.outcome, Outcome::Refused(other(429)));
+    }
+    let settled = receive(
+        Format::ChatCompletions,
+        error(429, "retry-after-ms: 1250\r\nretry-after: 40\r\n", body),
+    )
+    .await;
+    assert_eq!(settled.outcome, Outcome::Refused(limited(Some(2))));
 }
