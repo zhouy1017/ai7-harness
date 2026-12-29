@@ -27,6 +27,14 @@ mod carry;
 mod chapters;
 mod comments;
 mod draft;
+mod originals;
+mod preview;
+mod reuse;
+pub mod versions;
+
+pub use preview::{
+    Decision, Impact, Issue, ManualAnswer, Preview, Question, ReviewError, VersionReasons,
+};
 
 pub use draft::Draft;
 

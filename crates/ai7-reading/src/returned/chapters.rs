@@ -7,7 +7,7 @@ use ai7_text::{LinkKind, Pairing, retained_chars};
 use super::{Chapter, ChapterChange, ChapterKind, Grade, Input, Numbering};
 
 /// 哪一段属于哪一章。
-fn owners(chapters: &[Chapter], paragraphs: usize) -> Vec<Option<usize>> {
+pub(super) fn owners(chapters: &[Chapter], paragraphs: usize) -> Vec<Option<usize>> {
     let mut all = vec![None; paragraphs];
     for (nth, chapter) in chapters.iter().enumerate() {
         let end = chapter.paragraphs.end.min(paragraphs);

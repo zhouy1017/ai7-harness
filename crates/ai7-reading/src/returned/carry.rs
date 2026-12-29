@@ -725,10 +725,9 @@ impl<'a> Carry<'a> {
     /// 配到了这一段，而且旧稿那一段在新稿里没有另一份像它的。
     pub fn follows_surely(&self, old: ParagraphId, new: usize) -> bool {
         self.follows(old, new)
-            && !self
-                .number
-                .get(&old)
-                .is_some_and(|&old| self.repeated.contains(&old) || self.twin(old))
+            && !self.number.get(&old).is_some_and(|&old| {
+                !self.pairing.confirmed(old) && (self.repeated.contains(&old) || self.twin(old))
+            })
     }
 
     /// 旧稿的这一段照建议改完是什么样。重叠的建议取靠后的那一条。
@@ -754,7 +753,7 @@ impl<'a> Carry<'a> {
     /// 配对说这一段没了，原处没有冒出认不出来历的新段，别处也找不到像它的字，才说删了。
     /// 短段改得多的，配对当作删一段、添一段，那是改写，不是删。
     fn deleted(&self, old: usize) -> bool {
-        if self.new.is_empty() {
+        if self.new.is_empty() || self.pairing.confirmed(old) {
             return true;
         }
         let mut pairs: HashSet<(char, char)> = bigrams(self.old[old].text).collect();
@@ -848,6 +847,9 @@ impl<'a> Carry<'a> {
 
     /// 这一段在旧稿或新稿里还有一模一样或很像的一份，现在是哪一份说不清。
     fn twin(&self, old: usize) -> bool {
+        if self.pairing.confirmed(old) {
+            return false;
+        }
         if self.doubled.contains(&old) {
             return true;
         }
@@ -1014,7 +1016,7 @@ impl<'a> Carry<'a> {
         }
         // 段落有多份时，须有独立对回的批注锚点恰好圈住引文，且与段落配对给的位置一致。
         // 锚点本身不能替代段落配对。
-        if self.repeated.contains(&old) || self.twin(old) {
+        if !self.pairing.confirmed(old) && (self.repeated.contains(&old) || self.twin(old)) {
             if let Some(at) = anchor
                 && !span.quote.is_empty()
                 && self.pairing.locate(old, span.range).ok().flatten()

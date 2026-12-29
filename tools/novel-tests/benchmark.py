@@ -199,6 +199,19 @@ def copy_errors(raw):
     return errors
 
 
+def offers(rows):
+    """另存提示的近似。待核组不等于编辑操作数，删稿与 Preview 同一门槛，空段不计。"""
+    count = dict.fromkeys(("questions", "cut_only", "neither"), 0)
+    wrong = dict(count)
+    for row in rows:
+        gone = row["removed"] + row["missed_delete"]
+        cut = gone >= 10 and gone * 5 >= row["old"] - row["blank"]
+        key = "questions" if row["groups"] > 10 else "cut_only" if cut else "neither"
+        count[key] += 1
+        wrong[key] += row["wrong"] + row["ghost"]
+    return {"rounds": count, "wrong": wrong}
+
+
 def four(folder, bins):
     scores, ledgers = [], []
     for exe in bins:
@@ -236,7 +249,9 @@ def four(folder, bins):
         print("四书" + name, {k: sum(v[k] for v in scores.values()) for k in
                            ("exact", "partial", "wrong", "ghost", "missed_delete",
                             "pending", "groups", "outside", "incomplete")})
-    return {"baseline": BASELINE, "books": TITLES, "changes": changed, "audit": summary,
+    offered = offers(current.values())
+    print("四书推荐另存的轮数和其中认错的旧段，按待核组多、仅删稿多、都不推荐分列", offered)
+    return {"offers": offered, "baseline": BASELINE, "books": TITLES, "changes": changed, "audit": summary,
             "before": old, "current": current, "first_commit": FIRST, "first": first,
             "incremental": incremental, "second": second, "copy_errors": copies, "copy_totals": totals}
 

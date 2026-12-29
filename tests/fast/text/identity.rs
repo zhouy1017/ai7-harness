@@ -1299,3 +1299,51 @@ fn an_excerpt_title_does_not_displace_a_surrounded_original() {
         }
     }
 }
+
+#[test]
+fn choices_cannot_borrow_a_candidate_from_another_group_or_change_a_settled_link() {
+    let old = [
+        "起头这一段没有任何变化",
+        "城东的闸门应于三月初开放",
+        "城东的闸门应于四月初开放",
+        "他们随后过了桥去江南",
+        "院子里的桂花在九月开放",
+        "院子里的桂花在八月开放",
+    ];
+    let new = [
+        old[0],
+        "城东的闸门应于五月初开放",
+        old[1],
+        old[3],
+        "院子里的桂花在十月开放",
+        old[4],
+    ];
+    let p = pair(&old, &new);
+    assert_eq!(
+        p.links()
+            .iter()
+            .filter(|l| l.kind == LinkKind::Unclear)
+            .count(),
+        2,
+        "{:?}",
+        p.links()
+    );
+    let before = p.links().to_vec();
+    assert!(p.confirm(&[]).is_none());
+    assert!(p.confirm(&[(&[], &[1])]).is_none());
+    assert!(p.confirm(&[(&[0], &[0])]).is_none());
+    assert!(p.confirm(&[(&[1], &[5])]).is_none());
+    assert!(p.confirm(&[(&[1], &[1]), (&[4], &[9])]).is_none());
+    assert!(p.confirm(&[(&[7], &[5])]).is_none());
+    assert!(p.confirm(&[(&[1], &[2]), (&[1], &[1])]).is_none());
+    assert!(p.confirm(&[(&[1], &[2]), (&[2], &[2])]).is_none());
+    assert!(p.confirm(&[(&[1], &[1, 1])]).is_none());
+    assert!(p.confirm(&[(&[1, 2], &[1, 2])]).is_none());
+    let q = p.confirm(&[(&[1], &[1])]).unwrap();
+    assert_eq!(q.heir(1), Some(1));
+    assert_eq!(q.heir(2), None);
+    assert_eq!(q.heir(4), None);
+    assert_eq!(q.heir(3), Some(3));
+    assert!(q.confirm(&[(&[1], &[2])]).is_none());
+    assert_eq!(p.links(), before);
+}

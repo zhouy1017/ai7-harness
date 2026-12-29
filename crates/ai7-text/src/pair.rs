@@ -62,6 +62,7 @@ pub struct Pairing<'a> {
     /// 旧段在 `links` 里的位置。
     place: Vec<usize>,
     flow: Option<crate::reflow::Flow>,
+    confirmed: Vec<bool>,
 }
 
 impl Pairing<'_> {
@@ -79,6 +80,188 @@ impl Pairing<'_> {
         (paired && link.old[0] == old).then(|| link.new[0])
     }
 
+    /// 按编辑选定的去向重新配对。每项的旧段和新段必须是同一待核组里的连续段。
+    /// 新侧留空表示明确选了“原段已删”。多项一起交回时，只要一项失效，整批不生效。
+    /// 调用方负责把编辑看到的候选绑定到本次返稿和本轮配对。
+    pub fn confirm(&self, choices: &[(&[usize], &[usize])]) -> Option<Self> {
+        if choices.is_empty() {
+            return None;
+        }
+        let mut used_old = vec![false; self.old.len()];
+        let mut used_new = vec![false; self.new.len()];
+        let mut touched = vec![false; self.links.len()];
+        let mut links = Vec::with_capacity(self.links.len());
+        for &(left, right) in choices {
+            let at = *self.place.get(*left.first()?)?;
+            let group = &self.links[at];
+            if group.kind != LinkKind::Unclear || (left.len() != 1 && right.len() != 1) {
+                return None;
+            }
+            for (chosen, pool, taken) in [
+                (left, &group.old, &mut used_old),
+                (right, &group.new, &mut used_new),
+            ] {
+                if !chosen.windows(2).all(|w| w[0].checked_add(1) == Some(w[1])) {
+                    return None;
+                }
+                for &i in chosen {
+                    if pool.binary_search(&i).is_err() || mem::replace(&mut taken[i], true) {
+                        return None;
+                    }
+                }
+            }
+            touched[at] = true;
+            let kind = match (left.len(), right.len()) {
+                (_, 0) => LinkKind::Removed,
+                (1, 1) if self.old[left[0]] == self.new[right[0]] => LinkKind::Same,
+                (1, 1) => LinkKind::Edited,
+                (1, _) => LinkKind::Split,
+                _ => LinkKind::Merged,
+            };
+            links.push(Link {
+                kind,
+                old: left.to_vec(),
+                new: right.to_vec(),
+                moved: false,
+            });
+        }
+        let counts = std::cell::OnceCell::new();
+        for (at, group) in self.links.iter().enumerate() {
+            if !touched[at] {
+                links.push(group.clone());
+                continue;
+            }
+            let remaining = |all: &[usize], used: &[bool]| {
+                all.iter()
+                    .copied()
+                    .filter(|&i| !used[i])
+                    .collect::<Vec<_>>()
+            };
+            let old = remaining(&group.old, &used_old);
+            if old.is_empty() {
+                continue;
+            }
+            let new = remaining(&group.new, &used_new);
+            // 还没确认的旧段即使眼下没有去向，也不能替编辑说它删了。
+            if let Some(proved) = self.independent(&counts, &old, &new) {
+                links.extend(proved);
+            } else {
+                links.push(Link {
+                    kind: LinkKind::Unclear,
+                    old,
+                    new,
+                    moved: false,
+                });
+            }
+        }
+        let mut next = finish(&self.old, &self.new, links);
+        next.flow = self.flow.clone();
+        for (used, previous) in used_old.iter_mut().zip(&self.confirmed) {
+            *used |= previous;
+        }
+        next.confirmed = used_old;
+        next.order();
+        Some(next)
+    }
+
+    fn order(&mut self) {
+        let matched = self
+            .links
+            .iter_mut()
+            .filter(|l| {
+                !matches!(
+                    l.kind,
+                    LinkKind::Added | LinkKind::Removed | LinkKind::Unclear
+                )
+            })
+            .collect::<Vec<_>>();
+        let starts = matched.iter().map(|l| l.new[0]).collect::<Vec<_>>();
+        for (link, steady) in matched.into_iter().zip(longest_rise(&starts)) {
+            link.moved = !steady;
+        }
+    }
+
+    /// 这一段的去向是否已经另行核准（包括明确选了删除）。
+    pub fn confirmed(&self, old: usize) -> bool {
+        self.confirmed.get(old) == Some(&true)
+    }
+
+    /// 用章表发现跨章孤立同文时，可以撤下自动归属，不能用它改配别处。
+    /// 编辑已经选过的段和没有失去相邻正文的整块挪动都不在此列。
+    pub fn question_isolated(&self, numbers: &[usize]) -> Option<Self> {
+        let mut result = self.clone();
+        for &i in numbers {
+            let &at = self.place.get(i)?;
+            let l = &mut result.links[at];
+            if l.kind != LinkKind::Same || self.confirmed(i) || i == 0 || i + 1 == self.old.len() {
+                return None;
+            }
+            let beside = |n: usize| {
+                let other = &self.links[self.place[n]];
+                (other.kind == LinkKind::Same && !other.moved).then(|| other.new[0])
+            };
+            if beside(i - 1)? + 1 != beside(i + 1)? {
+                return None;
+            }
+            l.kind = LinkKind::Unclear;
+            l.moved = false;
+        }
+        result.order();
+        Some(result)
+    }
+
+    /// 余段要全稿双向唯一，再重做配对。组外副本、只差标点的重文也算竞争。
+    fn independent(
+        &self,
+        counts: &std::cell::OnceCell<HashMap<Vec<char>, [usize; 2]>>,
+        old: &[usize],
+        new: &[usize],
+    ) -> Option<Vec<Link>> {
+        if old.len() != new.len() {
+            return None;
+        }
+        // 整批至多重扫一次。只数旧稿中原本待核的文字。
+        let single = counts.get_or_init(|| {
+            let mut count = HashMap::new();
+            for group in self.links.iter().filter(|l| l.kind == LinkKind::Unclear) {
+                for &i in &group.old {
+                    count.insert(Item::new(self.old[i]).key().to_vec(), [0, 0]);
+                }
+            }
+            for (side, book) in [&self.old, &self.new].into_iter().enumerate() {
+                for text in book {
+                    if let Some(n) = count.get_mut(Item::new(text).key()) {
+                        n[side] += 1;
+                    }
+                }
+            }
+            count
+        });
+        if old
+            .iter()
+            .any(|&i| single.get(Item::new(self.old[i]).key()) != Some(&[1, 1]))
+        {
+            return None;
+        }
+        let a: Vec<_> = old.iter().map(|&i| self.old[i]).collect();
+        let b: Vec<_> = new.iter().map(|&i| self.new[i]).collect();
+        if a.iter().any(|s| Item::new(s).words() < COINCIDENCE_CHARS) {
+            return None;
+        }
+        pair(&a, &b)
+            .links()
+            .iter()
+            .map(|l| {
+                (l.kind == LinkKind::Same).then(|| Link {
+                    kind: LinkKind::Same,
+                    old: vec![old[l.old[0]]],
+                    new: vec![new[l.new[0]]],
+                    moved: false,
+                })
+            })
+            .collect()
+    }
+
     /// 旧段里的一个位置，在新稿里是哪一段的哪里。
     ///
     /// 只有所指文字原样还在、而且说得清是哪一处时才给出新位置；其余返回 `Ok(None)`，也就是待重定位。
@@ -90,7 +273,8 @@ impl Pairing<'_> {
     ) -> Result<Option<(usize, TextRange)>, PositionError> {
         let text = self.old.get(old).ok_or(PositionError::OutOfBounds)?;
         let link = &self.links[self.place[old]];
-        if let Some(flow) = &self.flow
+        if !self.confirmed(old)
+            && let Some(flow) = &self.flow
             && matches!(link.kind, LinkKind::Merged | LinkKind::Split)
         {
             return flow.locate(old, range, &link.new);
@@ -842,6 +1026,7 @@ fn finish<'a>(old: &[&'a str], new: &[&'a str], mut links: Vec<Link>) -> Pairing
         links,
         place,
         flow: None,
+        confirmed: Vec::new(),
     }
 }
 
@@ -871,6 +1056,98 @@ pub(crate) fn longest_rise(values: &[usize]) -> Vec<bool> {
 mod tests {
     use super::*;
     use crate::like::WORK;
+
+    fn one_question<'a>(a: &[&'a str], b: &[&'a str]) -> Pairing<'a> {
+        finish(
+            a,
+            b,
+            vec![Link {
+                kind: LinkKind::Unclear,
+                old: (0..a.len()).collect(),
+                new: (0..b.len()).collect(),
+                moved: false,
+            }],
+        )
+    }
+
+    #[test]
+    fn confirming_one_pair_requires_independent_evidence_for_the_rest() {
+        let a = "大风刮走了山顶的积雪";
+        let b = "湖边村庄的炊烟飘散在暮色里";
+        let c = "邮差从远方捎来家里的消息";
+        for (last, clear) in [(c, true), (b, false)] {
+            let p = one_question(&[a, b, last], &[last, "另一处去向", b]);
+            let q = p.confirm(&[(&[0], &[1])]).unwrap();
+            assert_eq!(p.heir(0), None);
+            assert_eq!(q.heir(0), Some(1));
+            assert!(q.confirmed(0));
+            assert!(!q.confirmed(1));
+            assert_eq!(q.heir(1), clear.then_some(2));
+            assert_eq!(q.heir(2), clear.then_some(0));
+            if clear {
+                assert!(q.links()[2].moved);
+                assert_eq!(
+                    q.locate(1, TextRange::new(1, 3)),
+                    Ok(Some((2, TextRange::new(1, 3))))
+                );
+            } else {
+                assert_eq!(q.links()[1].new, [0, 2]);
+                let r = q.confirm(&[(&[1], &[0])]).unwrap();
+                assert_eq!(r.heir(1), Some(0));
+                assert!(r.confirmed(0));
+            }
+        }
+    }
+
+    #[test]
+    fn remaining_pairs_must_also_be_unique_outside_the_question() {
+        let a = "大风刮走了山顶的积雪";
+        let b = "湖边村庄的炊烟飘散在暮色里";
+        let c = "邮差从远方捎来家里的消息";
+        for extra in [b, "湖边村庄的炊烟，飘散在暮色里。"] {
+            let p = finish(
+                &[a, b, c],
+                &[c, "另一处去向", b, extra],
+                vec![Link {
+                    kind: LinkKind::Unclear,
+                    old: vec![0, 1, 2],
+                    new: vec![0, 1, 2],
+                    moved: false,
+                }],
+            );
+            let q = p.confirm(&[(&[0], &[1])]).unwrap();
+            assert_eq!(q.heir(1), None);
+            assert_eq!(q.locate(1, TextRange::new(0, 3)), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_selected_split_or_join_recovers_only_the_quote_that_still_fits() {
+        let full = "早上送来的布告已经贴在墙上";
+        let choices = ["早上送来的布告", "已经贴在墙上", full];
+        let p = one_question(&[full], &choices);
+        assert!(p.confirm(&[(&[0], &[0, 2])]).is_none());
+        let q = p.confirm(&[(&[0], &[0, 1])]).unwrap();
+        assert_eq!(q.links()[0].kind, LinkKind::Split);
+        assert_eq!(q.links()[1].kind, LinkKind::Added);
+        assert_eq!(
+            q.locate(0, TextRange::new(7, 10)),
+            Ok(Some((1, TextRange::new(0, 3))))
+        );
+        assert_eq!(q.locate(0, TextRange::new(5, 8)), Ok(None));
+        let p = one_question(&choices, &[full]);
+        let q = p.confirm(&[(&[0, 1], &[0])]).unwrap();
+        assert_eq!(q.links()[0].kind, LinkKind::Merged);
+        assert_eq!(
+            q.locate(1, TextRange::new(0, 3)),
+            Ok(Some((0, TextRange::new(7, 10))))
+        );
+        assert_eq!(q.links()[1].kind, LinkKind::Unclear);
+        let q = q.confirm(&[(&[2], &[])]).unwrap();
+        assert_eq!(q.links()[1].kind, LinkKind::Removed);
+        assert!(q.confirmed(2));
+    }
+
     /// T-425 的八段候选按逐字比对打分，不能用最长公共子序列长度冒充。
     /// 在补查遗漏段之前直接看候选。完整配对还要认出第九和第十段，另在集成测试核对。
     #[test]

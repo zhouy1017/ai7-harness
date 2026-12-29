@@ -4,6 +4,7 @@ mod cases;
 mod identity;
 mod mixed;
 mod novels;
+mod preview;
 mod random;
 mod regress;
 mod second;

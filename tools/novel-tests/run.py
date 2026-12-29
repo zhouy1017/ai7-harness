@@ -128,6 +128,21 @@ def check_suite(suite, expected):
         "chapters": ["explicit_chapters"],
         "handling": ["held", "relocate", "gone", "response_windows"],
     }
+    # 第二阶段只在公版开发集上比较。保留第一阶段各栏原有单位和分母。
+    reviews = {}
+    if suite != "holdout":
+        cmd.insert(-1, "returned_calc::preview::novels::")
+        columns.update({
+            "ordinary": ["questions", "operations", "remaining", "reused", "unreviewed",
+                         "recommended", "return_wrong", "return_missing"],
+            "column": ["column_marks", "column_questions", "column_operations",
+                       "column_remaining", "column_wrong", "column_missing"],
+            "disputes": ["manual_notes", "open_notes", "version_offered",
+                         "note_wrong", "note_missing"],
+        })
+    if suite == "dev":
+        columns["mixed"] = ["mixed_questions", "mixed_operations", "mixed_remaining",
+                            "mixed_notes", "mixed_wrong", "mixed_missing"]
     seen = {key: set() for key in columns}
     totals = {k: 0 for k in [*seen, *(name for fields in columns.values() for name in fields)]}
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding="utf-8") as child:
@@ -140,6 +155,9 @@ def check_suite(suite, expected):
                 totals[kind] += int(count)
                 for col, value in zip(columns[kind], more, strict=True):
                     totals[col] += int(value)
+                if kind in {"ordinary", "column", "disputes", "mixed"}:
+                    row = dict(zip([kind, *columns[kind]], map(int, [count, *more]), strict=True))
+                    reviews.setdefault(book, {}).update(row)
         if child.wait():
             raise SystemExit(child.returncode)
     require(all(ids == expected for ids in seen.values()), "验收版本缺失或与登记不一致")
@@ -152,6 +170,27 @@ def check_suite(suite, expected):
         confirmed=(totals["paragraphs"] + totals["structural_groups"] +
                    totals["break_groups"] + totals["copy_confirmed"]),
         pending=totals["copy_pending"] + totals["rival_groups"], wrong=0, missing=0)
+    for row in reviews.values():
+        require(row["ordinary"] == row["reused"] + row["unreviewed"]
+                and row["operations"] <= 10
+                and not any(row[key] for key in ("remaining", "recommended", "return_wrong",
+                                                  "return_missing")), "普通返稿漏项、错认或操作超限")
+        if suite == "dev":
+            require(row["mixed"] == row["ordinary"]
+                    and 1 + row["mixed_notes"] == row["mixed_questions"]
+                    == row["mixed_operations"] <= 10
+                    and not any(row[key] for key in ("mixed_remaining", "mixed_wrong",
+                                                      "mixed_missing")), "整本混合返稿核销不符")
+        require(row["column_marks"] == row["column"] * 3
+                and row["column_operations"] == row["column_questions"] == 1
+                and not any(row[key] for key in ("column_remaining", "column_wrong",
+                                                  "column_missing")), "副本成列对照不符")
+        require(row["disputes"] == row["manual_notes"] + row["open_notes"]
+                and row["version_offered"] == int(row["disputes"] > 10)
+                and not row["note_wrong"] and not row["note_missing"], "独立批注数或推荐不符")
+    if reviews:
+        for book in sorted(reviews):
+            print("REVIEW", book, json.dumps(reviews[book], sort_keys=True))
     print(json.dumps({"suite": suite, **totals, "groups": groups}))
 
 
