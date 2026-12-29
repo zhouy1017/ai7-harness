@@ -32,10 +32,12 @@ import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
 import {
   detailOf,
+  lookOf,
   type Now,
   useLibrary,
   useNow,
   useNowList,
+  usePreview,
   useTaskNow,
 } from "./now";
 import { isRestored, RESTORED, useSawRestored } from "./sawRestored";
@@ -58,7 +60,9 @@ export function useOnline(): boolean {
 }
 
 /** 这几份能不能照着定；没读成的说出来，能再试一次。换过书库的，等新的读回来以前也说。 */
-export function useRenewed(read: readonly [ReadOp, Now<unknown>][]): {
+export function useRenewed(
+  read: readonly (readonly [ReadOp, Now<unknown>])[],
+): {
   sure: boolean;
   says: ComponentChildren;
 } {
@@ -92,7 +96,7 @@ export function useLookedAgain(
   still: string,
   { seen = "", version = "" } = {},
 ) {
-  const { same, why, swapped } = useSameLibrary(
+  const { same, says, swapped } = useSameLibrary(
     `${not}。选的都还在，看看现在的样子，要做就再点一次。`,
   );
   const { library } = useLibrary();
@@ -110,7 +114,7 @@ export function useLookedAgain(
     /** 换没换过的话，和要重新认的那一勾。 */
     asks: (
       <>
-        {why && <p role="alert">{why}</p>}
+        {says}
         {(swapped || changed) && (
           <label>
             <input
@@ -268,6 +272,7 @@ export function ResendDialog({
           <input
             type="checkbox"
             checked={agreed}
+            disabled={!all || !sure}
             onChange={(event) => agree(event.currentTarget.checked)}
           />{" "}
           {grown > 0
@@ -518,12 +523,12 @@ export function SwitchDialog({
 /** 补查缺口：另起一个只补缺口的审阅。确认框只有任务、范围、模型。 */
 export function FillDialog({
   task,
-  refused = false,
+  refused,
   onClose,
   onSure,
 }: Props & {
-  /** 刚交过一次，服务说有恢复回来的、编辑没有认过。 */
-  refused?: boolean | undefined;
+  /** 刚交过的那一次：服务说有恢复回来的、编辑没有认过。选过的照旧带着。 */
+  refused?: StartTask | undefined;
   onSure: (start: StartTask) => void;
 }) {
   const app = useApp();
@@ -540,9 +545,9 @@ export function FillDialog({
     name: "tasks.preview",
     params: { manuscript: task.manuscript, request },
   } as const;
-  const seen = useNow(op);
+  const seen = usePreview(op);
   const preview = seen.value;
-  const { same, why } = useSameLibrary();
+  const { same, says: moved } = useSameLibrary();
   const job = jobOf.review(task.manuscript);
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
@@ -557,7 +562,10 @@ export function FillDialog({
     [detailOf(task), now],
   ]);
   const name = (route: Route) => nameOf(route, settings.value, providers.value);
-  const [other, setOther] = useState<string>();
+  const [other, setOther] = useState(() => {
+    const chosen = refused?.routes[0]?.route;
+    return chosen && idOf(chosen);
+  });
   const [reread, setReread] = useState<Reread>();
   // 选的那一条后来没有了，就是没有选：照设置，框里也写着照设置。
   const picked = preview?.others.find((route) => idOf(route) === other);
@@ -566,8 +574,9 @@ export function FillDialog({
   const unknown = preview?.unknown ?? [];
   const listed = unknown.map(({ attempt }) => attempt);
   const before = useStarts().blocking(job, listed);
-  // 认的是看着的这几次，清单变了就不算同意过。
-  const [agreed, agree] = useAgreed(job, listed);
+  // 认的是看着的这一份，有一样变了就不算同意过。
+  const look = lookOf(preview, picked && idOf(picked), reread);
+  const [agreed, agree] = useAgreed(job, listed, look);
   // 这一次实际走的线路；走同一条的几档合成一行。
   const lines = new Map<string, string[]>();
   for (const { tier, route } of preview?.routes ?? []) {
@@ -577,8 +586,9 @@ export function FillDialog({
   }
   const major = preview?.review?.major;
   const restored = useSawRestored(
-    refused || isRestored(now.value!) || !!preview?.restored,
-    `${preview?.restored} ${listed.join()}`,
+    !!refused || isRestored(now.value!) || !!preview?.restored,
+    look,
+    !sure,
   );
   return (
     <Modal title="补查没查到的" onClose={onClose}>
@@ -667,6 +677,7 @@ export function FillDialog({
                 <input
                   type="checkbox"
                   checked={agreed}
+                  disabled={!sure}
                   onChange={(event) => agree(event.currentTarget.checked)}
                 />{" "}
                 看过了，同意重发这 {unknown.length} 次
@@ -677,7 +688,7 @@ export function FillDialog({
         </>
       )}
       {before && <Blocked key={before.task} start={before} />}
-      {why && <p role="alert">{why}</p>}
+      {moved}
       <div class="ai7-ask-acts">
         <button type="button" onClick={onClose}>
           先不开始

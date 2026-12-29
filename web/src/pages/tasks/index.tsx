@@ -48,8 +48,8 @@ const EARLIER =
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
   task: TaskSummary;
-  /** 刚交过一次补查，服务说里面有恢复回来的、编辑没有认过。 */
-  refused?: boolean;
+  /** 刚交过、服务说里面有恢复回来的、编辑没有认过的那一次补查。 */
+  refused?: StartTask;
 };
 
 const pageFor = ({ kind }: TaskSummary): BookPage =>
@@ -242,7 +242,9 @@ export function Page() {
           error.code === "TASK_REFUSED" &&
           error.reason.kind === "restored_unconfirmed"
         ) {
-          setAsking((now) => now ?? { what: "fill_gaps", task, refused: true });
+          setAsking(
+            (now) => now ?? { what: "fill_gaps", task, refused: op.params },
+          );
         }
         const other =
           error.code === "TASK_REFUSED" &&

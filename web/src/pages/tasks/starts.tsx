@@ -3,7 +3,8 @@
 // 要不要拦只在这里定，各页的入口都照它。拦着的总有“查一下结果”；一直查不清的，编辑认了可能花两份钱，
 // 才能“不查了”。放在页面之外：收了提示、切页、换书再回来都一样。
 
-import { useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { BookId } from "../../generated/BookId";
 import type { BookSummary } from "../../generated/BookSummary";
@@ -303,24 +304,43 @@ export function movedSince(app: App, library: number): string {
 
 /**
  * 开着的确认框用的：打开时记下是第几个书库，交出去以前叫 `same` 核一次。换过、正在换的返回假，不要开始，
- * 框和填的都留着，`why` 摆在框里。编辑看过缘由再点的，照换过以后的书库算。`not` 是没有做什么、接着怎么办，
- * `swapped` 是说过换了书库、现在照的不是打开时的那个了。
+ * 框和填的都留着，`why` 摆在框里；点了就开始的用 `says`，它把焦点从钮上移过来，按住回车不会接着交。编辑看过
+ * 缘由再点的，照换过以后的书库算。`not` 是没有做什么、接着怎么办，`swapped` 是说过换了书库、现在照的不是
+ * 打开时的那个了。
  */
 export function useSameLibrary(
   not = "AI 没有开始。填的都还在，看看现在的样子，要做就再点一次。",
-): { same: () => boolean; why: string; swapped: boolean } {
+): {
+  same: () => boolean;
+  why: string;
+  says: ComponentChildren;
+  swapped: boolean;
+} {
   const app = useApp();
   const seen = useRef<number>(undefined);
   seen.current ??= libraryOf(app);
   const [opened] = useState(seen.current);
   const [why, setWhy] = useState("");
+  const [times, setTimes] = useState(0);
   const same = (): boolean => {
     const moved = movedSince(app, seen.current!);
     seen.current = libraryOf(app);
     setWhy(moved && `${moved}，${not}`);
+    setTimes((now) => now + 1);
     return !moved;
   };
-  return { same, why, swapped: seen.current !== opened };
+  const says = why && <Moved key={times} why={why} />;
+  return { same, why, says, swapped: seen.current !== opened };
+}
+
+function Moved({ why }: { why: string }) {
+  const place = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => place.current!.focus(), []);
+  return (
+    <p ref={place} role="alert" tabIndex={-1}>
+      {why}
+    </p>
+  );
 }
 
 const all = new WeakMap<App, Starts>();

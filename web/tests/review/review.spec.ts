@@ -2667,3 +2667,80 @@ for (const [from, kind] of [
     expect(await sent(page, "tasks.change")).toEqual([]);
   });
 }
+
+for (const read of [
+  "review.schemes",
+  "tasks.page",
+  "settings.read",
+  "settings.providers",
+] as const) {
+  test(`开始审阅的框开着时换过书库，预览先到、${read} 还没回来：两种勾都打不上；都读准了才行`, async ({
+    page,
+  }) => {
+    await mount(
+      page,
+      { tasks: [HALTED], preview: "sent_before_and_unknown" },
+      () => named(page),
+    );
+    await page.evaluate(() => {
+      window.served.preview.restored = 2;
+    });
+    await button(page, "开始审阅").click();
+    const agree = dialog(page).getByRole("checkbox", { name: /同意重发/ });
+    await expect(agree).toBeEnabled();
+    await expect(known(page)).toBeEnabled();
+    await page.evaluate((read) => window.fake.hold(read), read);
+    const before = (await sent(page, "tasks.preview")).length;
+    await swapping(page, true);
+    await expect
+      .poll(async () => (await sent(page, "tasks.preview")).length)
+      .toBeGreaterThan(before);
+    for (const tick of [agree, known(page)]) {
+      await expect(tick).toBeDisabled();
+      await tick.evaluate((box: HTMLInputElement) => box.click());
+      await expect(tick).not.toBeChecked();
+    }
+    await page.evaluate((read) => window.fake.release(read), read);
+    for (const tick of [agree, known(page)]) await tick.check();
+    await expect(begin(page)).toBeEnabled();
+  });
+}
+
+for (const how of ["还没读回来", "没读成"] as const) {
+  test(`开始审阅认过、交了，服务还是说没认过，重新问的预览${how}：旧勾不算，不能交；读成了重新勾`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [HALTED] });
+    await page.evaluate((how) => {
+      const { fake, served } = window;
+      served.preview.restored = 2;
+      let refused = false;
+      fake.on("tasks.start", () => {
+        if (refused) return;
+        refused = true;
+        if (how === "没读成") window.trouble.broken = ["tasks.preview"];
+        else fake.hold("tasks.preview");
+        throw fake.refusal("TASK_REFUSED", "restored_unconfirmed");
+      });
+    }, how);
+    await button(page, "开始审阅").click();
+    await known(page).check();
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    await expect(begin(page)).toBeDisabled();
+    await expect(known(page)).toHaveCount(0);
+    if (how === "没读成") {
+      await page.evaluate(() => {
+        window.trouble.broken = [];
+      });
+      await dialog(page).getByRole("button", { name: "再试一次" }).click();
+    } else await page.evaluate(() => window.fake.release("tasks.preview"));
+    await expect(known(page)).toBeEnabled();
+    await expect(known(page)).not.toBeChecked();
+    await expect(begin(page)).toBeDisabled();
+    expect(await sent(page, "tasks.start")).toHaveLength(1);
+    await known(page).check();
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(2);
+  });
+}

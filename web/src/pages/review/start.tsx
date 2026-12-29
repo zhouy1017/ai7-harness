@@ -20,7 +20,7 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
-import { gotOf, useLibrary, useNow } from "../tasks/now";
+import { gotOf, lookOf, useLibrary, useNow } from "../tasks/now";
 import { useRenewed } from "../tasks/dialogs";
 import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
 import { isRestored, useSawRestored } from "../tasks/sawRestored";
@@ -173,7 +173,10 @@ export function StartBox(props: Props) {
   const resend = unknown.map(({ attempt }) => attempt);
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
   const job = jobOf.review(manuscript);
-  const [allowed, allow] = useAgreed(job, resend);
+  // 照着看的有一样变了，或者刚交过一次、又重新算的，都要重新勾；还没读准的不能勾。
+  const look = lookOf(seen, request, only && idOf(only), big, act.settled);
+  const [allowed, allow] = useAgreed(job, resend, look);
+  const sure = renewed.sure && (library === 0 || schemesNow.sure);
   /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
   const held = blocked ? undefined : starts.blocking(job, resend);
   // 服务说过有没认的，就一直问，不看这一页看没看出来。
@@ -191,15 +194,14 @@ export function StartBox(props: Props) {
             one.manuscript === manuscript &&
             isRestored(one),
         )),
-    `${seen?.restored} ${JSON.stringify(request)} ${resend.join()}`,
-    locked,
+    look,
+    locked || !sure,
   );
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
     !!scope &&
-    renewed.sure &&
-    (library === 0 || schemesNow.sure) &&
+    sure &&
     restored.ready &&
     !nothing &&
     (!major || !!big) &&
@@ -425,7 +427,7 @@ export function StartBox(props: Props) {
                 <input
                   type="checkbox"
                   checked={allowed}
-                  disabled={locked}
+                  disabled={locked || !sure}
                   onChange={() => allow(!allowed)}
                 />
                 我看过了，同意重发，可能多算一次钱

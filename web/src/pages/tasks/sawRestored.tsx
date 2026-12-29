@@ -18,7 +18,7 @@ export type Saw = { saw_restored?: true };
 
 /**
  * `asks` 是要不要问。要问的，编辑勾了 `ready` 才是真，`saw` 跟着交出去。认的是看着的 `seen`，变了、换过书库了
- * 要重新勾。
+ * 要重新勾。`disabled` 是现在不能勾：照着定的那几份还没读准，看着的说不定是旧的。
  */
 export function useSawRestored(
   asks: boolean,

@@ -366,6 +366,11 @@ fake.on("documents.restore", ({ document, base, version: from }) => {
   );
 });
 
+// 换过书库以后，用哪个模型要照现在的说，这两份读不成的不让开始。
+fake.on("settings.read", () => fake.reply("settings.read", "three_tiers"));
+fake.on("settings.providers", () =>
+  fake.reply("settings.providers", "every_kind"),
+);
 fake.on("tasks.preview", () => ({
   ...fake.reply("tasks.preview", "first_review"),
   review: null,

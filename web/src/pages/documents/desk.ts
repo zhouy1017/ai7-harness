@@ -275,9 +275,15 @@ export class Desk {
     return this.#unstartedOf(book).value ?? [];
   }
 
-  /** “新建”没有开始成、没有查清就不查了，或者填到一半离开了这一页：照填的留着。 */
+  /**
+   * “新建”没有开始成、没有查清就不查了，或者填到一半离开了这一页：照填的留着。服务刚拒的、等编辑认的排在头
+   * 一个，再摆出来的先是它：先摆压着的旧的，编辑会当成在认刚说的那句，开始写的却是旧的。
+   */
   leave(book: BookId, written: Written): void {
-    this.#unstartedOf(book).set([...this.unstarted(book), written]);
+    const kept = this.unstarted(book);
+    this.#unstartedOf(book).set(
+      written.refused ? [written, ...kept] : [...kept, written],
+    );
     this.#changed();
   }
 

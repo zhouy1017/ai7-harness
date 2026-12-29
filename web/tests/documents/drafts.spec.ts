@@ -2,6 +2,7 @@
 // 不替编辑再做一遍。
 
 import { expect, type Page, test } from "@playwright/test";
+import type { Track } from "../../src/generated/Track";
 import { asksAbout, close, lookFirst, notice } from "../library/open";
 import { swapIs, swapping } from "../tasks/swaps";
 import {
@@ -2317,4 +2318,258 @@ test("“新建”里同意了重发，再换过书库：同样的号也要重�
   await begin(page).click();
   await begin(page).click();
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+});
+
+/** 预览里两种勾都要问。`track` 是走哪条通道，模型的名字不变。 */
+const asksBoth = (page: Page, track: Track = "direct") =>
+  page.evaluate((track) => {
+    const { fake } = window;
+    const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+    fake.on("tasks.preview", () => ({
+      ...now,
+      review: null,
+      restored: 1,
+      routes: now.routes.map((one) => ({
+        ...one,
+        route: one.route && { ...one.route, track },
+      })),
+    }));
+  }, track);
+const ticks = (page: Page) => [
+  known(page),
+  page.getByRole("dialog").getByRole("checkbox", { name: /同意重发/ }),
+];
+const cannotTick = async (page: Page) => {
+  await expect(begin(page)).toBeDisabled();
+  for (const tick of ticks(page)) {
+    if ((await tick.count()) === 0) continue;
+    await expect(tick).toBeDisabled();
+    await tick.evaluate((box: HTMLInputElement) => box.click());
+    await expect(tick).not.toBeChecked();
+  }
+};
+/** 这一份现在读不成；`now` 是假就又读得成了。 */
+const breaks = (page: Page, name: "tasks.preview" | "settings.read") =>
+  page.evaluate((name) => {
+    window.fake.on(name, () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  }, name);
+const retry = (page: Page) =>
+  page.getByRole("dialog").getByRole("button", { name: "再试一次" });
+
+for (const [what, ask] of Object.entries(BEGINS)) {
+  for (const [read, how] of [
+    ["tasks.preview", "还没读回来"],
+    ["tasks.preview", "没读成"],
+    ["settings.read", "还没读回来"],
+    ["settings.providers", "还没读回来"],
+  ] as const) {
+    test(`${what}的框开着时换过书库，${read} ${how}：两种勾都打不上；同名的模型换了通道写得出来，照眼前的勾`, async ({
+      page,
+    }) => {
+      await open(page);
+      await asksBoth(page);
+      await ask(page);
+      const lines = page.getByRole("list", { name: "用的模型" });
+      await expect(lines).toContainText("用密钥接入");
+      for (const tick of ticks(page)) await expect(tick).toBeEnabled();
+      await asksBoth(page, "official_client");
+      if (how === "没读成") await breaks(page, "tasks.preview");
+      else await page.evaluate((read) => window.fake.hold(read), read);
+      await swapping(page, true);
+      await expect(page.getByRole("dialog")).toContainText(
+        "照现在的重新读过才能定",
+      );
+      await cannotTick(page);
+      if (how === "没读成") {
+        await asksBoth(page, "official_client");
+        await retry(page).click();
+      } else await page.evaluate((read) => window.fake.release(read), read);
+      await expect(lines).toContainText("用官方客户端");
+      await expect(lines).not.toContainText("用密钥接入");
+      for (const tick of ticks(page)) {
+        await expect(tick).not.toBeChecked();
+        await expect(begin(page)).toBeDisabled();
+        await tick.check();
+      }
+      await expect(begin(page)).toBeEnabled();
+      expect(await calls(page, "tasks.start")).toEqual([]);
+    });
+  }
+}
+
+for (const [from, act] of [
+  [
+    "新建",
+    async (page: Page) => {
+      await BEGINS["新建"]!(page);
+      await begin(page).click();
+    },
+  ],
+  [
+    "整篇重写",
+    async (page: Page) => {
+      await BEGINS["整篇重写"]!(page);
+      await begin(page).click();
+    },
+  ],
+  [
+    "右栏另写一篇",
+    async (page: Page) => {
+      await openDoc(page, "新闻稿");
+      await sayNew(page);
+    },
+  ],
+] as const) {
+  for (const how of ["还没读回来", "没读成"] as const) {
+    test(`${from}交了，服务说有恢复回来的没认过，重新问的预览${how}：不拿上回的顶，不能勾也不能交；读成了照新的问`, async ({
+      page,
+    }) => {
+      await open(page);
+      await page.evaluate((how) => {
+        const { fake } = window;
+        fake.on("tasks.start", ({ saw_restored }) => {
+          if (saw_restored) return;
+          if (how === "还没读回来") fake.hold("tasks.preview");
+          else {
+            fake.on("tasks.preview", () => {
+              throw window.failure({
+                code: "TIMED_OUT",
+                reason: { kind: "nothing_written", limit_ms: 30000 },
+              });
+            });
+          }
+          throw fake.refusal("TASK_REFUSED", "restored_unconfirmed");
+        });
+      }, how);
+      await act(page);
+      await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+      const box = page.getByRole("dialog");
+      await expect(box).toBeVisible();
+      if (how === "没读成") await expect(retry(page)).toBeVisible();
+      else await expect(box).toContainText("正在看用哪个模型");
+      await cannotTick(page);
+      expect(await calls(page, "tasks.start")).toHaveLength(1);
+      if (how === "没读成") {
+        await broken(page, false);
+        await retry(page).click();
+      } else await page.evaluate(() => window.fake.release("tasks.preview"));
+      await expect(known(page)).toBeEnabled();
+      await expect(begin(page)).toBeDisabled();
+      await known(page).check();
+      await begin(page).click();
+      await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+      const [, second] = await calls(page, "tasks.start");
+      expect(second!.params).toMatchObject({ saw_restored: true });
+    });
+  }
+}
+
+/** “旧草稿甲”交了还没有回话。到时候它开始不成；别的要编辑先认。 */
+const olderDraft = async (page: Page) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    fake.on("tasks.start", (params) => {
+      if (JSON.stringify(params).includes("旧草稿甲")) {
+        throw fake.refusal("TASK_REFUSED", "nothing_to_do");
+      }
+      if (params.saw_restored) return;
+      throw fake.refusal("TASK_REFUSED", "restored_unconfirmed");
+    });
+    fake.hold("tasks.start");
+  });
+  await startNew(page, "书讯");
+  await wish(page).fill("旧草稿甲");
+  await goOn(page).click();
+};
+/** 都有回话了。编辑正在右栏里打字，旧草稿留着，框不自己弹出来。 */
+const answers = async (page: Page) => {
+  await chat(page).click();
+  await page.evaluate(() => window.fake.release("tasks.start"));
+  await expect(list(page)).toContainText("没有开始写");
+};
+/** 摆出来的是刚被拒的那一份，认了交的也是它；旧的照样留着。 */
+const asksForRefused = async (page: Page, asked: string) => {
+  await expect(wish(page)).toHaveValue(asked);
+  await expect(begin(page)).toBeDisabled();
+  await known(page).check();
+  await begin(page).click();
+  await expect
+    .poll(async () =>
+      (await calls(page, "tasks.start"))
+        .filter(({ params }) => params.saw_restored)
+        .map(({ params }) => JSON.stringify(params).includes(asked)),
+    )
+    .toEqual([true]);
+  await expect(list(page)).toContainText("没有开始写");
+  await button(page, "新建").click();
+  await expect(wish(page)).toHaveValue("旧草稿甲");
+};
+
+test("手里压着没开始的旧草稿，右栏另写一篇被拒：摆出来的是刚说的那一份，旧的还留着", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await olderDraft(page);
+  await answers(page);
+  await expect(created(page)).toHaveCount(0);
+  await sayNew(page);
+  await asksForRefused(page, "要突出校注");
+});
+
+test("手里压着没开始的旧草稿，“新建”里交的被拒：摆出来的是刚交的那一份，旧的还留着", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await olderDraft(page);
+  await startNew(page, "新闻稿");
+  await wish(page).fill("新草稿乙");
+  await goOn(page).click();
+  await answers(page);
+  await asksForRefused(page, "新草稿乙");
+});
+
+test("整篇重写的框开着时换过书库，在开始钮上按住回车：一次也不交，说清楚", async ({
+  page,
+}) => {
+  await open(page);
+  await BEGINS["整篇重写"]!(page);
+  await swapping(page, true);
+  await expect(begin(page)).toBeEnabled();
+  await begin(page).focus();
+  for (let nth = 0; nth < 10; nth += 1) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(60);
+  }
+  await page.keyboard.up("Enter");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await expect(talk(page)).toContainText("AI 没有开始改");
+});
+
+test("“新建”框开着时换过书库，在开始钮上按住回车：只说清楚，不接着交，填的还在", async ({
+  page,
+}) => {
+  await open(page);
+  await BEGINS["新建"]!(page);
+  await swapping(page, true);
+  await expect(begin(page)).toBeEnabled();
+  await begin(page).focus();
+  for (let nth = 0; nth < 6; nth += 1) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(40);
+  }
+  await page.keyboard.up("Enter");
+  await expect(created(page).getByRole("alert")).toBeFocused();
+  await page.waitForTimeout(200);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await expect(wish(page)).toHaveValue("要突出校注");
+  await begin(page).click();
+  expect(await started(page)).toMatchObject({ asked: "要突出校注" });
 });

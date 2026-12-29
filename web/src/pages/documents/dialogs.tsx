@@ -6,13 +6,15 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
+import type { Route } from "../../generated/Route";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useShown } from "../../shell/context";
 import { randomId } from "../../transport/id";
 import { useRenewed } from "../tasks/dialogs";
-import { useNow } from "../tasks/now";
+import { lookOf, useLibrary, useNow, usePreview } from "../tasks/now";
+import { nameOf } from "../tasks/routes";
 import { type Saw, useSawRestored } from "../tasks/sawRestored";
 import { Blocked, useAgreed, useSameLibrary, useStarts } from "../tasks/starts";
 import type { Filling, Written } from "./desk";
@@ -69,17 +71,33 @@ function useCheck(
     name: "tasks.preview",
     params: { manuscript, request },
   } as const;
-  const seen = useNow(op);
+  const seen = usePreview(op);
   const { value } = seen;
-  const { sure, says } = useRenewed([[op, seen]]);
+  const { library } = useLibrary();
+  const settingsOp = { name: "settings.read" } as const;
+  const providersOp = { name: "settings.providers" } as const;
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  // 换过书库的，算谁的钱也要照现在的说。没有换过的，名字没读到也照样能开始，走哪条通道总写着。
+  const { sure, says } = useRenewed([
+    [op, seen],
+    ...(library > 0
+      ? ([
+          [settingsOp, settings],
+          [providersOp, providers],
+        ] as const)
+      : []),
+  ]);
   const attempts: AttemptId[] =
     value?.unknown.map(({ attempt }) => attempt) ?? [];
   const before = useStarts().blocking(job, attempts);
-  // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
-  const [agreed, agree] = useAgreed(job, attempts, JSON.stringify(request));
+  // 同意的是看到的这一份、这一件事。有一样变了，换了写哪一种，都要重新同意。
+  const look = lookOf(value, request);
+  const [agreed, agree] = useAgreed(job, attempts, look);
   const restored = useSawRestored(
     !!value && (refused || !!value.restored),
-    `${value?.restored} ${JSON.stringify(request)}`,
+    look,
+    !sure,
   );
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
@@ -97,7 +115,9 @@ function useCheck(
       <>
         <Seen
           preview={value}
+          name={(route) => nameOf(route, settings.value, providers.value)}
           short={short}
+          sure={sure}
           agreed={agreed}
           onAgree={agree}
           failed={!!seen.error}
@@ -112,13 +132,18 @@ function useCheck(
 
 function Seen({
   preview,
+  name,
   short,
+  sure,
   agreed,
   onAgree,
   failed,
 }: {
   preview: TaskPreview | undefined;
+  name: (route: Route) => string;
   short: boolean;
+  /** 读准了。没有读准的不能勾。 */
+  sure: boolean;
   agreed: boolean;
   onAgree: (agreed: boolean) => void;
   /** 没读成：缘由另外说。 */
@@ -131,7 +156,7 @@ function Seen({
       <ul aria-label="用的模型">
         {preview.routes.map(({ tier, route }) => (
           <li key={tier}>
-            {TIERS[tier]}档：{route ? route.model : "还没有配"}
+            {TIERS[tier]}档：{route ? name(route) : "还没有配"}
           </li>
         ))}
       </ul>
@@ -148,6 +173,7 @@ function Seen({
           <input
             type="checkbox"
             checked={agreed}
+            disabled={!sure}
             onChange={(event) => onAgree(event.currentTarget.checked)}
           />
           这件事以前发出去过 {preview.unknown.length}{" "}
@@ -237,7 +263,7 @@ export function NewDocument({
     asked: null,
   } as const;
   const check = useCheck(manuscript, request, job, refused);
-  const { same, why } = useSameLibrary();
+  const { same, says } = useSameLibrary();
   return (
     <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
       {again && (
@@ -266,7 +292,7 @@ export function NewDocument({
         />
       </label>
       {check.node}
-      {why && <p role="alert">{why}</p>}
+      {says}
       <footer>
         <button type="button" onClick={onClose}>
           取消
