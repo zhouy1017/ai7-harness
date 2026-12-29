@@ -483,11 +483,10 @@ impl<'a> Engine<'a> {
         if line.route.track != Channel::Direct {
             return pause(GapWhy::ToolsNotProvenOff {});
         }
-        if !self.bound(store, &p, &line)?
-            || !http.matches(&line)
-            || sending.request != http.digest()
-            || now.process != self.process
-        {
+        let Some(binding) = self.bound(store, &p, &line, &sending.request)? else {
+            return pause(GapWhy::OutsideGrant {});
+        };
+        if !http.matches(&line) || sending.request != http.digest() || now.process != self.process {
             return pause(GapWhy::OutsideGrant {});
         }
 
@@ -583,6 +582,33 @@ impl<'a> Engine<'a> {
         };
         let book = identity(&*store.read()?)?;
         let registered = permit.attempt();
+        // 仅保存出站内容和地址的摘要，编辑同意重发时逐次核对。写不成就不出站。
+        let digest = http.digest();
+        // 改线在初查与登记之间成功时，旧线路不能出站。登记后 change_routes 会拒绝改线。
+        let saved=store.run(move |w| {
+            let count=change(
+                w,
+                "INSERT INTO checkpoints(id,task,order_key,kind,body)
+                SELECT 'request/'||a.id,r.task,r.order_key,'request',?2 FROM attempts a
+                JOIN run_steps r ON r.id=a.step WHERE a.id=?1 AND a.stage='registered'
+                AND (SELECT coalesce(max(h.seq),0) FROM task_events h WHERE h.task=r.task AND h.kind='routes')=?3",
+                params![registered.to_string(), json(&digest),binding],
+            )?;
+            if count>0 {book::touch(w)?;}
+            Ok(count>0)
+        });
+        match saved {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = permit.cancel(store);
+                book::release(store, step.clone(), Some(registered))?;
+                return Ok(Dispatch::Blocked(Blocked::WrongRoute));
+            }
+            Err(err) => {
+                let _ = permit.cancel(store);
+                return Err(err);
+            }
+        }
         let sent = match permit.depart(store, &line, &http.digest(), revocation) {
             Ok(d) => d,
             Err(Held::NotSaved(e, ticket)) => {
@@ -686,7 +712,12 @@ impl<'a> Engine<'a> {
                 return Ok(());
             }
             guard::receive(w, id, &receipt)?;
-            notify(w, id, next, receipt.outcome.refusal())
+            let reason = match (next, receipt.outcome.refusal()) {
+                // 余额本身没有重置时间。有排程说明恢复选中了另一池的时间窗。
+                (Next::ScheduleAt(_), Some(Why::BalanceExhausted)) => Some(Why::WindowExhausted),
+                (_, reason) => reason,
+            };
+            notify(w, id, next, reason)
         })?;
         state.loaded[&pending.lane.key()].write(self.library, &pending.lane)?;
         pending.answer.record(store);

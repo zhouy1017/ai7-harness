@@ -37,6 +37,9 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
         routes: vec![],
         lines: vec![line.clone()],
         versions: versions.clone(),
+        rules: vec![text_digest("第二组规则")],
+        missing: vec![],
+        experience: None,
         bundle: None,
         resend: vec![],
     };

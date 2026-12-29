@@ -114,6 +114,10 @@ impl Desk {
         }).unwrap();
         let order = self.order();
         let mut frozen = serde_json::to_value(&order.grant).unwrap();
+        frozen["routes"] = serde_json::json!([]);
+        frozen["rules"] = serde_json::json!([]);
+        frozen["missing"] = serde_json::json!([]);
+        frozen["experience"] = serde_json::Value::Null;
         frozen["origin"] = serde_json::json!("test-machine");
         frozen["versions"] = serde_json::json!([text_digest("技能版本")]);
         frozen["lines"]=serde_json::Value::Array(lines.iter().map(|l|serde_json::json!({"route":l.route,"site":l.site,"pool":l.pool,"credential":l.credential})).collect());

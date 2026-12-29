@@ -13,7 +13,7 @@ mod dispatch;
 mod tree;
 pub use book::{Delivery, Restart, cancel, deliver, deliver_list, restart, withdraw};
 pub use dispatch::{Dispatch, Engine};
-pub use tree::{Start, finish_batch, finish_order, pick, reorder};
+pub use tree::{Start, change_routes, finish_batch, finish_order, pick, reorder};
 mod limits;
 mod rotation;
 pub use rotation::{Rotation, Schedule, Trying};
@@ -340,6 +340,10 @@ impl ThrottleSlot {
                 } => {
                     here.successes = 0;
                     let at = Duration::from_secs(*at);
+                    if at.saturating_sub(now) > Duration::from_secs(31 * 86400) {
+                        here.halt();
+                        return Next::WaitForEditor;
+                    }
                     here.not_before = here.not_before.max(at);
                     here.probe = true;
                     here.opened_at = issued;

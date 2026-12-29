@@ -553,6 +553,7 @@ async fn rotation_asks_before_parking_and_freezes_the_first_pool_to_recover() {
                 1
             );
             assert_eq!(rotation.line(), None);
+            assert_eq!(d.count("SELECT count(*) FROM run_steps WHERE state='parked' AND json_extract(why,'$.refusal')='window_exhausted'"),1);
         }
         assert_eq!(calls.load(Ordering::SeqCst), i + 1);
         assert_eq!(

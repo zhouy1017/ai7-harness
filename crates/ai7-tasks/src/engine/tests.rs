@@ -473,3 +473,22 @@ fn slow_timeouts_and_overloads_open_the_breaker() {
         assert_eq!(cooling(&gate, &lane, at - secs(100)), Some(at - secs(70)));
     }
 }
+
+#[test]
+fn a_reset_more_than_thirty_one_days_away_needs_the_editor() {
+    let lane = direct("a");
+    let gate = Gate::new();
+    let reset = NOW + secs(31 * 86400 + 1);
+    assert_eq!(
+        once(
+            &gate,
+            &lane,
+            &Outcome::Refused(Refusal::WindowExhausted {
+                resets_at: Some(reset.as_secs())
+            }),
+            NOW
+        ),
+        Next::WaitForEditor
+    );
+    assert_eq!(gate.acquire(&lane, reset).unwrap_err(), Blocked::Halted);
+}

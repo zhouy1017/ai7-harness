@@ -266,7 +266,8 @@ pub fn prepare_for(request: ProviderRequest) -> Result<Prepared, NotSendable> {
     let url = checked_url(&address).ok_or(NotSendable::BadAddress)?;
     let request = Request {
         format: request.format,
-        endpoint: ConfirmedAddress::confirm(address.split('?').next().unwrap_or_default())
+        // 档案决定接口路径和模型段。自定义网关走 prepare，仍须核对完整的自定义前缀。
+        endpoint: ConfirmedAddress::confirm(&url.origin().ascii_serialization())
             .map_err(|_| NotSendable::BadAddress)?,
         key: request.key,
         model: request.model,

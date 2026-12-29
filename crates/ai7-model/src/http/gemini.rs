@@ -42,7 +42,11 @@ impl Reader {
         if candidate["index"].as_u64().is_some_and(|index| index != 0) {
             return Err(UnknownReason::Malformed);
         }
-        if !candidate.is_object() || candidate.get("content").is_some_and(|v| !v.is_object()) {
+        if !candidate.is_object()
+            || candidate
+                .get("content")
+                .is_some_and(|v| !v.is_null() && !v.is_object())
+        {
             return Err(UnknownReason::Malformed);
         }
         let parts = match &candidate["content"]["parts"] {

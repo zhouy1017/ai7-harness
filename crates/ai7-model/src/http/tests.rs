@@ -1586,3 +1586,24 @@ async fn gateway_without_numeric_retry_seconds_is_never_retried_blindly() {
     .await;
     assert_eq!(settled.outcome, Outcome::Refused(limited(Some(2))));
 }
+
+#[tokio::test]
+async fn nullable_stream_parts_are_absent() {
+    for (format, events) in [
+        (
+            Format::ChatCompletions,
+            chat("ok", "stop").replace(r#""delta":{"content":""}"#, r#""delta":null"#),
+        ),
+        (
+            Format::Gemini,
+            gemini("ok", "STOP").replace(
+                r#""content":{"parts":[{"text":""}],"role":"model"}"#,
+                r#""content":null"#,
+            ),
+        ),
+    ] {
+        assert!(events.contains(":null,\"finish"));
+        let settled = receive(format, stream(&events)).await;
+        assert_eq!(settled.outcome, Outcome::Completed(answer("ok")));
+    }
+}

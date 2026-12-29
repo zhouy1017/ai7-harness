@@ -45,7 +45,11 @@ impl Reader {
             return Err(UnknownReason::Malformed);
         }
         let delta = &choice["delta"];
-        if !choice.is_object() || choice.get("delta").is_some_and(|v| !v.is_object()) {
+        if !choice.is_object()
+            || choice
+                .get("delta")
+                .is_some_and(|v| !v.is_null() && !v.is_object())
+        {
             return Err(UnknownReason::Malformed);
         }
         match &delta["content"] {

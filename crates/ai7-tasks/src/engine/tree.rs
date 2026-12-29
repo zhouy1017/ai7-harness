@@ -9,7 +9,7 @@ use ai7_protocol::{
     ops::tasks::{TaskKind, TaskRequest, TierRoute},
     work::{
         keys::Digest,
-        order::{OrderKey, Target, WorkOrder},
+        order::{Need, OrderKey, Target, WorkOrder},
     },
 };
 use ai7_runtime::{
@@ -34,6 +34,10 @@ pub struct Start {
     pub routes: Vec<TierRoute>,
     pub lines: Vec<Through>,
     pub versions: Vec<Digest>,
+    /// 各批次可用的简报和规则版本，及开工时缺少的能力和经验快照摘要。
+    pub rules: Vec<Digest>,
+    pub missing: Vec<Need>,
+    pub experience: Option<Digest>,
     pub bundle: Option<String>,
     pub resend: Vec<AttemptId>,
 }
@@ -97,6 +101,7 @@ impl Engine<'_> {
         let task = first.task;
         let grant = &first.grant;
         let frozen = json!({"origin":host,"request":plan.request,"scope":grant.scope,"epoch":grant.epoch,"round":grant.round,"version":grant.version,
+            "rules":plan.rules,"missing":plan.missing,"experience":plan.experience,
             "revocation":grant.revocation,"versions":plan.versions,"resend":plan.resend,"routes":plan.routes,
             "lines":plan.lines.iter().map(address).collect::<Vec<_>>()});
         let epoch = grant.epoch;
@@ -123,42 +128,60 @@ impl Engine<'_> {
         store: &Store,
         p: &Piece,
         line: &Through,
-    ) -> Result<bool, ServiceError> {
+        request: &Digest,
+    ) -> Result<Option<i64>, ServiceError> {
         if !self.same_origin(store, p.order.task)? {
-            return Ok(false);
+            return Ok(None);
         }
-        let same = store
-            .read()?
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_orders WHERE task=?1 AND key=?2 AND body=?3)",
-                params![p.order.task.to_string(), p.order.key.0, json(&p.order)],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(unreadable)?;
-        if !same {
-            return Ok(false);
-        }
-        let raw: String = store
-            .read()?
-            .query_row(
-                "SELECT frozen FROM tasks WHERE id=?1",
-                [p.order.task.to_string()],
-                |r| r.get(0),
-            )
-            .map_err(unreadable)?;
+        let db = store.read()?;
+        let row=db.query_row(
+            "SELECT t.frozen,t.routes,e.detail,coalesce(e.seq,0)
+             FROM tasks t JOIN work_orders o ON o.task=t.id
+             LEFT JOIN task_events e ON e.seq=(SELECT max(h.seq) FROM task_events h WHERE h.task=t.id AND h.kind='routes')
+             WHERE t.id=?1 AND o.key=?2 AND o.body=?3",
+             params![p.order.task.to_string(),p.order.key.0,json(&p.order)],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,i64>(3)?))).optional().map_err(unreadable)?;
+        let Some((raw, routes, changes, seq)) = row else {
+            return Ok(None);
+        };
         let frozen: Value = serde_json::from_str(&raw).map_err(|_| broken())?;
-        let approved = p.agreed.iter().all(|id| {
-            frozen["resend"]
-                .as_array()
-                .is_some_and(|values| values.contains(&json!(id)))
-        });
-        Ok(approved
-            && frozen["lines"]
+        let changed: Option<Value> = changes
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| broken())?;
+        let current = changed.as_ref().unwrap_or(&frozen);
+        let routes: Value = serde_json::from_str(&routes).map_err(|_| broken())?;
+        if current["routes"] != routes
+            || !current["lines"]
                 .as_array()
                 .is_some_and(|lines| lines.contains(&address(line)))
-            && frozen["versions"]
+            || !frozen["versions"]
                 .as_array()
-                .is_some_and(|values| p.versions.iter().all(|v| values.contains(&json!(v)))))
+                .is_some_and(|values| p.versions.iter().all(|v| values.contains(&json!(v))))
+            || !frozen["rules"]
+                .as_array()
+                .is_some_and(|values| p.rules.iter().all(|v| values.contains(&json!(v))))
+        {
+            return Ok(None);
+        }
+        if p.agreed.is_empty() {
+            return Ok(Some(seq));
+        }
+        let Ok(keys) = p.keys(line) else {
+            return Ok(None);
+        };
+        let suffix = format!("{}/{}/{}", p.order.key.0, p.step, p.place);
+        let send = ai7_runtime::gate::send_text(&keys.send);
+        for id in &p.agreed {
+            if !frozen["resend"].as_array().is_some_and(|values|values.contains(&json!(id))) ||
+                !db.query_row("SELECT EXISTS(SELECT 1 FROM attempts a JOIN checkpoints c ON c.id='request/'||a.id
+                WHERE a.id=?1 AND a.outcome='unknown' AND a.send_key=?2 AND substr(a.step,instr(a.step,'/')+1)=?3
+                AND c.body=?4 AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id))",
+                params![id.to_string(),send,suffix,json(request)],|r|r.get::<_,bool>(0)).map_err(unreadable)?{
+                    return Ok(None)
+                }
+        }
+        Ok(Some(seq))
     }
 }
 fn expand(w: &mut Write<'_>, orders: &[WorkOrder]) -> Result<(), ServiceError> {
@@ -361,6 +384,67 @@ pub fn finish_order(
         receipt.task,
         "state",
         &json(&json!({"state":root,"order":key,"ending":state})),
+    )?;
+    Ok(true)
+}
+
+/// 只在编辑确认这份新绑定后调用。换线不能代替对旧请求结果不明的单独确认。
+pub fn change_routes(
+    w: &mut Write<'_>,
+    task: TaskId,
+    routes: &[TierRoute],
+    lines: &[Through],
+) -> Result<bool, ServiceError> {
+    let id = task.to_string();
+    if lines.is_empty()
+        || lines.iter().any(|line| {
+            !routes
+                .iter()
+                .any(|tier| tier.route.as_ref() == Some(&line.route))
+        })
+        || routes
+            .iter()
+            .filter_map(|t| t.route.as_ref())
+            .any(|r| !lines.iter().any(|line| &line.route == r))
+        || routes
+            .iter()
+            .enumerate()
+            .any(|(i, t)| routes[..i].iter().any(|other| other.tier == t.tier))
+    {
+        return Ok(false);
+    }
+    let old:Option<String>=w.query_row("SELECT t.routes FROM tasks t WHERE t.id=?1 AND t.state IN ('waiting','running','interrupted')
+        AND NOT EXISTS(SELECT 1 FROM run_steps r WHERE r.task=t.id AND r.state='unknown')
+        AND NOT EXISTS(SELECT 1 FROM run_steps r JOIN subscriptions s ON s.step=r.id JOIN attempts a ON a.send_key=s.send_key
+          WHERE r.task=t.id AND s.delivery='waiting' AND (a.stage IN ('registered','maybe_sent')
+          OR (a.outcome='unknown' AND NOT EXISTS(SELECT 1 FROM attempts_replaced x WHERE x.id=a.id))))",
+        [&id],|r|r.get(0)).optional().map_err(unreadable)?;
+    let Some(old) = old else { return Ok(false) };
+    let previous: Value = serde_json::from_str(&old).map_err(|_| broken())?;
+    let changed = change(
+        w,
+        "UPDATE run_steps SET state='ready',why=NULL,not_before=NULL,at=unixepoch()
+        WHERE task=?1 AND (state='held' OR (state='parked' AND json_extract(why,'$.kind') IN
+            ('outside_grant','refused','tools_not_proven_off','no_model')))",
+        [&id],
+    )?;
+    if changed > 0 {
+        change(w,"UPDATE work_orders SET state='running',why=NULL,at=unixepoch()
+            WHERE task=?1 AND state='interrupted' AND key IN (SELECT order_key FROM run_steps WHERE task=?1 AND state='ready')",[&id])?;
+    }
+    change(w,"UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
+        WHERE delivery='waiting' AND step IN (SELECT id FROM run_steps WHERE task=?1 AND state='ready')
+        AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.send_key=subscriptions.send_key AND a.outcome IN ('completed','truncated') AND NOT EXISTS(SELECT 1 FROM artifacts f WHERE f.id=a.id))",[&id])?;
+    change(w,"UPDATE tasks SET routes=?2,state=CASE WHEN ?3>0 THEN 'running' ELSE state END,
+        page=CASE WHEN ?3>0 THEN 'running' ELSE page END,why=CASE WHEN ?3>0 THEN NULL ELSE why END WHERE id=?1",
+        params![id,json(&routes),changed as i64])?;
+    event(
+        w,
+        task,
+        "routes",
+        &json(
+            &json!({"previous":previous,"routes":routes,"lines":lines.iter().map(address).collect::<Vec<_>>()}),
+        ),
     )?;
     Ok(true)
 }

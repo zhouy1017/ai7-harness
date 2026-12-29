@@ -438,3 +438,316 @@ async fn first_local_reuse_finishes_after_restart_without_confirmation() {
     );
     assert_eq!(d.count("SELECT count(*) FROM artifacts"), 1);
 }
+
+fn routes(l: &Through) -> Vec<ai7_protocol::ops::tasks::TierRoute> {
+    use ai7_protocol::ops::{marks::ModelTier, tasks::TierRoute};
+    vec![TierRoute {
+        tier: ModelTier::High,
+        route: Some(l.route.clone()),
+    }]
+}
+
+fn start_one(d: &Desk, e: &Engine<'_>, l: &Through, consent: Vec<AttemptId>) -> Piece {
+    start_named(d, e, l, consent, false)
+}
+fn start_named(
+    d: &Desk,
+    e: &Engine<'_>,
+    l: &Through,
+    consent: Vec<AttemptId>,
+    other: bool,
+) -> Piece {
+    use ai7_protocol::{
+        ops::tasks::{TaskKind, TaskRequest},
+        work::order::Need,
+    };
+    use ai7_runtime::gate::text_digest;
+    let mut o = d.order();
+    o.steps.retain(|s| s.id == "find");
+    o.steps[0].takes.clear();
+    if other {
+        o.key.0.push_str("-second");
+    }
+    let root = engine::Start {
+        kind: TaskKind::Scan,
+        request: TaskRequest::Scan {
+            asked: "合成专项".into(),
+            chapters: vec![],
+        },
+        orders: vec![o.clone()],
+        routes: routes(l),
+        lines: vec![l.clone()],
+        versions: vec![text_digest("技能版本")],
+        bundle: None,
+        resend: consent.clone(),
+        rules: vec![text_digest("规则甲")],
+        missing: vec![Need::ToolLoop],
+        experience: Some(text_digest("经验甲")),
+    };
+    e.start(&d.store(), |_, _| Ok(root)).unwrap();
+    let mut p = d.whole(&o);
+    p.rules.insert(text_digest("规则甲"));
+    p.agreed = consent;
+    p
+}
+
+#[tokio::test]
+async fn new_rules_cannot_replace_frozen_rules() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let l = through("m-1");
+    let mut p = start_one(&d, &e, &l, vec![]);
+    assert_eq!(d.count("SELECT count(*) FROM tasks WHERE json_array_length(frozen,'$.rules')=1 AND json_array_length(frozen,'$.missing')=1 AND json_extract(frozen,'$.experience') IS NOT NULL"),1);
+    p.rules = [ai7_runtime::gate::text_digest("规则乙")].into();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let got = run(&e, &d, p, &l, fake(200, SUCCESS, &calls)).await;
+    assert!(matches!(
+        got,
+        Dispatch::Paused(ai7_protocol::work::order::GapWhy::OutsideGrant {})
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 0);
+}
+
+#[tokio::test]
+async fn editor_can_replace_the_binding_but_not_the_freeze() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let a = through("m-1");
+    let mut b = a.clone();
+    b.credential += 1;
+    let p = start_one(&d, &e, &a, vec![]);
+    let task = p.order.task;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let got = without_confirmation(&e, &d, p.clone(), &b).await;
+    assert!(matches!(
+        got,
+        Dispatch::Paused(ai7_protocol::work::order::GapWhy::OutsideGrant {})
+    ));
+    let new = b.clone();
+    assert!(d.write(move |w| engine::change_routes(
+        w,
+        task,
+        &routes(&new),
+        std::slice::from_ref(&new)
+    )));
+    assert_eq!(
+        d.count("SELECT count(*) FROM tasks WHERE json_extract(frozen,'$.lines[0].credential')=1"),
+        1
+    );
+    assert_eq!(d.count("SELECT count(*) FROM task_events WHERE kind='routes' AND json_extract(detail,'$.lines[0].credential')=2"),1);
+    assert!(e.pick(&d.store()).unwrap().is_some());
+    let id = attempt(run(&e, &d, p.clone(), &b, fake(200, SUCCESS, &calls)).await);
+    assert_eq!(collect(&d, &p, &b, id), Delivery::Done);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn wrong_model_stays_unknown_even_after_route_change() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let a = through("m-1");
+    let p = start_one(&d, &e, &a, vec![]);
+    let task = p.order.task;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let got = run(
+        &e,
+        &d,
+        p.clone(),
+        &a,
+        fake(200, &SUCCESS.replace("m-1", "m-2"), &calls),
+    )
+    .await;
+    assert!(
+        matches!(
+            got,
+            Dispatch::Sent {
+                next: Next::Never,
+                ..
+            }
+        ),
+        "{got:?}"
+    );
+    let b = through("m-1");
+    assert!(!d.write(move |w| engine::change_routes(
+        w,
+        task,
+        &routes(&b),
+        std::slice::from_ref(&b)
+    )));
+    assert!(matches!(
+        without_confirmation(&e, &d, p, &a).await,
+        Dispatch::Blocked(Blocked::Halted)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE outcome='unknown'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM task_events WHERE kind='routes'"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn one_resend_requires_the_same_step_and_request_and_unused_consent() {
+    use ai7_protocol::work::order::GapWhy;
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let l = through("m-1");
+    let p = start_one(&d, &e, &l, vec![]);
+    let listener = ai7_tests::local_listener();
+    let address =
+        ConfirmedAddress::confirm(&format!("http://{}/v1", listener.local_addr().unwrap()))
+            .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    std::thread::spawn(move || {
+        for body in [SUCCESS.replace("m-1", "m-2"), SUCCESS.to_string()] {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut bytes = [0u8; 8192];
+            assert!(s.read(&mut bytes).unwrap() > 0);
+            counted.fetch_add(1, Ordering::SeqCst);
+            write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let ask = |changed: bool| {
+        let mut r = request();
+        r.endpoint = address.clone();
+        if changed {
+            r.text.push('改');
+        }
+        http::prepare(r).unwrap()
+    };
+    let id = attempt(run(&e, &d, p, &l, ask(false)).await);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE outcome='unknown'"),
+        1
+    );
+    for other_step in [true, false] {
+        let next = start_named(&d, &e, &l, vec![id], other_step);
+        let got = run(&e, &d, next, &l, ask(!other_step)).await;
+        assert!(
+            matches!(got, Dispatch::Paused(GapWhy::OutsideGrant {})),
+            "{got:?}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let next = start_one(&d, &e, &l, vec![id]);
+    let retry = attempt(run(&e, &d, next.clone(), &l, ask(false)).await);
+    assert_eq!(collect(&d, &next, &l, retry), Delivery::Done);
+    let again = start_one(&d, &e, &l, vec![id]);
+    assert!(matches!(
+        run(&e, &d, again, &l, ask(false)).await,
+        Dispatch::Paused(GapWhy::OutsideGrant {})
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+    assert_eq!(d.count("SELECT count(*) FROM attempts_replaced"), 1);
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 1);
+}
+
+#[tokio::test]
+async fn editor_may_select_a_different_account_for_a_ready_order() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let a = through("m-1");
+    let b = through("m-1");
+    let p = start_one(&d, &e, &a, vec![]);
+    let task = p.order.task;
+    let new = b.clone();
+    assert!(d.write(move |w| engine::change_routes(
+        w,
+        task,
+        &routes(&new),
+        std::slice::from_ref(&new)
+    )));
+    assert_eq!(d.count("SELECT count(*) FROM tasks WHERE json_extract(routes,'$[0].route.account')<>json_extract(frozen,'$.routes[0].route.account')"),1);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let id = attempt(run(&e, &d, p.clone(), &b, fake(200, SUCCESS, &calls)).await);
+    assert_eq!(collect(&d, &p, &b, id), Delivery::Done);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn separate_results_can_cover_one_new_order() {
+    let d = Desk::new();
+    let l = through("m-1");
+    for first in [true, false] {
+        let mut p = d.whole(&d.open(1));
+        if first {
+            p.spans[0].to.paragraph = p.draft[4].id;
+        } else {
+            p.spans[0].from.paragraph = p.draft[5].id;
+        }
+        let id = d.send(&p, &l).attempt();
+        list_receipt(&d, id, "[]".into(), false);
+        assert_eq!(collect(&d, &p, &l, id), Delivery::Done);
+    }
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let p = d.whole(&d.open_with(1, &[&l]));
+    let got = without_confirmation(&e, &d, p, &l).await;
+    assert!(
+        matches!(got, Dispatch::Local(Answered::Covered { .. })),
+        "{got:?}"
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='done'"),
+        3
+    );
+    assert_eq!(
+        d.count(
+            "SELECT count(*) FROM checkpoints WHERE kind='covered' AND json_array_length(body)=2"
+        ),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
+        2
+    );
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 2);
+}
+
+#[test]
+fn changing_routes_cannot_overtake_a_registered_send() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let a = through("m-1");
+    let b = through("m-1");
+    let p = start_one(&d, &e, &a, vec![]);
+    let task = p.order.task;
+    let ticket = crate::tasks::desk::go(d.register(&p, &a));
+    assert!(!d.write(move |w| engine::change_routes(
+        w,
+        task,
+        &routes(&b),
+        std::slice::from_ref(&b)
+    )));
+    ticket.cancel(&d.store()).unwrap();
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='cancelled'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='maybe_sent'"),
+        0
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM task_events WHERE kind='routes'"),
+        0
+    );
+}
