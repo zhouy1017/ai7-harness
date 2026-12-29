@@ -1,8 +1,9 @@
 import {
   gapWords,
+  stateWords,
   stoppedWords,
   TASK_ACTIONS,
-  TASK_STATES,
+  WORKS,
 } from "../../features/why/words";
 import { HOUSE_BOOK } from "../../generated/constants";
 import type { Product } from "../../generated/Product";
@@ -13,7 +14,6 @@ import { ReadFailed } from "../../shell/pieces";
 import { useLatest } from "../../shell/tasks";
 import { timeOf } from "../versions/state";
 import { Usage } from "./usage";
-import { WORK } from "./words";
 
 /** 自动继续排到了哪里，写成一句话。 */
 function planLine({ plan }: TaskSummary): string | undefined {
@@ -44,6 +44,8 @@ export interface RowProps {
   /** 这个任务有一步正在办，或者清单上刚办完一步。 */
   busy: boolean;
   offline: boolean;
+  /** 同样的一步还占着，不能再来一次：补查、重发。 */
+  blocked: (action: TaskAction) => boolean;
   open: boolean;
   onToggle: () => void;
   onAct: (task: TaskSummary, action: TaskAction) => void;
@@ -54,6 +56,7 @@ export function Row({
   read,
   busy,
   offline,
+  blocked,
   open,
   onToggle,
   onAct,
@@ -63,7 +66,8 @@ export function Row({
   const { why, plan, steps, now, gaps, unknown, actions, state } = task;
   const words = why && gapWords(why);
   const line = planLine(task);
-  const going = state === "running" || state === "waiting";
+  // 停下的也看得见做到了哪里；做完的、取消的不用。
+  const going = state !== "cancelled" && task.group !== "finished";
   // 不属于哪本书的，写“本社”，没有稿件可去。
   const house = task.book === HOUSE_BOOK;
   const where = house ? "本社" : `《${task.book_title}》`;
@@ -80,7 +84,7 @@ export function Row({
         <small>{where}</small>
       </h4>
       <span class="ai7-pill" data-state={state}>
-        {TASK_STATES[state]}
+        {stateWords(task)}
       </span>
       <div class="ai7-task-what">
         {words && (
@@ -96,7 +100,7 @@ export function Row({
             ? `做了 ${steps.done} 步`
             : `${steps.done} / ${steps.total} 步`}
           {now &&
-            ` · ${WORK[now.work]}${now.number === null ? "" : ` · 第 ${now.number} 章`}`}
+            ` · ${WORKS[now.work]}${now.number === null ? "" : ` · 第 ${now.number} 章`}`}
           {gaps > 0 && ` · 有 ${gaps} 处没查到`}
           {unknown > 0 && ` · 有 ${unknown} 次发出去的不知道结果`}
         </p>
@@ -118,7 +122,7 @@ export function Row({
               disabled={
                 action === "set_up_model" || action === "see_result"
                   ? false
-                  : busy || offline
+                  : busy || offline || blocked(action)
               }
               onClick={() => onAct(task, action)}
             >
@@ -214,7 +218,11 @@ function Detail({ task }: { task: TaskSummary }) {
         <p key={nth}>{productLine(one)}</p>
       ))}
       <h5>用了多少</h5>
-      <Usage book={task.book} task={task.task} />
+      <Usage
+        book={task.book}
+        task={task.task}
+        step={`${task.state} ${task.steps.done} ${task.changed_at}`}
+      />
     </div>
   );
 }

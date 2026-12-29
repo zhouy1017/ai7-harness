@@ -18,11 +18,18 @@ import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
-import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
+import {
+  gapWords,
+  TASK_ACTIONS,
+  unknownWords,
+  WORKS,
+} from "../../features/why/words";
 import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
-import { TIERS, TRACKS, WORK } from "./words";
+import { idOf, nameOf, OnlyThisTime } from "./routes";
+import { Blocked, jobOf, useAgreed, useSameLibrary, useStarts } from "./starts";
+import { TIERS } from "./words";
 
 interface Props {
   task: TaskSummary;
@@ -80,7 +87,19 @@ export function ResendDialog({
   const { whole, error } = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );
+  const settings = useRead({ name: "settings.read" }).value;
+  const providers = useRead({ name: "settings.providers" }).value;
   const sends = whole?.items ?? [];
+  const listed = sends.map(({ attempt }) => attempt);
+  // 打开时列着的是哪几次。后来又多出来的，要再看一遍、另外同意；同意以后又变了，不算同意过。
+  const [first, setFirst] = useState<readonly AttemptId[]>();
+  const [agreedTo, setAgreedTo] = useState<string>();
+  useEffect(() => {
+    if (whole && !first) setFirst(listed);
+  }, [whole]);
+  const grown = first ? listed.filter((one) => !first.includes(one)).length : 0;
+  const agreed = agreedTo === listed.join();
+  const before = useStarts().blocking(jobOf.resend(task.task));
   return (
     <Modal title="重发结果不明的请求？" onClose={onClose}>
       <p>{about(task)}</p>
@@ -89,13 +108,33 @@ export function ResendDialog({
       {!whole && !error && <p>正在读…</p>}
       <ul>
         {sends.map((one) => (
-          <Sent key={one.attempt} send={one} />
+          <Sent
+            key={one.attempt}
+            send={one}
+            to={nameOf(one.route, settings, providers)}
+          />
         ))}
       </ul>
+      {grown > 0 && (
+        <label>
+          <input
+            type="checkbox"
+            checked={agreed}
+            onChange={(event) =>
+              setAgreedTo(
+                event.currentTarget.checked ? listed.join() : undefined,
+              )
+            }
+          />{" "}
+          刚才又多出 {grown}{" "}
+          次不知道结果的，上面已经列进来了。这几次我也看过了，同意重发
+        </label>
+      )}
       {whole && whole.unreadable > 0 && (
         <p>另有 {whole.unreadable} 次的记录读不出来，这次不会重发它们。</p>
       )}
       {whole && sends.length === 0 && <p>现在没有要重发的了。</p>}
+      {before && <Blocked key={before.task} start={before} />}
       <div class="ai7-ask-acts">
         <button type="button" data-first onClick={onClose}>
           先不重发
@@ -103,8 +142,10 @@ export function ResendDialog({
         <button
           type="button"
           class="primary"
-          disabled={!online || sends.length === 0}
-          onClick={() => onSure(sends.map(({ attempt }) => attempt))}
+          disabled={
+            !online || !!before || sends.length === 0 || (grown > 0 && !agreed)
+          }
+          onClick={() => onSure(listed)}
         >
           看过了，重发这 {sends.length} 次
         </button>
@@ -113,12 +154,13 @@ export function ResendDialog({
   );
 }
 
-function Sent({ send }: { send: SendRecord }) {
+/** `to` 是发给谁：哪个模型、哪个账号、用密钥还是官方客户端。钱算在谁那里，看它。 */
+function Sent({ send, to }: { send: SendRecord; to: string }) {
   const characters = send.sent.reduce((sum, one) => sum + one.characters, 0);
   const why = unknownWords(send.why);
   return (
     <li>
-      {timeOf(send.at)}，{WORK[send.work]}，发给 {send.route.model}，约{" "}
+      {timeOf(send.at)}，{WORKS[send.work]}，发给 {to}，约{" "}
       {characters.toLocaleString("zh-CN")} 字。{why.what}
       {why.action}
     </li>
@@ -133,23 +175,6 @@ interface Choice {
 
 const same = (one: Route, other: Route) =>
   one.account === other.account && one.model === other.model;
-
-function nameOf(
-  route: Route,
-  settings: Settings | undefined,
-  providers: Providers | undefined,
-): string {
-  const account = settings?.accounts.find(({ id }) => id === route.account);
-  const provider = providers?.providers.find(({ id }) => id === route.provider);
-  return [
-    route.model,
-    account?.name,
-    provider?.site ? `${provider.name}${provider.site}` : provider?.name,
-    TRACKS[route.track],
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 
 /** 哪些账号配好了。没查完以前是空的。 */
 function useConfigured(settings: Settings | undefined) {
@@ -235,7 +260,7 @@ export function SwitchDialog({
   const providers = useRead(providersOp);
   const detail = useRead(detailOp);
   const found = useConfigured(settings.value);
-  const [chosen, setChosen] = useState<number>();
+  const [chosen, setChosen] = useState<string>();
   const now = detail.value?.routes ?? [];
   const choices =
     settings.value && providers.value && found && detail.value
@@ -250,7 +275,9 @@ export function SwitchDialog({
             !now.every((one) => one.route && same(one.route, route)),
         )
       : undefined;
-  const picked = chosen === undefined ? undefined : choices?.[chosen];
+  const picked = choices?.find(({ route }) => idOf(route) === chosen);
+  // 这个任务没有用到模型的，不是没有别的可换。
+  const none = detail.value && now.length === 0;
   const { done, total } = task.steps;
   return (
     <Modal title="改用别的模型" onClose={onClose}>
@@ -265,20 +292,21 @@ export function SwitchDialog({
       )}
       {detail.error && <ReadFailed op={detailOp} error={detail.error} />}
       {found?.failed && <p>有账号这次没能查到配没配好，没有列出来。</p>}
-      {choices?.length === 0 && (
+      {none && <p>这个任务没有要模型做的部分，换不了。</p>}
+      {!none && choices?.length === 0 && (
         <p>没有别的配好的模型可以换。先去设置里配一个。</p>
       )}
       {!choices && <p>正在读能换的模型…</p>}
-      {choices && choices.length > 0 && (
+      {!none && choices && choices.length > 0 && (
         <fieldset>
           <legend>用哪个模型</legend>
-          {choices.map(({ route, name }, nth) => (
-            <label key={`${route.account} ${route.model}`}>
+          {choices.map(({ route, name }) => (
+            <label key={idOf(route)}>
               <input
                 type="radio"
                 name="ai7-switch"
-                checked={chosen === nth}
-                onChange={() => setChosen(nth)}
+                checked={chosen === idOf(route)}
+                onChange={() => setChosen(idOf(route))}
               />{" "}
               {name}
             </label>
@@ -289,7 +317,7 @@ export function SwitchDialog({
         <button type="button" data-first onClick={onClose}>
           先不换
         </button>
-        {choices?.length === 0 && (
+        {!none && choices?.length === 0 && (
           <button
             type="button"
             onClick={() => {
@@ -303,7 +331,7 @@ export function SwitchDialog({
         <button
           type="button"
           class="primary"
-          disabled={!online || !picked}
+          disabled={!online || !picked || none}
           onClick={() =>
             onSure(now.map(({ tier }) => ({ tier, route: picked!.route })))
           }
@@ -336,6 +364,9 @@ export function FillDialog({
     params: { manuscript: task.manuscript, request },
   } as const;
   const { value: preview, error } = useRead(op);
+  const { same, why } = useSameLibrary();
+  const job = jobOf.review(task.manuscript);
+  const before = useStarts().blocking(job);
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
   const settings = useRead(settingsOp);
@@ -343,16 +374,16 @@ export function FillDialog({
   // 账号和服务商的名字读到了，线路才认得全。
   const named = settings.value && providers.value;
   const name = (route: Route) => nameOf(route, settings.value, providers.value);
-  const [other, setOther] = useState<number>();
-  /** 勾“同意重发”时看着的是哪几次。清单变了就不算同意过。 */
-  const [agreedTo, setAgreedTo] = useState<string>();
+  const [other, setOther] = useState<string>();
   const [reread, setReread] = useState<Reread>();
-  const picked = other === undefined ? undefined : preview?.others[other];
+  // 选的那一条后来没有了，就是没有选：照设置，框里也写着照设置。
+  const picked = preview?.others.find((route) => idOf(route) === other);
   const unset = preview?.routes.some((one) => !one.route) && !picked;
   const lacking = preview?.missing.length && !picked;
   const unknown = preview?.unknown ?? [];
   const listed = unknown.map(({ attempt }) => attempt).join();
-  const agreed = agreedTo === listed;
+  // 认的是看着的这几次，清单变了就不算同意过。
+  const [agreed, agree] = useAgreed(job, listed);
   // 这一次实际走的线路；走同一条的几档合成一行。
   const lines = new Map<string, string[]>();
   for (const { tier, route } of preview?.routes ?? []) {
@@ -363,7 +394,14 @@ export function FillDialog({
   const major = preview?.review?.major;
   return (
     <Modal title="补查没查到的" onClose={onClose}>
-      <p>{task.title} · 只补没查到的部分，别的不重做</p>
+      <p>
+        {task.title} ·{" "}
+        {!major
+          ? "只补没查到的部分，别的不重做"
+          : reread === "book"
+            ? "补没查到的部分，全书再重新通读一遍"
+            : "只补没查到的部分；稿件改动很大，全书以前的结论怎么办，在下面选"}
+      </p>
       {error && <ReadFailed op={op} error={error} />}
       {settings.error && <ReadFailed op={settingsOp} error={settings.error} />}
       {providers.error && (
@@ -376,23 +414,13 @@ export function FillDialog({
             范围：《{task.book_title}》全书里没查到的{" "}
             {preview.review?.gaps ?? task.gaps} 处。
           </p>
-          <label>
-            用哪个模型{" "}
-            <select
-              value={other ?? ""}
-              onChange={(event) => {
-                const { value } = event.currentTarget;
-                setOther(value === "" ? undefined : Number(value));
-              }}
-            >
-              <option value="">照设置</option>
-              {preview.others.map((route, nth) => (
-                <option key={`${route.account} ${route.model}`} value={nth}>
-                  只这一次改用 {name(route)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <OnlyThisTime
+            others={preview.others}
+            picked={picked}
+            name={name}
+            onPick={setOther}
+          />
+          {preview.routes.length === 0 && <p>这一次不用模型。</p>}
           <ul class="ai7-lines" aria-label="这一次用的模型">
             {[...lines].map(([line, tiers]) => (
               <li key={line}>
@@ -446,18 +474,14 @@ export function FillDialog({
               <p>同样的事上次发过，不知道结果。重发可能会多算一次钱。</p>
               <ul>
                 {unknown.map((one) => (
-                  <Sent key={one.attempt} send={one} />
+                  <Sent key={one.attempt} send={one} to={name(one.route)} />
                 ))}
               </ul>
               <label>
                 <input
                   type="checkbox"
                   checked={agreed}
-                  onChange={(event) =>
-                    setAgreedTo(
-                      event.currentTarget.checked ? listed : undefined,
-                    )
-                  }
+                  onChange={(event) => agree(event.currentTarget.checked)}
                 />{" "}
                 看过了，同意重发这 {unknown.length} 次
               </label>
@@ -465,6 +489,8 @@ export function FillDialog({
           )}
         </>
       )}
+      {before && <Blocked key={before.task} start={before} />}
+      {why && <p role="alert">{why}</p>}
       <div class="ai7-ask-acts">
         <button type="button" onClick={onClose}>
           先不开始
@@ -475,6 +501,7 @@ export function FillDialog({
           data-first
           disabled={
             !online ||
+            !!before ||
             !preview ||
             !named ||
             !!unset ||
@@ -483,6 +510,7 @@ export function FillDialog({
             (major && !reread)
           }
           onClick={() =>
+            same() &&
             onSure({
               task: id,
               manuscript: task.manuscript,

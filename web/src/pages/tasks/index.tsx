@@ -14,7 +14,11 @@ import { ReadFailed } from "../../shell/pieces";
 import type { BookPage } from "../../shell/routes";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
+import { randomId } from "../../transport/id";
 import { useSureWrite } from "../library/sureWrite";
+import { howItWent, whyNot } from "./check";
+import { Blocked, jobOf, useStarts } from "./starts";
+import { libraryOf } from "./swaps";
 import {
   CancelDialog,
   FillDialog,
@@ -34,6 +38,11 @@ const COUNTS = { name: "tasks.counts", params: { book: null } } as const;
  * 办完以后原处会换上别的按钮，下面的行也会挪上来，第二下点着的不是编辑看见的那个。
  */
 const SETTLE_MS = 600;
+
+const STARTED = "补查开始了，在“进行中”里看得到。";
+
+const EARLIER =
+  "要看的那个任务是更早做完的，这里还没有摆出来。点“已完成”下面的“显示更多”，往后翻就看得到。";
 
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
@@ -69,6 +78,7 @@ export function Page() {
   const settled = useRef<number>(undefined);
   useEffect(() => () => clearTimeout(settled.current), []);
   const sure = useSureWrite();
+  const starts = useStarts();
   const page = useRef<HTMLDivElement>(null);
 
   const rowsOf = (group: TaskGroup): readonly TaskSummary[] => {
@@ -87,6 +97,8 @@ export function Page() {
   // 从别处点名过来的，翻到那一个；还没读到的，接着往后读。
   const wanted = route?.page === "tasks" && "task" in route && route.task;
   const found = useRef<object>(undefined);
+  /** 说过“在更早的里面”的那一次。 */
+  const earlier = useRef<object>(undefined);
   useEffect(() => {
     if (!wanted || !shown || found.current === route) return;
     const card = cardOf(wanted);
@@ -98,8 +110,18 @@ export function Page() {
       return;
     }
     // 只往后翻没完的两组：已完成的会越攒越多，不为找一个整个读一遍。
-    for (const { list, loadMore } of [lists.needs_editor, lists.running]) {
-      if (list?.more) loadMore();
+    const going = [lists.needs_editor, lists.running];
+    for (const { list, loadMore } of going) if (list?.more) loadMore();
+    const all = [...going, lists.finished].map(({ list }) => list);
+    // 各组都摆出来了还没有它：在更早做完的里面，说一声怎么找。
+    if (
+      all.every(Boolean) &&
+      !going.some(({ list }) => list!.more) &&
+      lists.finished.list!.more &&
+      earlier.current !== route
+    ) {
+      earlier.current = route!;
+      app.tell(EARLIER);
     }
   }, [route, shown, ...Object.values(lists).map(({ list }) => list)]);
 
@@ -108,11 +130,38 @@ export function Page() {
     for (const [group] of GROUPS) app.cache.check(pageOf(group));
   };
 
-  const write = async (task: TaskSummary, op: WriteOp) => {
+  /** 要花钱、没有查清以前不能再来一次的：补查、重发。别的不花第二份钱，不占。 */
+  const jobFor = (task: TaskSummary, op: WriteOp, one?: TaskChange) =>
+    op.name === "tasks.start"
+      ? jobOf.review(task.manuscript)
+      : one?.kind === "resend"
+        ? jobOf.resend(task.task)
+        : undefined;
+
+  /**
+   * 办一步。`one` 是在这个任务上改什么；没有的是照它另开一个（补查）。当场就交出去：编辑点下去时看着的是
+   * 哪个书库，交的就是哪个。同样的一步还没完、不能交的返回假。
+   */
+  const write = (task: TaskSummary, op: WriteOp, one?: TaskChange): boolean => {
+    if (acting.current.has(task.task)) return false;
+    const job = jobFor(task, op, one);
+    const before = job && starts.blocking(job);
+    if (before) {
+      before.remind();
+      return false;
+    }
+    void hand(task, op, one);
+    return true;
+  };
+
+  const hand = async (task: TaskSummary, op: WriteOp, one?: TaskChange) => {
     const id = task.task;
-    if (acting.current.has(id)) return;
-    // 上一步还挂着“查一下结果”的话收走它：那一下是会写下去的，不能盖过新点的这一步。
-    sure.forget();
+    const name = `《${task.book_title}》的“${task.title}”`;
+    // 这个任务上一步还挂着“查一下结果”的话收走它：接着点了别的，那一步就不用再查。别的任务的留着。
+    const starting = op.name === "tasks.start";
+    const handed = { book: task.book, library: libraryOf(app) };
+    const job = jobFor(task, op, one);
+    if (!job) sure.forget(`task ${id}`);
     acting.current.add(id);
     setBusy(new Set(acting.current));
     const index = GROUPS.map(([group]) =>
@@ -125,9 +174,53 @@ export function Page() {
       set_up_model: () => app.go({ page: "settings" }),
       see_sends: () => setAsking({ what: "resend", task }),
     };
+    /** 上一次没有查出来的缘由。 */
+    let why = "";
+    const went = () => howItWent(app, one!, { ...handed, task: id });
+    const start =
+      job === undefined
+        ? undefined
+        : starts.begin(
+            {
+              job,
+              what: starting
+                ? "补查没查到的"
+                : `重发“${task.title}”里结果不明的那几次`,
+              book: task.book,
+              title: task.book_title,
+              ...(!starting && { went }),
+            },
+            starting ? op.params.task : id,
+          );
+    // 补查、重发各有各的号：接着又点了什么，它们办成没有都还得查。
+    const of = start ? `${job} ${randomId()}` : `task ${id}`;
+    const none = `${name}：查过了，补查没有开始。要补查就再点一次。`;
+    const doubt = `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。`;
     await sure.write(op, {
-      done: () => {},
+      of,
+      done: () => {
+        start?.over();
+        if (starting) app.tell(STARTED);
+      },
+      check: async () => {
+        try {
+          if (start) return await start.look();
+          const { says } = await went();
+          return () => {
+            reread();
+            if (says) app.tell(`${name}：${says}`);
+          };
+        } catch (caught) {
+          why = whyNot(caught);
+          throw caught;
+        }
+      },
+      // 每说一次取一次：查过没查出来的，把缘由带上。
+      get doubt() {
+        return doubt + why;
+      },
       failed: (caught) => {
+        start?.over();
         const { error } = toFailure(caught);
         const other =
           error.code === "TASK_REFUSED" &&
@@ -142,8 +235,20 @@ export function Page() {
         });
         reread();
       },
-      unsure: `《${task.book_title}》的“${task.title}”：还不知道刚才那一步办成了没有。请看看任务现在怎么样，再决定。`,
+      unsure: `${name}：还不知道刚才那一步办成了没有。请看看任务现在怎么样，再决定。`,
     });
+    // 没有等到回话。
+    if (start && starts.has(start)) {
+      start.unanswered({
+        doubt,
+        hush: () => sure.forget(of),
+        known: (done, says) => {
+          reread();
+          if (starting) app.tell(says ?? (done ? STARTED : none));
+          else if (says) app.tell(`${name}：${says}`);
+        },
+      });
+    }
     acting.current.delete(id);
     setBusy(new Set(acting.current));
     setSettling(true);
@@ -151,15 +256,11 @@ export function Page() {
     settled.current = window.setTimeout(() => setSettling(false), SETTLE_MS);
   };
 
-  const change = (task: TaskSummary, one: TaskChange) =>
-    write(task, {
-      name: "tasks.change",
-      params: {
-        manuscript: task.manuscript,
-        task: task.task,
-        change: one,
-      },
-    });
+  const change = (task: TaskSummary, one: TaskChange) => {
+    const { manuscript, task: id } = task;
+    const params = { manuscript, task: id, change: one };
+    return write(task, { name: "tasks.change", params }, one);
+  };
 
   const visit = (task: TaskSummary) =>
     void app.visit({ page: pageFor(task), book: task.book });
@@ -203,14 +304,12 @@ export function Page() {
     }
   };
 
-  /** 框里点了确认：先收起框，提示和按钮才点得着。 */
-  const sureThen = (go: () => unknown) => {
+  /** 框里点了确认：当场交出去，交了才收起框。没有交的，框和里面选的都留着。 */
+  const sureThen = (go: () => boolean) => {
     const id = asking!.task.task;
+    if (!go()) return;
     setAsking(undefined);
-    requestAnimationFrame(() => {
-      cardOf(id)?.focus();
-      void go();
-    });
+    requestAnimationFrame(() => cardOf(id)?.focus());
   };
 
   const close = () => setAsking(undefined);
@@ -228,11 +327,14 @@ export function Page() {
           和后台服务断开了，下面是断开以前读到的，可能已经过时。
         </p>
       )}
+      {starts.lost.map((one) => (
+        <Blocked key={one.task} start={one} />
+      ))}
       {counts.error && !offline && (
         <ReadFailed op={COUNTS} error={counts.error} />
       )}
       {GROUPS.map(([group, label, empty]) => {
-        const { list, error, loadMore } = lists[group];
+        const { list, error, again, loadMore } = lists[group];
         return (
           <Group
             key={group}
@@ -245,7 +347,9 @@ export function Page() {
             offline={offline}
             failed={
               error &&
-              !offline && <ReadFailed op={pageOf(group)} error={error} />
+              !offline && (
+                <ReadFailed op={pageOf(group)} error={error} again={again} />
+              )
             }
           >
             {rowsOf(group).map((one) => (
@@ -254,6 +358,12 @@ export function Page() {
                 read={one}
                 busy={settling || busy.has(one.task)}
                 offline={offline}
+                blocked={(action) =>
+                  (action === "fill_gaps" &&
+                    !!starts.blocking(jobOf.review(one.manuscript))) ||
+                  (action === "resend" &&
+                    !!starts.blocking(jobOf.resend(one.task)))
+                }
                 open={open.has(one.task)}
                 onToggle={() =>
                   setOpen((now) => {

@@ -40,6 +40,7 @@ export function StandardRow({
   const { manuscript } = useStore(session.book);
   const [open, setOpen] = useState(false);
   const [level, setLevel] = useState<Level>();
+  const [asking, setAsking] = useState(false);
   const now = inHand(brief);
   const own = now?.value.brief.standard;
   const unset = !!now && !own;
@@ -77,6 +78,7 @@ export function StandardRow({
       () => {
         setOpen(false);
         setLevel(undefined);
+        setAsking(false);
       },
     );
   };
@@ -88,7 +90,10 @@ export function StandardRow({
   const which =
     book &&
     `${LEVELS[book.level]}（${book.set_by === "editor" ? "你定的" : "AI7 判断的"}）${
-      book.basis[0] ? `，因为：${book.basis[0].says}` : ""
+      // 编辑自己定的，不拿 AI7 当时的依据当理由。
+      book.basis[0] && book.set_by !== "editor"
+        ? `，因为：${book.basis[0].says}`
+        : ""
     }`;
   const line = unknown
     ? "这一次审阅照的是什么标准，还不知道。"
@@ -148,6 +153,9 @@ export function StandardRow({
           }}
         >
           {book && book.basis.length > 0 && (
+            <p>{book.set_by === "editor" ? "AI7 当时的依据：" : "依据："}</p>
+          )}
+          {book && book.basis.length > 0 && (
             <ul>
               {book.basis.map((one) => (
                 <li key={one.says}>
@@ -181,10 +189,29 @@ export function StandardRow({
           <button type="submit" disabled={locked}>
             存下
           </button>
-          {own?.book.set_by === "editor" && (
-            <button type="button" disabled={locked} onClick={() => save(null)}>
+          {own?.book.set_by === "editor" && !asking && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => setAsking(true)}
+            >
               不用我定的，下次由 AI7 判断
             </button>
+          )}
+          {own?.book.set_by === "editor" && asking && (
+            <div role="group" aria-label="确认不用我定的">
+              你定的几档和可以保留的写法都会去掉，要恢复得重新定一遍。确定不用了？
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => save(null)}
+              >
+                不用我定的
+              </button>
+              <button type="button" onClick={() => setAsking(false)}>
+                还照我定的
+              </button>
+            </div>
           )}
           {base === undefined && locks()}
           <p class="ai7-faint">已经查出来的不会改，只影响以后的判断。</p>
