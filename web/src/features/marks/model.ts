@@ -24,7 +24,7 @@ import {
 } from "../../pages/manuscript/localDrafts";
 import { beginning } from "../../pages/manuscript/document";
 import type { Moved } from "../../pages/manuscript/editor";
-import type { Session } from "../../pages/manuscript/session";
+import type { Session, Step } from "../../pages/manuscript/session";
 import type { Notice } from "../../shell/nextStep";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
@@ -972,7 +972,14 @@ export class Model {
         };
         return { name: "marks.change", params };
       },
-      { id, what, rewrites: verb === "accepted" },
+      {
+        id,
+        what,
+        step: this.session.begin(
+          verb === "accepted" ? "接受建议" : id ? "记下批注" : "处理批注",
+          { rewrites: verb === "accepted" },
+        ),
+      },
     );
   }
 
@@ -1005,7 +1012,7 @@ export class Model {
         };
         return { name: "marks.add", params };
       },
-      { id, what, rewrites: false },
+      { id, what, step: this.session.begin(id ? "记下批注" : "加标记") },
     );
   }
 
@@ -1092,17 +1099,31 @@ export class Model {
 
   /**
    * 一次只写一下。前一下还在写，后点的排着，照点的先后接着做；等久了就说清楚没有做，不悄悄丢掉。
-   * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。`rewrites` 见 `Session.perform`。
+   * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。
+   * `step` 见 `Session.begin`，从点下去起就算，等前一下、等字存好的时候也在。
    */
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
     {
       id = "",
       what,
-      rewrites,
-    }: { id: string | undefined; what: readonly string[]; rewrites: boolean },
+      step,
+    }: { id: string | undefined; what: readonly string[]; step: Step },
   ): Promise<boolean> {
-    this.session.app.edited();
+    const done = await this.#writeNow(make, id, what, step);
+    // 手抖点了两下的，头一下还在做，不算没做成。
+    const again =
+      what.length > 0 && what.every((one) => this.#doing?.what.has(one));
+    this.session.end(step, { refused: !done && !again });
+    return done;
+  }
+
+  async #writeNow(
+    make: (base: never, text: never) => Promise<WriteOp | undefined>,
+    id: string,
+    what: readonly string[],
+    step: Step,
+  ): Promise<boolean> {
     if (this.#doing) {
       let late = false;
       const long = new Promise<void>((done) => {
@@ -1152,7 +1173,7 @@ export class Model {
           if (this.#withdrawn.has(id)) return undefined;
           return make(read.version as never, text as never);
         },
-        { rewrites },
+        { step },
       );
       return !!receipt;
     } catch (caught) {

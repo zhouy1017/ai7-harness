@@ -5,7 +5,7 @@ import type { Position } from "../generated/Position";
 import type { ServiceError } from "../generated/ServiceError";
 import { packageSession } from "../pages/library/session";
 import { type Kept, LocalDrafts, worst } from "../pages/manuscript/localDrafts";
-import { Session } from "../pages/manuscript/session";
+import { Session, type Step, undone } from "../pages/manuscript/session";
 import { versionsOf } from "../pages/versions/state";
 import { type Link, ServiceClient } from "../transport/client";
 import { ServiceFailure } from "../transport/frame";
@@ -149,7 +149,10 @@ export class App {
   constructor(host: Host) {
     this.host = host;
     this.notice.subscribe((now) => {
-      if (now !== this.#asked?.notice) this.#asked = undefined;
+      if (this.#asked && now !== this.#asked.notice) {
+        this.#asked = undefined;
+        this.#forgetRefused();
+      }
       const asked = this.#leaving?.asked;
       if (!asked || now === asked) return;
       this.#stay();
@@ -315,7 +318,9 @@ export class App {
   async discard(book: BookId): Promise<boolean> {
     const session = this.#sessions.get(book);
     if (!session) return true;
-    if (!(await session.leave())) {
+    const decided = this.#steps;
+    // 等的时候又点的几步，编辑没有说不要。
+    if (!(await session.leave()) || this.#addedSince(decided)) {
       session.stay();
       return false;
     }
@@ -354,7 +359,7 @@ export class App {
   makeRoom(): void {
     // 没接上时放掉了，就装不回来，断开期间也看不了。接上以后还会再来。
     if (this.client.link.state !== "ready") return;
-    const mayGo = (session: Session) => !session.unsaved && !session.engaged;
+    const mayGo = (session: Session) => !session.holds && !session.engaged;
     for (const session of [...this.#voided].filter(mayGo)) this.#drop(session);
     for (const session of [...this.#sessions.values()].slice(0, -1)) {
       if (!this.#crowded) return;
@@ -582,9 +587,15 @@ export class App {
     this.#askAgain();
   }
 
-  /** 还有字没保存的那几本。 */
+  /** 还有字没保存、有一步没做成的那几本。 */
   get #left(): Session[] {
-    return this.#inOrder.filter(({ unsaved }) => unsaved);
+    return this.#inOrder.filter(({ unfinished }) => unfinished);
+  }
+
+  /** 各本书点了还没有做成的几步。 */
+  get #steps(): ReadonlySet<Step> {
+    const all = [...this.#sessions.values()];
+    return new Set(all.flatMap(({ unsettled }) => unsettled.steps));
   }
 
   /** 有批注写到一半的那几本。 */
@@ -601,6 +612,21 @@ export class App {
         (one) => "book" in one && one.book === book.value.id,
       );
     return [...this.#sessions.values()].sort((a, b) => at(a) - at(b));
+  }
+
+  /** 编辑点了关闭，正问着、正照他说的在做，还没有答应：这时书里别的话给盖着，他看不到。 */
+  get deciding(): boolean {
+    const clearing = !!this.#leaving && !this.#leaving.cleared;
+    return this.#closing || !!this.#asked || clearing;
+  }
+
+  #forgetRefused(): void {
+    for (const session of this.#sessions.values()) session.forgetRefused();
+  }
+
+  /** 那时以后又点了别的，还没有做成。 */
+  #addedSince(then: ReadonlySet<Step>): boolean {
+    return [...this.#steps].some((one) => !then.has(one));
   }
 
   /** 接着上次的书做：最近处理过的那一本。一本也没有，就到书库。 */
@@ -704,7 +730,9 @@ export class App {
       for (const session of sessions) session.remember();
       const asked = this.#leaving ?? this.#asked;
       await Promise.all(
-        sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
+        sessions.map((session) =>
+          session.settle(CLOSE_WAIT_MS, { steps: true }),
+        ),
       );
       // 又点关闭时本来就问着的：等的这会儿编辑点了“先不关”，或者另选了怎么办，就照后点的来。
       if (asked && asked !== (this.#leaving ?? this.#asked)) {
@@ -730,13 +758,23 @@ export class App {
       this.#ask();
     } finally {
       this.#closing = false;
+      if (!this.deciding) this.#forgetRefused();
     }
   }
 
-  /** 答应关窗口。从这里起页面没了是编辑定的，下次打开不说是意外。 */
-  #leave(): Promise<void> {
+  /**
+   * 答应关窗口。从这里起页面没了是编辑定的，下次打开不说是意外。
+   *
+   * `decided` 是编辑决定的时候还没做成的几步，他知道关了就不做了。等着的时候又点的，他没有说过不要，
+   * 本机也不记：答应以前再看一遍，有就留住窗口，照最新的重新问。再选一次就算说过了。
+   */
+  async #leave(decided = this.#steps): Promise<void> {
+    if (this.#addedSince(decided)) {
+      if (this.#leaving) this.#stay();
+      return this.#ask();
+    }
     for (const session of this.#sessions.values()) session.closing();
-    return this.host.answerClose(true);
+    await this.host.answerClose(true);
   }
 
   /** 问关不关窗口。本来就问着的，还是那一次。 */
@@ -844,6 +882,7 @@ export class App {
    * 手里的到窗口没了才算丢。
    */
   async #clearAndClose(left: Session[], half: Session[]): Promise<void> {
+    const decided = this.#steps;
     this.#leaving = undefined;
     this.notice.set({
       text: "正在清掉这台电脑上记着的那一份，清完就关…",
@@ -859,16 +898,15 @@ export class App {
     this.#leaving = leaving;
     const cleared = await clearing;
     const all = cleared.every((one) => one);
-    // 清的时候又打的，编辑没有说不要：本机记下了照样关，没记下就不关。
-    if (leaving.edited && !(all && (await this.#recorded()))) {
-      return this.#goOn();
-    }
+    const recorded = !leaving.edited || (await this.#recorded());
     // 等的时候已经不算在清了，就不能再答应关。
     if (this.#leaving !== leaving) return;
-    if (all) {
-      leaving.cleared = true;
-      await this.#leave();
-      return;
+    const fresh = this.#addedSince(decided);
+    // 清的时候又打的，编辑没有说不要：本机记下了照样关，没记下就不关。
+    if (leaving.edited && !fresh && !(all && recorded)) return this.#goOn();
+    if (all || fresh) {
+      leaving.cleared = all;
+      return this.#leave(decided);
     }
     leaving.asked = {
       text: "你说不要的那些字，这台电脑上记着的那一份还没有清掉，窗口先没有关。现在就关的话，下次打开可能还会看到它们，到时再丢掉就行。",
@@ -900,6 +938,7 @@ export class App {
 
   #goOn(): void {
     this.#stay();
+    this.#forgetRefused();
     this.notice.set(this.#staying);
   }
 
@@ -932,6 +971,7 @@ export class App {
       const asked = this.#asked;
       if (!asked || asked.closing) return;
       asked.closing = true;
+      const decided = this.#steps;
       try {
         const uncopied = this.#left.filter((session) => !session.copied);
         for (const session of uncopied) {
@@ -944,11 +984,12 @@ export class App {
         );
         if (lost || keptOf(this.#half) !== "stored") return this.#askAgain();
         // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
-        await this.#leave();
+        await this.#leave(decided);
       } finally {
         asked.closing = false;
       }
     };
+    const words = left.some((session) => session.left!.count > 0);
     const copied = half.length > 0 && left.every((session) => session.copied);
     const how: Record<Kept, string> = {
       stored:
@@ -961,7 +1002,7 @@ export class App {
         ? `${tellOfCards(half)}另存的文件里没有它们，${how[keptOf(half)]}`
         : "";
     return {
-      text: `${copied ? "文字已经另存成文件了，" : "还有文字没有保存，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
+      text: `${copied ? "文字已经另存成文件了，" : words ? "还有文字没有保存，" : "还有没做完的，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
       buttons: [
         ["另存后关闭", saveAndClose],
         ["把文字另存成文件", saveAll],
@@ -993,7 +1034,7 @@ function tellOf(sessions: readonly Session[], later: string): string {
   const books = sessions.flatMap((session) => {
     const { left, book } = session;
     if (!left) return [];
-    const { count, begins, kept } = left;
+    const { count, begins, kept, steps } = left;
     const which = begins.map((one) => `“${one}”`).join("、");
     const more = count > begins.length ? "等" : "";
     const safe = {
@@ -1004,11 +1045,12 @@ function tellOf(sessions: readonly Session[], later: string): string {
         : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。",
     }[kept];
     const { title } = book.value.info;
-    // 撤销、处理批注这一类点了还没轮到的，本机不记。
-    if (count === 0) {
-      return `《${title}》刚才点的一步还没有做完，关了窗口就不做了。`;
-    }
-    return `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
+    // 撤销、全部替换这一类点了还没轮到的，本机不记。
+    const undoneYet =
+      steps.length > 0 ? `${undone(steps)}，关了窗口就不做了。` : "";
+    if (count === 0) return undoneYet && `《${title}》${undoneYet}`;
+    const words = `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
+    return undoneYet ? `${words}另外${undoneYet}` : words;
   });
   return books.join("") || "没有还没保存的字。";
 }

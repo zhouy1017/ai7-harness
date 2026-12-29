@@ -137,6 +137,7 @@ export function FindBar({ session }: { session: Session }) {
   const replaceAll = async (): Promise<void> => {
     setSure(false);
     const base = version!;
+    const step = session.begin("全部替换", { rewrites: true });
     try {
       const receipt = await session.perform(
         async () => ({
@@ -149,10 +150,12 @@ export function FindBar({ session }: { session: Session }) {
             with: replacement,
           },
         }),
-        { rewrites: true },
+        { step },
       );
+      session.end(step, { refused: !receipt });
       if (receipt) session.status.set("全部换好了，可以一步撤销");
     } catch (caught) {
+      session.end(step, { refused: true });
       if (toFailure(caught).error.code === "EDIT_STALE") {
         session.say(
           "稿件刚刚又改过，处数可能变了。没有替换，看过新的处数再换。",

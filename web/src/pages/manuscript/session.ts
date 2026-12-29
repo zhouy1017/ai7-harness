@@ -95,6 +95,42 @@ interface Opened {
   drafts: Drafts;
 }
 
+/** 编辑点了、要服务来做的一步，还没有做成。本机不记，窗口一关就不做了。 */
+export interface Step {
+  /** 跟编辑怎么叫它。 */
+  readonly name: string | undefined;
+  /** 改不改稿件的字。 */
+  readonly rewrites: boolean;
+}
+
+/** 一本书还没落定的，见 `Session.unsettled`。 */
+export interface Unsettled {
+  /** 有没有没交上去的改动，记在本机的也算。 */
+  readonly unsent: boolean;
+  /** 正文、等编辑选留哪一份的、写到一半的批注，本机各记得怎么样。 */
+  readonly text: Kept;
+  readonly choices: Kept;
+  readonly cards: Kept;
+  readonly steps: readonly Step[];
+}
+
+/** 一本书没保存的，说给编辑听。 */
+interface Left {
+  readonly count: number;
+  readonly begins: readonly string[];
+  readonly kept: Kept;
+  readonly steps: readonly Step[];
+}
+
+/** 这几步还没有做：说得出名字的说名字。 */
+export function undone(steps: readonly Step[]): string {
+  const names = new Set(steps.flatMap(({ name }) => name ?? []));
+  const which = [...names].map((name) => `“${name}”`).join("、");
+  const count = steps.length > 1 ? `${steps.length} 步` : "一步";
+  const some = steps.length > 1 ? " " : "";
+  return `刚才点的${which && `${which}那${some}`}${count}还没有做完`;
+}
+
 /**
  * 一部打开的稿件：草稿、编辑器都归它，不归页面。页面只把状态画出来，把 `element` 摆上去；
  * 页面怎么重画、收起来还是拆掉，编辑器都还是这一个。
@@ -173,8 +209,10 @@ export class Session {
   #merging = false;
   /** 上回另存成文件的字。改过稿件就没有了。 */
   #copy: string | undefined;
-  /** 撤销、采纳这一类改稿件的，点了还没有做完的有几步。 */
-  #rewriting = 0;
+  /** 点了还没有做成的几步，按先后。 */
+  readonly #undone = new Set<Step>();
+  /** 其中已经知道做不成的，不用再等。见 `end`。 */
+  readonly #refused = new Set<Step>();
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -239,14 +277,39 @@ export class Session {
     return editor.sentTextOf(paragraph);
   }
 
-  /** 还有没存好的字。正等编辑来定的，本机没有存下也算：窗口一关就没了。 */
-  get unsaved(): boolean {
-    return this.#unsent || (!!this.#asking && this.#asking.kept !== "stored");
+  /**
+   * 现在还有什么没落定。关不关得了窗口、放不放得掉这一页、要不要记着那一笔、书顶怎么说，都从这里
+   * 推，不另外各看各的。
+   */
+  get unsettled(): Unsettled {
+    const open = this.#open;
+    return {
+      unsent: !!open && (open.drafts.unsaved || open.editor.hasPending),
+      text: worst([
+        open?.drafts.kept ?? "stored",
+        // 刚打的、还没有开始记的，也是正在记。
+        open?.editor.unhanded ? "storing" : "stored",
+      ]),
+      choices: this.#asking?.kept ?? "stored",
+      cards: modelOf(this).kept,
+      steps: [...this.#undone],
+    };
   }
 
-  /** 现在放掉这一页就会丢字：没存好的，和写到一半、本机还没有记下的批注。 */
+  /** 还有没存好的字。正等编辑来定的，本机没有存下也算：窗口一关就没了。 */
+  get unsaved(): boolean {
+    const { unsent, choices } = this.unsettled;
+    return unsent || choices !== "stored";
+  }
+
+  /** 稿件还有没存好的字，或者没做成的一步。写到一半的批注不算，另看 `halfWritten`。 */
+  get unfinished(): boolean {
+    return this.unsaved || this.#undone.size > 0;
+  }
+
+  /** 现在放掉这一页就会丢东西：上面那些，和写到一半、本机还没有记下的批注。 */
   get holds(): boolean {
-    return this.unsaved || modelOf(this).kept !== "stored";
+    return this.unfinished || this.unsettled.cards !== "stored";
   }
 
   /** 眼前的字都在另存的那份文件里，之后没有再改过。 */
@@ -259,19 +322,54 @@ export class Session {
     return this.#asking?.conflicts.length ?? 0;
   }
 
-  /** 手里没交上去的，正文和批注都算，本机记得怎么样。 */
+  /** 手里没交上去的字，正文、待选的和批注都算，本机记得怎么样。 */
   get kept(): Kept {
-    return worst([this.#kept, modelOf(this).kept]);
+    const { text, choices, cards } = this.unsettled;
+    return worst([text, choices, cards]);
   }
 
-  /** 没交上去的字，本机记得怎么样。刚打的、还没有开始记的，也是正在记。 */
-  get #kept(): Kept {
-    const open = this.#open;
-    return worst([
-      open?.drafts.kept ?? "stored",
-      open?.editor.unhanded ? "storing" : "stored",
-      this.#asking?.kept ?? "stored",
-    ]);
+  /** 页面这时没了，编辑的东西找不找得回：改稿件的一步本机不记，没做成就没了。 */
+  get #safe(): Kept {
+    const lost = this.unsettled.steps.some(({ rewrites }) => rewrites);
+    return lost ? "lost" : this.kept;
+  }
+
+  /**
+   * 编辑点了要服务做的一步，从点下去起就算，不等它排上队。`name` 是跟编辑怎么叫它；`rewrites` 是
+   * 改不改稿件的字：不改的，像记下批注、存版本，写的字本机另记着。有了结果都要 `end`。
+   */
+  begin(name?: string, { rewrites = false } = {}): Step {
+    const step = { name, rewrites };
+    this.#undone.add(step);
+    if (rewrites) this.typed();
+    else {
+      this.app.edited();
+      this.goOn();
+    }
+    // 正问着关不关窗口的，马上说到它。
+    this.#tellNow();
+    this.#tellCopyAway();
+    return step;
+  }
+
+  /**
+   * 这一步有了结果。`refused` 是没有做成：平常自有一句话说明，正在关窗口时那句话给盖着，编辑看不到，
+   * 就还算没做成的，等问过他再 `forgetRefused`。
+   */
+  end(step: Step, { refused = false } = {}): void {
+    if (refused && this.app.deciding) this.#refused.add(step);
+    else if (!this.#undone.delete(step)) return;
+    this.tellKept();
+    this.#tellCopyAway();
+  }
+
+  /** 没有做成的那几步，编辑已经知道了。 */
+  forgetRefused(): void {
+    if (this.#refused.size === 0) return;
+    for (const step of this.#refused) this.#undone.delete(step);
+    this.#refused.clear();
+    this.tellKept();
+    this.#tellCopyAway();
   }
 
   /**
@@ -290,7 +388,7 @@ export class Session {
 
   /** 窗口不关了。答应过关的话，那时没记下来的又都要算数。 */
   goOn(): void {
-    if (this.#unrecorded.goOn() && this.kept !== "stored") {
+    if (this.#unrecorded.goOn() && this.#safe !== "stored") {
       this.#unrecorded.begin();
     }
     this.tellKept();
@@ -302,13 +400,12 @@ export class Session {
   tellKept(): void {
     if (this.#gone || this.#merging) return;
     const old = this.#toldKept;
-    const now = { text: this.#kept, cards: modelOf(this).kept };
+    const { text, choices, cards } = this.unsettled;
+    const now = { text: worst([text, choices]), cards };
     // 正在写的不动那一笔：可能是新打的，也可能是盘上本来就有、再写一遍的。
-    // 点了还没轮到做的，本机不记，做完以前也算没记下。
-    if (this.kept === "lost") this.#unrecorded.begin();
-    else if (this.kept === "stored" && this.#rewriting === 0) {
-      this.#unrecorded.end();
-    }
+    const safe = this.#safe;
+    if (safe === "lost") this.#unrecorded.begin();
+    else if (safe === "stored") this.#unrecorded.end();
     this.#toldKept = now;
     clearTimeout(this.#settled);
     const worse = (which: "text" | "cards") =>
@@ -379,8 +476,7 @@ export class Session {
 
   /** 还有没交上去的字。 */
   get #unsent(): boolean {
-    const open = this.#open;
-    return !!open && (open.drafts.unsaved || open.editor.hasPending);
+    return this.unsettled.unsent;
   }
 
   /** 光标回到稿件。 */
@@ -388,14 +484,19 @@ export class Session {
     this.#open?.editor.focus();
   }
 
-  /** 把手头没交的都交出去，等存好，最多等这么久。存好了没有，看 `unsaved`。 */
-  async settle(limit: number): Promise<void> {
+  /**
+   * 把手头没交的都交出去，等存好，最多等这么久。存好了没有，看 `unsaved`。`steps` 是点了的几步也
+   * 等它们做完，关窗口用：那几步自己也要先等字存好，不能互相等。
+   */
+  async settle(limit: number, { steps = false } = {}): Promise<void> {
     await modelOf(this).settle();
     const open = this.#open;
     if (!open) return;
     await open.editor.settle();
     const until = Date.now() + limit;
-    while (open.drafts.unsaved && Date.now() < until) {
+    const waiting = () =>
+      open.drafts.unsaved || (steps && this.#undone.size > this.#refused.size);
+    while (waiting() && Date.now() < until) {
       if (open.drafts.state.kind === "conflict") break;
       if (this.app.client.link.state === "stopped") break;
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -454,10 +555,13 @@ export class Session {
     }
   }
 
-  /** 没保存的有几段，头几段是怎么开头的，本机记得怎么样。没有就是都存好了。 */
-  get left(): { count: number; begins: string[]; kept: Kept } | undefined {
-    if (!this.unsaved) return undefined;
-    const { editor, drafts } = this.#open!;
+  /**
+   * 没保存的有几段，头几段是怎么开头的，本机记得怎么样，还有哪几步没做成。没有就是都落定了。
+   */
+  get left(): Left | undefined {
+    if (!this.unfinished || !this.#open) return undefined;
+    const { text, choices, steps } = this.unsettled;
+    const { editor, drafts } = this.#open;
     const all = [...drafts.waiting, ...(this.#asking?.drafts ?? [])];
     const ids = new Set([
       ...all.flatMap(({ edit }) => edit.changes).flatMap(idsOf),
@@ -468,7 +572,7 @@ export class Session {
       .filter(({ id, text }) => ids.has(id) && text.trim())
       .slice(0, 3)
       .map(({ text }) => beginning(text));
-    return { count: ids.size, begins, kept: this.#kept };
+    return { count: ids.size, begins, kept: worst([text, choices]), steps };
   }
 
   /** 这本书的某个分区变了。 */
@@ -590,6 +694,9 @@ export class Session {
   async history(which: "undo" | "redo"): Promise<void> {
     if (!this.shown || this.cover.value) return;
     const { manuscript } = this.book.value;
+    const step = this.begin(which === "undo" ? "撤销" : "重做", {
+      rewrites: true,
+    });
     try {
       const receipt = await this.perform(
         async () => {
@@ -610,13 +717,15 @@ export class Session {
             },
           };
         },
-        { toChange: true, rewrites: true },
+        { toChange: true, step },
       );
       if (!receipt && !this.#unsent && !this.#abandoned) {
         const word = which === "undo" ? "撤销" : "重做";
         this.status.set(`没有可以${word}的了`);
       }
+      this.end(step);
     } catch (caught) {
+      this.end(step, { refused: true });
       this.fail(caught);
     }
   }
@@ -626,29 +735,23 @@ export class Session {
    *
    * 手头的字先交，排在它前面；写下以后把稿件换成新的，再轮到后面打的字。`make` 轮到它时才叫，
    * 那时 `version` 才是对的；返回空的就是没有可做的。做不成抛 `ServiceFailure`，可以交给 `fail`。
-   * `rewrites` 是改不改稿件的字：改的做完以前就没了，下次要说；不改的，像记下批注、存版本，写的字本机另记着。
+   * `step` 是早先 `begin` 的那一步，由叫的地方 `end`；不给就从现在算起。
    */
   async perform(
     make: () => Promise<WriteOp | undefined>,
-    { toChange = false, rewrites = false } = {},
+    { toChange = false, step }: { toChange?: boolean; step?: Step } = {},
   ): Promise<WriteReceipt | undefined> {
     const open = this.#open;
     if (!open) return undefined;
-    if (rewrites) {
-      this.#rewriting += 1;
-      this.typed();
-    } else {
-      this.app.edited();
-      this.goOn();
-    }
+    const own = step ? undefined : this.begin();
+    let done: WriteReceipt | undefined;
     try {
       open.editor.flush();
       if (open.editor.hasPending) await open.editor.settle();
-      const done = () => this.#followOwn(open, toChange);
-      return await open.drafts.perform(make, done);
+      const follow = () => this.#followOwn(open, toChange);
+      return (done = await open.drafts.perform(make, follow));
     } finally {
-      if (rewrites) this.#rewriting -= 1;
-      this.tellKept();
+      if (own) this.end(own, { refused: !done });
     }
   }
 
@@ -997,7 +1100,7 @@ export class Session {
       onChanged: () => {
         if (this.#copy !== undefined) {
           this.#copy = undefined;
-          this.#tellUncopied();
+          this.#tellCopy(true);
         }
         this.typed();
       },
@@ -1072,6 +1175,7 @@ export class Session {
     this.#hideNotice();
     this.status.set("正在找上次没存的字…");
     const open = this.#open!;
+    const step = this.begin("找上次没存的字");
     open.editor.flush();
     try {
       await open.drafts.perform(
@@ -1081,7 +1185,9 @@ export class Session {
         },
         () => Promise.resolve(),
       );
+      this.end(step);
     } catch (caught) {
+      this.end(step, { refused: true });
       this.#unread = true;
       this.fail(caught);
     }
@@ -1267,12 +1373,23 @@ export class Session {
     return this.#asking ? "有几处要你选，选好才算存好" : "已保存";
   }
 
-  /** 另存过以后又改了，书顶不能还说已另存。 */
-  #tellUncopied(): void {
-    const ready = this.app.client.link.state === "ready";
+  /** 连着的时候书顶说存得怎么样，不用另说。 */
+  #tellCopyAway(): void {
+    if (this.app.client.link.state !== "ready") this.#tellCopy();
+  }
+
+  /** 另存过的，书顶照现在的样子说：文件里有没有眼前的字，还有没有没做成的一步。没另存过就不动。 */
+  #tellCopy(changed = false): void {
+    if (this.#copy === undefined && !changed) return;
+    const { copied } = this;
+    const { steps } = this.unsettled;
+    if (copied && steps.length === 0) return this.status.set("已另存成文件");
+    if (this.app.client.link.state === "ready") {
+      return this.status.set(this.#saveWords(this.#open!.drafts.state));
+    }
     this.status.set(
-      ready
-        ? this.#saveWords(this.#open!.drafts.state)
+      copied
+        ? `已另存成文件，${undone(steps)}，不在里面`
         : "另存以后又改过，后改的不在文件里",
     );
   }
@@ -1375,9 +1492,7 @@ export class Session {
       const saved = await this.app.host.saveCopy(`${title}.txt`, text);
       if (saved) {
         this.#copy = text;
-        // 存的时候可能又改过了。
-        if (this.copied) this.status.set("已另存成文件");
-        else this.#tellUncopied();
+        this.#tellCopy();
         this.app.tellLeft();
       }
       return saved;

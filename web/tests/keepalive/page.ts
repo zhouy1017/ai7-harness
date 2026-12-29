@@ -75,7 +75,10 @@ class Service extends FakeService {
     changes: EditChange[];
     at: number;
   }[] = [];
-  readonly saved: { name: string; text: string }[] = [];
+  /** 另存出来的文件，页面没了也还在，和真的一样。 */
+  readonly saved: { name: string; text: string }[] = JSON.parse(
+    localStorage.getItem("files") ?? "[]",
+  ) as { name: string; text: string }[];
   /** 新加的批注，和对批注做的事。 */
   readonly added: NewMark[] = [];
   readonly handled: MarkChange[] = [];
@@ -153,7 +156,12 @@ class Service extends FakeService {
         );
       }
       for (const change of changes) {
-        if (change.kind !== "text") throw new Error("这里只收改字");
+        if (change.kind === "level") {
+          paragraphs.find(({ id }) => id === change.paragraph)!.level =
+            change.level;
+          continue;
+        }
+        if (change.kind !== "text") throw new Error("这里只收改字和级别");
         const { paragraph, start, end, text } = change;
         const one = paragraphs.find(({ id }) => id === paragraph)!;
         one.text = one.text.slice(0, start) + text + one.text.slice(end);
@@ -336,8 +344,13 @@ class Service extends FakeService {
       const page = { items, unreadable: [], next: null };
       return { total: items.length, page } as never;
     });
+    this.on("manuscript.history", () => {
+      const step = { intent: "上一步" };
+      return { undo: step, redo: step } as never;
+    });
     // 收下就算，字不动：用例只看交没交。
     this.on("manuscript.undo", () => {});
+    this.on("manuscript.replace_all", () => {});
     this.on("marks.decisions", none);
     this.on("marks.replies", ({ mark }) => ({
       items: [...(this.kept.replies[mark] ?? [])],
@@ -547,6 +560,7 @@ class Service extends FakeService {
   override async saveCopy(name: string, text: string): Promise<boolean> {
     if (this.refuseCopy) return false;
     this.saved.push({ name, text });
+    localStorage.setItem("files", JSON.stringify(this.saved));
     return true;
   }
 

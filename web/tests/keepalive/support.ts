@@ -279,6 +279,9 @@ export async function gone(
   return next;
 }
 
+/** 另存出来的文件，最近的那一份在最后。 */
+export const files = (page: Page) => page.evaluate(() => window.library.saved);
+
 export const box = (page: Page) =>
   page.getByRole("textbox", { name: "批注内容" });
 export const reply = (page: Page) =>
