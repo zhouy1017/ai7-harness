@@ -358,7 +358,7 @@ fn flow(
                 mount,
                 Mount::MechanicalPass | Mount::ReadingPass | Mount::Reconcile
             ) || skill.role() == super::Role::Check
-                || skill.gives().contains(&Output::A(Artifact::ScoreEvidence));
+                || skill.judges_score();
             if tasted && judging {
                 report.add(
                     "E_TASTE_IN_ERROR_PASS",

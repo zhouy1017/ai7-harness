@@ -57,7 +57,7 @@ M5 衍生文章｜交 FindingList DraftDoc Outline｜收 ArchiveView ParagraphSe
 M6 改这段｜交 FindingList｜收 ArchiveView ParagraphSet RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
 M7 提问｜交 FindingList DraftDoc｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
 M8 工作区｜交 FindingList DraftDoc Outline｜收 ArchiveView ParagraphSet ChapterSample RuleSlice ReferenceSlice Outline DraftDoc FindingList ScoreEvidence CheckReport EditorBrief
-另外，ExperienceSlice 只给 M4 到 M8 的 Write、Rewrite、Answer，交 ScoreEvidence 时不给。
+另外，ExperienceSlice 只给 M4 到 M8 的 Write、Rewrite、Answer。M4 审稿报告收或交 ScoreEvidence 时不给，声明可选收 ScoreEvidence? 也算收。
 
 合格的样例：
 ---
