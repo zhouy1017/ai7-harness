@@ -1790,7 +1790,7 @@
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
         "docs/0.9/research/11-gaps.md#§返稿里的批注和修订"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-229.md",
       "status": "in_progress"
     },
