@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use ai7_docx::{
-    export::{Built, ExportOptions},
+    export::{Built, ExportOptions, Lost, Mark, Which},
     import::{
         HiddenWhy,
         RevisionChoice::{AsMarks, IntoText},
@@ -25,7 +25,7 @@ use super::{
     dice::{Dice, rounds},
     library::{Desk, stock},
     make::{docx, para},
-    reader::{self, Dressed, View, dressed},
+    reader::{self, Dressed, View, dressed, framed},
 };
 
 pub const EDITS: ExportOptions = ExportOptions {
@@ -60,11 +60,13 @@ pub fn dress(look: &str, text: &str) -> String {
     format!("<w:r>{look}<w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 
-/// 几个样式：整段隐藏的、整段白字的、一个隐藏的字符样式。
+/// 几个样式：整段隐藏的、整段白字的、隐藏的和粗的字符样式、带隐藏的表格样式。
 pub const STYLES: &str = "\
     <w:style w:type=\"paragraph\" w:styleId=\"Unseen\"><w:name w:val=\"藏段\"/><w:rPr><w:vanish/></w:rPr></w:style>\
     <w:style w:type=\"paragraph\" w:styleId=\"White\"><w:name w:val=\"白段\"/><w:rPr><w:color w:val=\"FFFFFF\"/></w:rPr></w:style>\
-    <w:style w:type=\"character\" w:styleId=\"Veiled\"><w:name w:val=\"藏字\"/><w:rPr><w:vanish/></w:rPr></w:style>";
+    <w:style w:type=\"character\" w:styleId=\"Veiled\"><w:name w:val=\"藏字\"/><w:rPr><w:vanish/></w:rPr></w:style>\
+    <w:style w:type=\"character\" w:styleId=\"Strong\"><w:name w:val=\"粗字\"/><w:rPr><w:b/></w:rPr></w:style>\
+    <w:style w:type=\"table\" w:styleId=\"Ghost\"><w:name w:val=\"藏表\"/><w:rPr><w:vanish/></w:rPr></w:style>";
 
 fn sight(why: HiddenWhy) -> char {
     match why {
@@ -92,11 +94,64 @@ fn seen(one: &ai7_docx::export::Paragraph) -> Vec<(char, char)> {
     letters.collect()
 }
 
+/// 照稿面排好。作者插在同一处的几条，照原件里的先后：收进来编的号和回车合在一起算，不一定是字的先后，
+/// 照哪个先后接起来在原件里读得到，就是哪个。
+pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
+    /// `at` 以后的几条怎么接，`words` 是前面已经接好的。
+    fn chain(original: &str, marks: &mut [&Mark], at: usize, words: &str) -> bool {
+        for next in at..marks.len() {
+            marks[at..=next].rotate_right(1);
+            let words = words.to_string() + marks[at].replacement.as_deref().unwrap();
+            if original.contains(&words) && chain(original, marks, at + 1, &words) {
+                return true;
+            }
+            marks[at..=next].rotate_left(1);
+        }
+        at == marks.len()
+    }
+    let nth = |one: &Mark| match one.imported.map(|one| one.which) {
+        Some(Which::Suggestion(nth)) => nth,
+        _ => u32::MAX,
+    };
+    marks.sort_by_key(|one| (one.start, one.end, nth(one)));
+    let point = |one: &Mark| (one.start == one.end && nth(one) != u32::MAX).then_some(one.start);
+    let meet = |one: &&Mark, two: &&Mark| point(one).is_some() && point(one) == point(two);
+    if !marks.windows(2).any(|two| meet(&two[0], &two[1])) {
+        return;
+    }
+    let mut original = String::new();
+    for line in dressed(&book.original, View::Accept) {
+        original.extend(line.iter().map(|one| one.letter));
+        original.push('\n');
+    }
+    // 照刚收进来的时候排：夹在中间的后来处置了、挪走了，两头就接不上。
+    let fresh = Book::open(book.original.clone(), book.choice);
+    let mut turns = Vec::new();
+    for paragraph in &fresh.paragraphs {
+        let here = |one: &&Mark| one.paragraph == paragraph.id && nth(one) != u32::MAX;
+        let mut mine: Vec<&Mark> = fresh.marks.iter().filter(here).collect();
+        mine.sort_by_key(|one| (one.start, one.end, nth(one)));
+        for all in mine.chunk_by_mut(meet) {
+            chain(&original, all, 0, "");
+            turns.extend(all.iter().map(|one| nth(one)));
+        }
+    }
+    let turn = |one: &Mark| turns.iter().position(|&two| two == nth(one));
+    marks.sort_by_key(|one| (one.start, one.end, turn(one).unwrap_or(usize::MAX)));
+}
+
 /// 该读出来的：现在的稿子，带建议的连建议一起用上。几条建议挤在一处、先后说不准的没有。
 fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<(char, char)>>> {
     let left: Vec<MarkId> = built.left_out.iter().map(|one| one.0).collect();
     let mut out = Vec::new();
-    for one in book.paragraphs.iter().filter(|one| one.part == Part::Body) {
+    let part = |one: &Part| match one {
+        Part::Body => 0,
+        Part::Footnote => 1,
+        Part::Endnote => 2,
+    };
+    let mut paragraphs: Vec<_> = book.paragraphs.iter().collect();
+    paragraphs.sort_by_key(|one| part(&one.part));
+    for one in paragraphs {
         let old = seen(one);
         // 稿子里全是一个码元的字。
         let mut mine: Vec<_> = book
@@ -110,8 +165,9 @@ fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<
                     && !left.contains(&mark.id)
             })
             .collect();
-        mine.sort_by_key(|one| (one.start, one.end));
-        if mine.windows(2).any(|two| two[1].start <= two[0].end) {
+        in_turn(book, &mut mine);
+        // 挨着的照先后接上。套在一起的，导出时只留一条，别的列在 `left_out` 里，不会走到这里。
+        if mine.windows(2).any(|two| two[1].start < two[0].end) {
             return None;
         }
         let (mut line, mut at) = (Vec::new(), 0);
@@ -159,9 +215,26 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let built = book.build(options).map_err(|why| format!("{why:?}"))?;
     reader::sound(&built.bytes);
     reader::lawful(&built.bytes);
+    // 一处也没有要写的，正文照原件抄；作者删掉的段落标记让哪几个字接受以后变样的，要说出来。
+    let texts = |bytes: &[u8]| {
+        let mut parts = reader::unzip(bytes);
+        ["document", "footnotes", "endnotes"].map(|one| parts.remove(&format!("word/{one}.xml")))
+    };
+    let told = |one: &Lost| one.body.contains("接受这处修订以后");
+    if built.lost.iter().any(told) {
+        return match texts(&built.bytes) == texts(&book.original) {
+            true => Ok(built),
+            false => Err("改了文件，却没有把接受以后会变样的字补上".into()),
+        };
+    }
+    // 换了一种藏法、还是看不见的，不用说。
+    let as_is = texts(&built.bytes) == texts(&book.original);
     // 空白和底色一样不一样都看不出来。
     let flat = |mut all: Vec<Vec<(char, char)>>| {
         for one in all.iter_mut().flatten() {
+            if as_is && one.1 != '见' {
+                one.1 = '藏';
+            }
             if one.0.is_whitespace() && one.1 == '色' {
                 one.1 = '见';
             }
@@ -176,10 +249,34 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     {
         return Err(format!("读出\n{}该是\n{}", show(&found), show(&wanted)));
     }
+    // 文本框里的字不在稿子里，跟着框走，一个也不能变。
+    let known = framed(&book.original, View::Reject);
+    for one in framed(&built.bytes, View::Reject) {
+        if !known.contains(&one) {
+            return Err(format!("文本框里变了：{one:?}"));
+        }
+    }
     if options.show_edits {
         let [found, before] = [&built.bytes, &book.original].map(|one| dressed(one, View::Reject));
-        if found != before {
-            return Err(format!("拒绝以后\n{found:?}\n该是\n{before:?}"));
+        // 作者新敲的回车，拒绝以后前一段并到后一段去，样子照后一段的。前一段的字要是另写了格式（搬动、
+        // 并段要它在别处也藏着），拒绝以后就是它在自己那一段里的样子：编辑在稿面上看见的也是这个样子。
+        // 转成标记带进来的，这个回车的记号不一定留得住，断没断开也不比。
+        let either = || {
+            let apart = dressed(&book.original, View::Apart).concat();
+            let (now, joined) = (found.concat(), before.concat());
+            let mut all = now.iter().zip(joined.iter().zip(&apart));
+            let sizes = |all: &[Vec<Dressed>]| all.iter().map(Vec::len).collect::<Vec<_>>();
+            (book.choice == AsMarks && joined.len() == now.len() || sizes(&found) == sizes(&before))
+                && all.all(|(one, (joined, apart))| one == joined || one == apart)
+        };
+        if found != before && !either() {
+            let plain = |all: &[Vec<Dressed>]| -> Vec<Vec<(char, char)>> {
+                let line = all.iter().map(|one| one.iter());
+                line.map(|one| one.map(|one| (one.letter, one.sight)).collect())
+                    .collect()
+            };
+            let (found, before) = (show(&plain(&found)), show(&plain(&before)));
+            return Err(format!("拒绝以后\n{found}该是\n{before}"));
         }
     }
     Ok(built)
@@ -256,7 +353,7 @@ fn typed(dice: &mut Dice, unique: bool) -> String {
     }
 }
 
-const LOOKS: [&str; 11] = [
+const LOOKS: [&str; 12] = [
     "",
     "",
     "<w:b/>",
@@ -268,6 +365,7 @@ const LOOKS: [&str; 11] = [
     "<w:i/><w:color w:val=\"FFFFFF\"/><w:sz w:val=\"3\"/>",
     "<w:color w:val=\"C00000\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"C00000\"/>",
     "<w:rStyle w:val=\"Veiled\"/>",
+    "<w:rStyle w:val=\"Strong\"/>",
 ];
 
 /// 段落的样子：多半没有，有的整段隐藏、整段白字，有的是黑底。
@@ -280,33 +378,143 @@ const SHAPES: [&str; 6] = [
     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>",
 ];
 
-/// 随机拼一份：几种藏法、粗体、斜体混着，有的带作者的修订。
-fn original(dice: &mut Dice, unique: bool) -> Vec<u8> {
-    let mut letters = Letters { unique, next: 0 };
-    let mut id = 0;
-    let mut body = String::new();
-    for _ in 0..3 + dice.under(4) {
-        let shape = SHAPES[dice.under(SHAPES.len())];
-        let mut inner = String::new();
-        for _ in 0..1 + dice.under(5) {
-            let count = 1 + dice.under(5);
-            let words = dress(LOOKS[dice.under(LOOKS.len())], &letters.take(dice, count));
-            id += 1;
-            let who = format!("w:id=\"{id}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"");
-            inner += &match dice.under(9) {
-                0 => format!("<w:ins {who}>{words}</w:ins>"),
-                1 => {
+/// 拼一份稿子时手里拿着的。
+struct Maker<'d> {
+    dice: &'d mut Dice,
+    letters: Letters,
+    id: usize,
+    notes: String,
+    comments: String,
+}
+
+impl Maker<'_> {
+    fn id(&mut self) -> usize {
+        self.id += 1;
+        self.id
+    }
+
+    fn who(&mut self) -> String {
+        format!(
+            "w:id=\"{}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"",
+            self.id()
+        )
+    }
+
+    fn words(&mut self) -> String {
+        let count = 1 + self.dice.under(5);
+        dress(
+            LOOKS[self.dice.under(LOOKS.len())],
+            &self.letters.take(self.dice, count),
+        )
+    }
+
+    /// 一段：几种藏法、粗体、斜体混着，有的带作者的修订、批注、注号、文本框，段落标记也有删掉、插进来的。
+    /// `inner`：是在注文、文本框里面的，不再往里套。
+    fn line(&mut self, inner: bool) -> String {
+        let shape = SHAPES[self.dice.under(SHAPES.len())];
+        let mark = match self.dice.under(12) {
+            0 | 1 if !inner => format!("<w:rPr><w:del {}/></w:rPr>", self.who()),
+            2 if !inner => format!("<w:rPr><w:ins {}/></w:rPr>", self.who()),
+            _ => String::new(),
+        };
+        let mut out = String::new();
+        let mut open = None;
+        for _ in 0..1 + self.dice.under(5) {
+            if open.is_none() && !inner && self.dice.under(6) == 0 {
+                let id = self.id();
+                out += &format!("<w:commentRangeStart w:id=\"{id}\"/>");
+                open = Some(id);
+            }
+            let words = self.words();
+            out += &match self.dice.under(9) {
+                0 if !inner => format!("<w:ins {}>{words}</w:ins>", self.who()),
+                1 if !inner => {
                     let words = words
                         .replace("w:t>", "w:delText>")
                         .replace("<w:t ", "<w:delText ");
-                    format!("<w:del {who}>{words}</w:del>")
+                    format!("<w:del {}>{words}</w:del>", self.who())
+                }
+                2 if !inner && self.dice.under(2) == 0 => {
+                    let id = self.id();
+                    let note = self.line(true);
+                    self.notes += &format!("<w:footnote w:id=\"{id}\">{note}</w:footnote>");
+                    words + &format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
+                }
+                3 if !inner && self.dice.under(2) == 0 => {
+                    let framed = self.line(true);
+                    words
+                        + &format!(
+                            "<w:r><w:pict><w:txbxContent>{framed}</w:txbxContent></w:pict></w:r>"
+                        )
                 }
                 _ => words,
             };
+            if let Some(id) = open.take_if(|_| self.dice.under(3) == 0) {
+                out += &self.close(id);
+            }
         }
-        body += &para(&format!("<w:pPr>{shape}</w:pPr>{inner}"));
+        if let Some(id) = open {
+            out += &self.close(id);
+        }
+        para(&format!("<w:pPr>{shape}{mark}</w:pPr>{out}"))
     }
-    docx(&body, &[("styles", STYLES)])
+
+    fn close(&mut self, id: usize) -> String {
+        self.comments += &format!(
+            "<w:comment w:id=\"{id}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\">{}</w:comment>",
+            para(&dress("", "作者问的。"))
+        );
+        format!("<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>")
+    }
+
+    fn table(&mut self) -> String {
+        let style = ["", "", "<w:tblStyle w:val=\"Ghost\"/>"][self.dice.under(3)];
+        let mut out = format!(
+            "<w:tbl><w:tblPr>{style}</w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>"
+        );
+        for _ in 0..1 + self.dice.under(2) {
+            out += "<w:tr>";
+            for _ in 0..2 {
+                let fill = ["auto", "auto", "000000"][self.dice.under(3)];
+                out += &format!(
+                    "<w:tc><w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{fill}\"/></w:tcPr>"
+                );
+                for _ in 0..1 + self.dice.under(2) {
+                    out += &self.line(false);
+                }
+                out += "</w:tc>";
+            }
+            out += "</w:tr>";
+        }
+        out + "</w:tbl>"
+    }
+}
+
+/// 随机拼一份，有的带一张表。
+fn original(dice: &mut Dice, unique: bool) -> Vec<u8> {
+    let mut maker = Maker {
+        dice,
+        letters: Letters { unique, next: 0 },
+        id: 0,
+        notes: String::new(),
+        comments: String::new(),
+    };
+    let mut body = String::new();
+    for _ in 0..3 + maker.dice.under(4) {
+        body += &match maker.dice.under(8) {
+            0 => maker.table(),
+            _ => maker.line(false),
+        };
+    }
+    // Word 要求末尾有一段。
+    body += &para("");
+    let mut parts = vec![("styles", STYLES)];
+    for (name, inner) in [("comments", &maker.comments), ("footnotes", &maker.notes)] {
+        if !inner.is_empty() {
+            parts.push((name, inner));
+        }
+    }
+    docx(&body, &parts)
 }
 
 /// 编辑做一件事。
@@ -371,6 +579,21 @@ fn edit(desk: &Desk, dice: &mut Dice, unique: bool) {
             }
             _ = desk.edit(changes);
         }
+        // 一条批注，长的跨过藏着的字。
+        19 if size > 0 => {
+            let new = NewMark {
+                id: MarkId::random(),
+                kind: MarkKind::Comment,
+                position: Position {
+                    paragraph: one.id,
+                    start: at.min(size - 1) as u32,
+                    end: (at.min(size - 1) + 1 + dice.under(9)).min(size) as u32,
+                },
+                replacement: None,
+                body: Some("问一句。".into()),
+            };
+            desk.add(vec![new], None);
+        }
         14 => {
             let after = now[dice.under(now.len())].id;
             if after != one.id {
@@ -407,19 +630,27 @@ fn edit(desk: &Desk, dice: &mut Dice, unique: bool) {
             let from = ["潮", "水", "船灯", "。"][dice.under(4)];
             desk.replace_all(from, &typed(dice, unique));
         }
+        // 一条建议，或者紧挨着的几条。
         _ if at < size => {
-            let new = NewMark {
-                id: MarkId::random(),
-                kind: MarkKind::Suggestion,
-                position: Position {
-                    paragraph: one.id,
-                    start: at as u32,
-                    end: (at + 1 + dice.under(3)).min(size) as u32,
-                },
-                replacement: Some(typed(dice, unique) + "议"),
-                body: None,
-            };
-            desk.add(vec![new], None);
+            let mut start = at;
+            for _ in 0..1 + dice.under(3) {
+                let end = (start + 1 + dice.under(3)).min(size);
+                if start < end {
+                    let new = NewMark {
+                        id: MarkId::random(),
+                        kind: MarkKind::Suggestion,
+                        position: Position {
+                            paragraph: one.id,
+                            start: start as u32,
+                            end: end as u32,
+                        },
+                        replacement: Some(typed(dice, unique) + "议"),
+                        body: None,
+                    };
+                    desk.add(vec![new], None);
+                }
+                start = end;
+            }
         }
         _ => {}
     }

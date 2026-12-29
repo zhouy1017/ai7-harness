@@ -19,13 +19,11 @@ use super::{
     },
     marks::{Marks, Placed},
     plan::characters,
-    veil::{Veil, alike, veil},
+    seen::Seen,
+    veil::{Veil, alike},
     xml::El,
 };
-use crate::{
-    import::Sight,
-    model::{Anchor, Document, Inline, View},
-};
+use crate::model::{Anchor, Document, Inline, View};
 
 /// 一条批注的起、止、引用：在第几个字以前，排在第几。
 #[derive(Default, Clone, Copy)]
@@ -76,6 +74,14 @@ impl Boxed {
     }
 }
 
+struct Later {
+    /// 第几个字。
+    at: usize,
+    veil: Veil,
+    /// 是原件哪一段的。
+    paragraph: usize,
+}
+
 /// 照一种读法读出来的整份稿件。没有字也没有图和注号的段不算。
 #[derive(Default)]
 pub(super) struct Stream {
@@ -83,8 +89,8 @@ pub(super) struct Stream {
     text: Vec<char>,
     /// 每个字藏不藏。
     veils: Vec<Veil>,
-    /// 段落标记没了、并到后一段去的字，照后一段的样式和底色又是什么样：第几个字。
-    later: Vec<(usize, Veil)>,
+    /// 段落标记没了、并到后一段去的字，照后一段的样式和底色又是什么样。
+    later: Vec<Later>,
     lines: Vec<Line>,
     fixed: Vec<Fixed>,
     comments: HashMap<String, [Spot; 3]>,
@@ -157,13 +163,14 @@ fn look(element: &El) -> u128 {
 pub(super) type Elements<'a> = [(&'a El, (bool, bool))];
 
 impl Stream {
-    /// `breaks`：作者插的段落标记里，哪几个照样算断开。`sight`：并段以后的字也看一遍藏不藏。
+    /// `breaks`：作者插的段落标记里，哪几个照样算断开。`seen`：字藏不藏照它算，
+    /// 并段以后的也看一遍；没有的照导入读出来的。
     pub(super) fn read(
         document: &Document,
         elements: &Elements<'_>,
         view: View,
         breaks: &dyn Fn(usize) -> bool,
-        sight: Option<&Sight>,
+        seen: Option<&Seen<'_>>,
     ) -> Result<Self, Failed> {
         let comments: HashMap<&str, u32> = document
             .comments
@@ -175,8 +182,8 @@ impl Stream {
         let mut turn = 0;
         let mut open: Option<usize> = None;
         let (mut fixed, mut before) = (0, None);
-        // 正在排的这一段里，前面几个原件段落的字：第几个、格式。
-        let mut waiting: Vec<(usize, Option<&El>)> = Vec::new();
+        // 正在排的这一段里，前面几个原件段落的字：第几个、格式、是哪一段的。
+        let mut waiting: Vec<(usize, Option<&El>, usize)> = Vec::new();
         for (at, paragraph) in document.paragraphs.iter().enumerate() {
             let same = |before: usize| {
                 let before = &document.paragraphs[before];
@@ -204,16 +211,23 @@ impl Stream {
                 outer,
                 End::Real,
             )?;
-            if let Some(sight) = sight.filter(|_| !waiting.is_empty()) {
-                let ground = sight.ground(at, None, true);
-                let all = waiting.iter().map(|&(nth, look)| {
-                    let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
-                    (nth, sight.sees(&ground, &find).and_then(veil))
-                });
+            let seen = seen.map(|seen| (seen, seen.paragraph(element)));
+            let seen = |look: Option<&El>| seen.as_ref().map(|(seen, back)| seen.word(back, look));
+            if let Some(first) = waiting.first() {
                 // 再往后并的，照最后那一段的。
-                out.later.retain(|one| one.0 < waiting[0].0);
+                out.later.retain(|one| one.at < first.0);
+                let all = waiting.iter().filter_map(|&(at, look, paragraph)| {
+                    let veil = seen(look)?;
+                    Some(Later {
+                        at,
+                        veil,
+                        paragraph,
+                    })
+                });
                 out.later.extend(all);
             }
+            // 同一截里的字，样子算一遍就够。
+            let mut last: Option<(u32, Option<Veil>)> = None;
             let mut shape = (u32::MAX, 0);
             for tok in &leaves.toks {
                 let Some(leaf) = leaves.leaves.get(tok.leaf as usize) else {
@@ -221,13 +235,18 @@ impl Stream {
                 };
                 match tok.kind {
                     Kind::Char(one) => {
-                        if sight.is_some() && leaf.text {
-                            let run = leaves.runs.get(leaf.run as usize);
-                            let look = run.and_then(|run| run.el.child("w:rPr"));
-                            waiting.push((out.text.len(), look));
+                        let run = leaves.runs.get(leaf.run as usize);
+                        let look = run.and_then(|run| run.el.child("w:rPr"));
+                        if leaf.text {
+                            waiting.push((out.text.len(), look, at));
                         }
+                        let mine = match last.filter(|last| last.0 == leaf.run) {
+                            Some(last) => last.1,
+                            None => run.and_then(|_| seen(look)),
+                        };
+                        last = Some((leaf.run, mine));
                         out.text.push(one);
-                        out.veils.push(tok.veil);
+                        out.veils.push(mine.unwrap_or(tok.veil));
                     }
                     Kind::Anchor(_) => {
                         let key = keys.next().unwrap_or_default();
@@ -283,6 +302,30 @@ impl Stream {
             out.end(document, at, fixed, before);
         }
         Ok(out)
+    }
+
+    /// 并到后一段去就变了样子的字：第几个，是原件哪一段的。
+    pub(super) fn loose(&self) -> impl Iterator<Item = (usize, usize)> {
+        let all = self.later.iter();
+        all.filter(|one| !alike(self.text[one.at], self.veils[one.at], one.veil))
+            .map(|one| (one.at, one.paragraph))
+    }
+
+    /// 原件的这一段并到后一段去，几个藏着的字会露出来、几个看得见的会藏起来，和后面看得见的头几个字。
+    pub(super) fn joining(&self, paragraph: usize) -> (usize, usize, String) {
+        let mine = self.later.iter().filter(|one| one.paragraph == paragraph);
+        let (mut shown, mut hidden, mut end) = (0, 0, 0);
+        for one in mine {
+            end = one.at + 1;
+            if !alike(self.text[one.at], self.veils[one.at], one.veil) {
+                shown += usize::from(one.veil.is_none());
+                hidden += usize::from(self.veils[one.at].is_none());
+            }
+        }
+        let line = self.text[end..].iter().zip(&self.veils[end..]);
+        let line = line.take_while(|one| *one.0 != '\0');
+        let seen = line.filter(|one| one.1.is_none()).map(|one| one.0);
+        (shown, hidden, seen.take(12).collect())
     }
 
     /// 一个拆不开的元素里面有哪几条批注。
@@ -643,16 +686,17 @@ fn same(
     book: &Book<'_>,
     found: &Stream,
     wanted: &Expected,
+    spared: &HashSet<usize>,
     what: &'static str,
 ) -> Result<(), Failed> {
     if let Some(at) = differs(&found.text, &wanted.stream.text) {
         return Err(text(book, what, wanted.owner(at)));
     }
-    let seen = |one: &&(usize, Veil)| {
-        let (letter, wanted) = (found.text[one.0], wanted.stream.veils[one.0]);
-        !alike(letter, one.1, wanted)
+    let seen = |one: &&Later| {
+        let (letter, wanted) = (found.text[one.at], wanted.stream.veils[one.at]);
+        !alike(letter, one.veil, wanted) && !spared.contains(&one.at)
     };
-    let later = || found.later.iter().find(seen).map(|one| one.0);
+    let later = || found.later.iter().find(seen).map(|one| one.at);
     if let Some(at) = unveiled(found, &wanted.stream).or_else(later) {
         return Err(text(book, "藏着的字", wanted.owner(at)));
     }
@@ -931,27 +975,33 @@ fn comments(
     Ok(())
 }
 
-/// 写出来的两种读法都对得上。`original` 是原件一处也不采纳的读法。`drifts`：作者自己删了段落标记、
-/// 前后两段样式又不同，原件接受修订以后藏不藏本来就会变，这样的不看并段以后的样子。
+/// 写出来的两种读法都对得上。`original` 是原件一处也不采纳的读法。`spared`：原样照抄的一份，作者自己
+/// 删了段落标记、前后两段样式又不同，这几个字接受修订以后藏不藏本来就会变，已经另外说过，不看它们
+/// 并段以后的样子。别处照看。
 pub(super) fn check(
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: &Stream,
-    (document, sight): (&Document, &Sight),
+    (document, seen): (&Document, &Seen<'_>),
     elements: &Elements<'_>,
-    drifts: bool,
+    spared: &HashSet<usize>,
 ) -> Result<(), Failed> {
-    let later = (!drifts).then_some(sight);
-    let accepted = Stream::read(document, elements, View::Clean, &|_| false, later)?;
+    let seen = Some(seen);
+    let accepted = Stream::read(document, elements, View::Clean, &|_| false, seen)?;
     let wanted = Expected::new(book, marks, original, &accepted, true);
-    same(book, &accepted, &wanted, "全部接受以后")?;
+    same(book, &accepted, &wanted, spared, "全部接受以后")?;
     comments(book, marks, original, &accepted, &wanted)?;
     drop((accepted, wanted));
 
-    let rejected = Stream::read(document, elements, View::Original, &|_| false, None)?;
+    let rejected = Stream::read(document, elements, View::Original, &|_| false, seen)?;
     if !book.track {
         let wanted = Expected::new(book, marks, original, &rejected, false);
-        return same(book, &rejected, &wanted, "全部拒绝以后");
+        // 作者新敲的回车，拒绝以后前一段并到后一段去，原件里就是这样，不看并段以后的样子。
+        let rejected = Stream {
+            later: Vec::new(),
+            ..rejected
+        };
+        return same(book, &rejected, &wanted, spared, "全部拒绝以后");
     }
     let all = original.all.iter().zip(&book.known.keys);
     let inserted = all.filter(|one| one.0.0).map(|one| &**one.1).collect();

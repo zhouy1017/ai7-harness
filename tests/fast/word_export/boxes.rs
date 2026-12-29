@@ -110,7 +110,7 @@ fn boxes(built: &Built, view: View) -> Vec<(String, Vec<String>)> {
             for kid in &one.kids {
                 let gone = match view {
                     View::Accept => "w:del",
-                    View::Reject => "w:ins",
+                    View::Reject | View::Apart => "w:ins",
                 };
                 match kid.name.as_str() {
                     "w:txbxContent" => out.push(kid),

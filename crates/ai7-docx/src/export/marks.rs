@@ -889,6 +889,15 @@ impl<'a> Marks<'a> {
             || after && (grown(to) || !clear(to.0, last, true))
     }
 
+    /// 正文一处不用重写的时候，批注那边有没有要改的。
+    pub(super) fn aside(&self, book: &Book<'_>) -> bool {
+        let boxed = |one: &Held<'_>| {
+            let placed = one.first.placed && book.boxed.contains(&one.comment);
+            placed && !new_replies(one.first, one.note).is_empty()
+        };
+        !self.dropped.is_empty() || !self.done.is_empty() || self.held.iter().any(boxed)
+    }
+
     /// 一条原有批注（连同它的回复）的起止和引用所在的单元，都要重写。
     fn touch_comment(&mut self, book: &Book<'_>, comment: usize) {
         for at in 0..self.tops.len() {
@@ -1667,7 +1676,7 @@ fn new_replies<'a>(first: &'a Mark, note: &Annotation) -> Vec<&'a super::Reply> 
     new
 }
 
-fn unit_with(book: &Book<'_>, paragraph: usize) -> usize {
+pub(super) fn unit_with(book: &Book<'_>, paragraph: usize) -> usize {
     let units = &book.units;
     units.partition_point(|one| one.paragraphs.end <= paragraph)
 }

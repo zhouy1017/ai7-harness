@@ -18,8 +18,8 @@ pub(super) struct Grounds {
     fixes: HashMap<Key, Option<Fix>>,
 }
 
-/// 照哪一处的格式（按它在部件里的开头）、原来在第几段、要什么样子。
-type Key = (Option<usize>, Option<u32>, Veil);
+/// 照哪一处的格式（按它在部件里的开头）、原来在第几段和是不是删掉的、要什么样子。
+type Key = (Option<usize>, Option<(u32, bool)>, Veil);
 
 impl Grounds {
     pub(super) fn new(here: Ground, later: Option<Ground>) -> Self {
@@ -35,24 +35,27 @@ impl Grounds {
         self.later.is_none() && sight.ground(own as usize, None, true) == self.here
     }
 
-    /// 原件里的字，样子和原来一样。`own`：它原来那一段；还在原处的，拒绝以后也要对。
+    /// 原件里的字，样子和原来一样。`own`：它原来那一段；还在原处的，拒绝以后也要对。`gone`：记成删掉的，
+    /// 接受以后没有了，不看那时候的样子；为那时候另写格式，拒绝以后反倒和原件不一样。
     pub(super) fn kept(
         &mut self,
         sight: &Sight,
         look: Option<&El>,
         own: (u32, bool),
+        gone: bool,
     ) -> Option<Fix> {
         let origin = sight.ground(own.0 as usize, None, true);
-        if origin == self.here && self.later.is_none() {
+        let later = self.later.as_ref().filter(|_| !gone);
+        if origin == self.here && later.is_none() {
             return None;
         }
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
-        let key = (look.map(|one| one.start), Some(own.0), None);
-        let (here, later) = (&self.here, &self.later);
+        let key = (look.map(|one| one.start), Some((own.0, gone)), None);
+        let here = &self.here;
         let fix = self.fixes.entry(key).or_insert_with(|| {
             let want = sight.sees(&origin, &find);
             let back = own.1.then_some(&origin);
-            let others: Vec<&Ground> = later.iter().chain(back).collect();
+            let others: Vec<&Ground> = later.into_iter().chain(back).collect();
             sight.fix(here, &others, &find, want)
         });
         fix.clone()

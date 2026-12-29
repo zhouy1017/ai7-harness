@@ -20,6 +20,8 @@ pub(super) struct Spot {
     /// 段落自己写的底色，和所在格子的底色。
     pub fill: Option<String>,
     pub cell: Option<String>,
+    /// 所在的表格，样式里写了隐藏。
+    pub veiled: bool,
 }
 
 pub(crate) struct Sight {
@@ -33,6 +35,7 @@ pub(crate) struct Sight {
 pub(crate) struct Ground {
     look: Look,
     around: Option<String>,
+    veiled: bool,
 }
 
 /// 字的格式里要另写的几样。
@@ -99,16 +102,15 @@ impl Sight {
         Ground {
             look: resolved.look,
             around: around.or_else(|| spot.cell.clone().filter(|_| cell)),
+            veiled: spot.veiled && cell,
         }
     }
 
     fn look(&self, ground: &Ground, find: Find<'_, '_>) -> Look {
-        let mut look = ground.look.clone();
-        if let Some(style) = find("w:rStyle", "w:val").flatten() {
-            look.under(&self.styles.character(style));
-        }
-        look.under(&Look::gather(find));
-        look
+        let style = find("w:rStyle", "w:val").flatten();
+        let direct = Look::gather(find);
+        self.styles
+            .word(&ground.look, ground.veiled, style, &direct)
     }
 
     /// 这样格式的字放在这里，藏不藏、怎么藏的。
@@ -151,19 +153,28 @@ impl Sight {
                 }
             }
         }
-        let now = fix.over(look);
-        let ground = here.under(&now);
-        let there = |other: &&Ground| other.sees(&fix.over(self.look(other, find))) == want;
-        if !others.iter().all(there) {
-            // 现在靠段落才是这个样子的，都写到字上，到哪里都一样。
+        let seen = |fix: &Fix, ground: &Ground| ground.sees(&fix.over(self.look(ground, find)));
+        let settled = |fix: &Fix| {
+            let mut all = others.iter().chain([&here]);
+            all.all(|ground| seen(fix, ground) == want)
+        };
+        if !settled(&fix) {
+            // 现在靠段落才是这个样子的，写到字上，到哪里都一样。缺哪样写哪样：写多了，全部拒绝以后又到了
+            // 别的底色上，反倒和原件不一样。
+            let now = fix.over(look);
+            let ground = here.under(&now);
             let elsewhere = |other: &&Ground| other.under(&self.look(other, find)) != ground;
+            let fill = others.iter().any(elsewhere).then(|| ground.clone());
+            let color = now.color.unwrap_or_else(|| clear(&ground).into());
             fix.vanish = Some(want == Some(HiddenWhy::Hidden));
-            if want != Some(HiddenWhy::Hidden) {
+            if !settled(&fix) {
                 fix.size = Some(now.size.unwrap_or(21));
             }
-            if !matches!(want, Some(HiddenWhy::Hidden | HiddenWhy::TooSmall)) {
-                fix.fill = others.iter().any(elsewhere).then(|| ground.clone());
-                fix.color = Some(now.color.unwrap_or_else(|| clear(&ground).into()));
+            if !settled(&fix) {
+                fix.color = Some(color);
+            }
+            if !settled(&fix) {
+                fix.fill = fill;
             }
         }
         (fix != Fix::default()).then_some(fix)

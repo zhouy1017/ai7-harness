@@ -1,14 +1,17 @@
 //! 新写的字是不是从原件的别处搬来的：剪了又贴、拆了又并，稿子里只剩下字，粗体、斜体要从原处认回来。
 //!
-//! 只认原处已经没有了的字。紧接着前后认准了的字的，再短也算；别的要连着几个字一样才算，
-//! 免得碰巧一样的字带来别处的格式。
+//! 只认原处已经没有了的字。紧接着前后认准了的字的，再短也算；别的先要连着几个字一样才算。剩下的
+//! 单个字，没有了的里面只有一处一样，或者几处的格式都一样，也认；格式不一样的不猜。
+//!
+//! 只管粗体、斜体这些。藏不藏照稿面，不靠这里认。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     compose::{Book, Region, rank},
     leaves::{Kind, Leaves, NONE},
     plan::{Ed, What},
+    xml::El,
 };
 use crate::model::View;
 
@@ -44,6 +47,19 @@ struct New {
     from: Option<usize>,
 }
 
+/// 一截字的格式写成一行，好比一样不一样。格式怎么变过的记录不算。
+fn spell(look: &El, out: &mut String) {
+    for one in look.kids.iter().filter(|one| one.name != "w:rPrChange") {
+        out.push_str(&one.name);
+        for (name, value) in &one.attrs {
+            out.push_str(&format!(" {name}={value:?}"));
+        }
+        out.push('(');
+        spell(one, out);
+        out.push(')');
+    }
+}
+
 struct Claim<'b, 'a> {
     book: &'b Book<'a>,
     old: Vec<Old>,
@@ -73,6 +89,7 @@ pub(super) fn claim(
     claim.along(SKIP);
     claim.alone();
     claim.along(SKIP);
+    claim.single(leaves);
     for one in claim.new {
         let item = &mut regions[one.place.0].items[one.place.1];
         if let (What::New(_), Some(from)) = (&item.what, one.from) {
@@ -255,6 +272,44 @@ impl<'b, 'a> Claim<'b, 'a> {
                 all.filter(|&at| (0..length).all(|one| self.fits(mine.start + one, at + one)));
             if let (Some(at), None) = (all.next(), all.next()) {
                 (0..length).for_each(|one| self.take(mine.start + one, at + one));
+            }
+        }
+    }
+
+    /// 还没认出来的，一个字一个字认。
+    fn single(&mut self, leaves: &Leaves<'_>) {
+        let open = self.new.iter().filter(|one| one.from.is_none());
+        let wanted: HashSet<(u8, char)> = open.map(|one| (one.part, one.letter)).collect();
+        // 没有了的字，照字和格式分开放，后面的在前。
+        let mut index: HashMap<(u8, char), HashMap<String, Vec<usize>>> = HashMap::new();
+        let mut looks: HashMap<u32, String> = HashMap::new();
+        for at in (0..self.old.len()).rev().filter(|&at| self.old[at].free) {
+            let key = (self.part(at), self.old[at].letter);
+            if wanted.contains(&key) {
+                let run = self.old[at].run;
+                let look = looks.entry(run).or_insert_with(|| {
+                    let mut out = String::new();
+                    let look = leaves.runs[run as usize].el.child("w:rPr");
+                    look.iter().for_each(|look| spell(look, &mut out));
+                    out
+                });
+                let same = index.entry(key).or_default();
+                same.entry(look.clone()).or_default().push(at);
+            }
+        }
+        for nth in 0..self.new.len() {
+            let one = &self.new[nth];
+            if one.from.is_some() {
+                continue;
+            }
+            let Some(all) = index.get_mut(&(one.part, one.letter)) else {
+                continue;
+            };
+            let mut left = all.values_mut().filter(|one| !one.is_empty());
+            if let (Some(one), None) = (left.next(), left.next())
+                && let Some(at) = one.pop()
+            {
+                self.take(nth, at);
             }
         }
     }

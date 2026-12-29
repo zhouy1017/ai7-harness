@@ -2,7 +2,7 @@
 //! 净稿、带修订的、旧的一版都逐字核。随机的那一套在 [`veils`](super::veils)。
 
 use ai7_docx::{
-    export::LeftOut,
+    export::{LeftOut, Lost},
     import::{
         HiddenWhy,
         RevisionChoice::{AsMarks, IntoText},
@@ -22,7 +22,7 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, plain},
     reader::{View, dressed},
-    veils::{ALL, STYLES, VEILS, check, dress, keeps_style, play_all},
+    veils::{ALL, EDITS, STYLES, VEILS, check, dress, keeps_style, play_all},
 };
 
 /// 收进来，改一通，现稿和存下的这一版各导一遍，每一种选项都核。
@@ -394,13 +394,234 @@ fn bold_and_italic_go_along_with_words_moved_by_hand() {
     }
 }
 
+/// 一段，段落标记是作者删掉的。
+fn torn(id: u32, style: &str, inner: &str) -> String {
+    let who = "w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"";
+    para(&format!(
+        "<w:pPr>{style}<w:rPr><w:del w:id=\"{id}\" {who}/></w:rPr></w:pPr>{inner}"
+    ))
+}
+
+#[test]
+fn hidden_words_stay_hidden_when_the_mark_after_them_is_accepted_away() {
+    let unseen = "<w:pStyle w:val=\"Unseen\"/>";
+    let white = "<w:pStyle w:val=\"White\"/>";
+    let shut =
+        |style: &str, text: &str| para(&format!("<w:pPr>{style}</w:pPr>{}", dress("", text)));
+    // 藏着的并进看得见的一段；连着并两回；看得见的并进藏着的一段。
+    let shapes = [
+        torn(1, unseen, &dress("", "暗号")) + &plain("明处的字。"),
+        torn(1, white, &dress("", "暗号")) + &plain("明处的字。"),
+        torn(1, unseen, &dress("", "暗号"))
+            + &torn(2, "", &dress("", "中间"))
+            + &shut(white, "白字"),
+        torn(1, "", &dress("", "明处的字。")) + &shut(unseen, "暗号"),
+    ];
+    for (nth, shape) in shapes.iter().enumerate() {
+        // 后面另有一处段落标记也删了、样式一样的，和它没关系。
+        let body =
+            plain("头一段。") + shape + &torn(8, "", &dress("", "另一处")) + &plain("末一段。");
+        for choice in [IntoText, AsMarks] {
+            let book = Book::open(docx(&body, &[("styles", STYLES)]), choice);
+            // 改的是不相干的一段；打字在它里面；只写一条批注。
+            let last = book.paragraphs.len() - 1;
+            for at in [0, 1, last] {
+                all_ways(&book, |desk| {
+                    let one = desk.paragraphs()[at].id;
+                    desk.edit(vec![text(one, 1, 1, "新")]).unwrap();
+                });
+            }
+            let library = stock(&book);
+            let desk = library.desk();
+            let new = NewMark {
+                id: MarkId::random(),
+                kind: MarkKind::Comment,
+                position: Position {
+                    paragraph: desk.paragraphs()[last].id,
+                    start: 0,
+                    end: 1,
+                },
+                replacement: None,
+                body: Some("问一句。".into()),
+            };
+            desk.add(vec![new], None);
+            let now = desk.book(&book, None);
+            for options in ALL {
+                // 并入正文、记修订、一处也没改的，原样照抄，说一声。
+                let as_is = choice == IntoText && options == EDITS;
+                let built = match as_is {
+                    true => now.build(options).unwrap(),
+                    false => check(&now, options)
+                        .unwrap_or_else(|why| panic!("{nth} {choice:?} {options:?}\n{why}")),
+                };
+                let told = |one: &Lost| one.body.contains("接受这处修订");
+                assert_eq!(built.lost.iter().any(told), as_is, "{nth} {options:?}");
+            }
+            desk.close();
+        }
+    }
+}
+
+#[test]
+fn a_mark_deleted_at_the_end_of_a_cell_joins_nothing() {
+    // 黑底的一段并进后一段，后一段是格子里的最后一段，标记也删了：没有下一段可并，照它自己的样子。
+    let black = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>";
+    let cell = torn(1, black, &dress(VEILS[2], "白字")) + &torn(2, "", &dress("", "格尾"));
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"
+    );
+    let body = plain("头一段。") + &table + &plain("末一段。");
+    for choice in [IntoText, AsMarks] {
+        let book = Book::open(docx(&body, &[]), choice);
+        all_ways(&book, |desk| {
+            let one = desk.paragraphs()[0].id;
+            desk.edit(vec![text(one, 1, 1, "新")]).unwrap();
+        });
+    }
+}
+
+#[test]
+fn deleted_words_look_as_before_once_the_deletion_is_rejected() {
+    // 三段，前两段的回车是作者新敲的：全部拒绝以后并成一段，在黑底上。头一段并到藏着的第二段里，原处记成
+    // 删掉的字不能照第二段另写成黑字：拒绝以后就看不见了。
+    let black = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>";
+    let who = "w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"";
+    let line = |id: u32, style: &str, look: &str, words: &str| {
+        let new = format!("<w:rPr><w:ins w:id=\"{id}\" {who}/></w:rPr>");
+        para(&format!(
+            "<w:pPr>{style}{new}</w:pPr>{}",
+            dress(look, words)
+        ))
+    };
+    let body = plain("头一段。")
+        + &line(1, "", "<w:b/>", "看得见")
+        + &line(2, "<w:pStyle w:val=\"Unseen\"/>", "", "藏着的一段")
+        + &para(&format!("<w:pPr>{black}</w:pPr>{}", dress("", "黑底")))
+        + &plain("末一段。");
+    let book = Book::open(docx(&body, &[("styles", STYLES)]), IntoText);
+    for (front, kept) in [
+        (1, Half::Front),
+        (1, Half::Rear),
+        (0, Half::Front),
+        (2, Half::Rear),
+    ] {
+        all_ways(&book, |desk| {
+            let now = desk.paragraphs();
+            let (front, rear) = (now[front].id, now[front + 1].id);
+            desk.edit(vec![EditChange::Merge { front, rear, kept }])
+                .unwrap();
+        });
+    }
+    // 整段挪走的，原处删掉的那一份格式一个字不改。
+    let now = all_ways(&book, |desk| {
+        let now = desk.paragraphs();
+        let (paragraph, after) = (now[1].id, Some(now[4].id));
+        desk.edit(vec![EditChange::Move { paragraph, after }])
+            .unwrap();
+    });
+    let built = now.build(EDITS).unwrap();
+    let main = super::reader::unzip(&built.bytes).remove("word/document.xml");
+    let main = String::from_utf8(main.unwrap()).unwrap();
+    assert!(main.contains("<w:rPr><w:b/></w:rPr><w:delText"), "{main}");
+}
+
+#[test]
+fn a_file_handed_over_untouched_says_which_words_will_show() {
+    let body = plain("头一段。")
+        + &torn(
+            1,
+            "<w:pStyle w:val=\"Unseen\"/>",
+            &(dress("", "暗号") + &dress("<w:vanish w:val=\"0\"/>", "露着")),
+        )
+        + &plain("明处的字。")
+        + &torn(2, "", &dress("", "看着没事"))
+        + &plain("末一段。");
+    let book = Book::open(docx(&body, &[("styles", STYLES)]), IntoText);
+    let built = book.build(EDITS).unwrap();
+    let main = |bytes: &[u8]| super::reader::unzip(bytes).remove("word/document.xml");
+    assert_eq!(main(&built.bytes), main(&book.original));
+    let said: Vec<&str> = built.lost.iter().map(|one| &*one.body).collect();
+    assert_eq!(
+        said,
+        [
+            "“明处的字。”前面有一处作者删掉的段落标记：接受这处修订以后，原来藏着的 2 个字会露出来。这一份照原件没有改，交出去以前请看一眼。"
+        ]
+    );
+}
+
+#[test]
+fn a_note_that_went_missing_does_not_spell_out_hidden_words() {
+    let mark = "<w:r><w:footnoteReference w:id=\"2\"/></w:r>";
+    let notes = format!(
+        "<w:footnote w:id=\"2\">{}</w:footnote>",
+        para("<w:r><w:footnoteRef/></w:r>")
+    );
+    for veil in VEILS {
+        let inner = [
+            &*dress("", "前头"),
+            &dress(veil, "暗一"),
+            mark,
+            &dress(veil, "暗二"),
+            &dress("", "后头"),
+        ];
+        let inner: String = inner.concat();
+        let odd = para(&inner);
+        // 整段藏着的，前后没有看得见的字可说。
+        let dark = para(&(dress(veil, "暗三") + &mark.replace("\"2\"", "\"3\"")));
+        let notes = notes.clone() + &notes.replace("\"2\"", "\"3\"");
+        let body = plain("头一段。") + &odd + &dark + &plain("末一段。");
+        let mut book = Book::open(docx(&body, &[("footnotes", &notes)]), IntoText);
+        book.remove(1);
+        book.remove(1);
+        let built = book.build(ALL[0]).unwrap();
+        let said: Vec<&str> = built.lost.iter().map(|one| &*one.body).collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().all(|one| !one.contains('暗')), "{said:?}");
+        assert!(said[0].contains("“前头”"), "{said:?}");
+    }
+}
+
+#[test]
+fn one_letter_moved_by_hand_keeps_its_bold() {
+    let bold = "<w:b/>";
+    let one = |inner: &[String]| plain("头一段。") + &para(&inner.concat()) + &plain("末一段。");
+    let retype = |body: &str, start, end, new: &str, back: (u32, &str)| {
+        let book = Book::open(docx(body, &[]), IntoText);
+        let library = stock(&book);
+        let desk = library.desk();
+        let id = desk.paragraphs()[1].id;
+        desk.edit(vec![text(id, start, end, new)]).unwrap();
+        desk.edit(vec![text(id, back.0, back.0, back.1)]).unwrap();
+        let now = desk.book(&book, None);
+        desk.close();
+        ALL.map(|options| {
+            let built = check(&now, options).unwrap();
+            let line = dressed(&built.bytes, View::Accept).remove(1);
+            let line = line.iter().map(|one| match one.bold {
+                true => format!("*{}", one.letter),
+                false => one.letter.to_string(),
+            });
+            line.collect::<String>()
+        })
+    };
+    // 甲是粗的，剪到末尾。
+    let body = one(&[dress(bold, "甲"), dress("", "乙丙")]);
+    assert_eq!(retype(&body, 0, 1, "", (2, "甲")), ["乙丙*甲"; 4]);
+    // 没有了的有两个甲，都是粗的。
+    let body = one(&[dress(bold, "甲甲"), dress("", "乙丙")]);
+    assert_eq!(retype(&body, 0, 2, "", (2, "甲")), ["乙丙*甲"; 4]);
+    // 一个粗一个不粗：认不准，照旁边的。
+    let body = one(&[dress(bold, "甲"), dress("", "甲"), dress("", "乙丙")]);
+    assert_eq!(retype(&body, 0, 2, "", (2, "甲")), ["乙丙甲"; 4]);
+}
+
 #[test]
 fn hidden_words_stay_hidden_however_the_book_was_edited() {
     // 弄坏了会红的几个。四百个种子的在扩展里。
-    play_all([2, 87, 144], false);
+    play_all([4, 71, 358], false);
 }
 
 #[test]
 fn bold_and_italic_follow_their_words_however_the_book_was_edited() {
-    play_all([2, 39, 315], true);
+    play_all([78, 91, 799], true);
 }

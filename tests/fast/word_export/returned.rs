@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ai7_docx::{
-    export::{Built, Mark, Which},
+    export::{Built, Mark},
     import::{
         Exported,
         RevisionChoice::{AsMarks, IntoText},
@@ -28,7 +28,7 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, run},
     reader::{self, Node, View},
-    veils::{SHOWN, check},
+    veils::{SHOWN, check, in_turn},
 };
 
 const BODY: &str = "word/document.xml";
@@ -458,12 +458,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
                 && name_of(&mark.source) != "编辑"
         });
         let mut mine: Vec<_> = mine.collect();
-        // 挤在一处的，照原件里的先后。
-        let nth = |one: &Mark| one.imported.map(|one| one.which);
-        mine.sort_by_key(|one| match nth(one) {
-            Some(Which::Suggestion(nth)) => (one.start, one.end, nth),
-            _ => (one.start, one.end, u32::MAX),
-        });
+        in_turn(book, &mut mine);
         for mark in mine {
             let text = one.text.chars();
             let count = (mark.end - mark.start) as usize;

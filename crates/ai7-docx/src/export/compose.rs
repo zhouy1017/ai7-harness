@@ -592,11 +592,20 @@ impl<'a> Book<'a> {
         let all = self.unplaced.iter().map(|&id| id as usize);
         let all = all.filter(|&id| !self.track && !self.deleted[id]);
         all.map(|id| {
-            let text = &self.base.paragraphs[self.known.laid[id]].text;
+            let laid = self.known.laid[id];
+            let text = &self.base.paragraphs[laid].text;
             let at = plan::characters(text, self.known.at[id]);
-            let before = text.chars().skip(at.saturating_sub(12)).take(at.min(12));
-            let before: String = before.collect();
-            let after: String = text.chars().skip(at).take(12).collect();
+            // 藏着的字不摘出来。
+            let seen = |one: &(usize, char)| self.known_veils.at(laid, one.0).is_none();
+            let (before, after): (Vec<_>, Vec<_>) =
+                text.chars().enumerate().partition(|one| one.0 < at);
+            let before: Vec<_> = before.into_iter().filter(seen).collect();
+            let before: String = before[before.len().saturating_sub(12)..]
+                .iter()
+                .map(|one| one.1)
+                .collect();
+            let after = after.into_iter().filter(seen);
+            let after: String = after.take(12).map(|one| one.1).collect();
             let kind = match self.known.keys[id].starts_with("n:e") {
                 true => "尾注",
                 false => "脚注",

@@ -19,6 +19,7 @@ pub mod returned;
 mod round_trip;
 mod stuck;
 mod thrice;
+mod toggle;
 mod twins;
 pub mod veils;
 

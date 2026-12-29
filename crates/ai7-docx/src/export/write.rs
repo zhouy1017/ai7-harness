@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     import::{Fix, Ground, Sight},
-    model::{Inline, Style},
+    model::{Inline, Paragraph, Style},
 };
 
 /// 一个部件和它用的前缀。
@@ -523,11 +523,17 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
     }
 
     /// 原件的字写在这一行里，要另写哪几样格式才和原来一样藏着，或者一样看得见。
-    fn carried(&self, line: &mut Line, tok: u32, run: u32, copy: bool) -> Option<Fix> {
+    fn carried(
+        &self,
+        line: &mut Line,
+        tok: u32,
+        run: u32,
+        (copy, gone): (bool, bool),
+    ) -> Option<Fix> {
         let look = self.leaves.runs[run as usize].el.child("w:rPr");
         let own = self.leaves.toks[tok as usize].paragraph;
         let grounds = line.grounds.as_mut()?;
-        grounds.kept(self.sight, look, (own, !copy))
+        grounds.kept(self.sight, look, (own, !copy), gone)
     }
 
     fn take_pen(&mut self, line: &mut Line, source: Source<'x>, pen: Pen) {
@@ -999,7 +1005,9 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
 
         // 整个 run 一点没动。
         let run = &self.leaves.runs[leaf.run as usize];
-        let fix = self.carried(line, tok, leaf.run, copy);
+        // 接受以后没有了的。
+        let struck = item.ed == Ed::Deleted || item.sg.is_some_and(|sg| !sg.add);
+        let fix = self.carried(line, tok, leaf.run, (copy, struck));
         // 注音里面的字另有格式，段落变了就一截截看。
         let own = one.paragraph;
         let grounds = line.grounds.as_ref();
@@ -1052,7 +1060,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             };
             let mut xml = whole(source.part, leaf.el, how)?;
             if odd && let Some(grounds) = &mut line.grounds {
-                let fix = |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy));
+                let fix = |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy), struck);
                 xml = inside(source.part, leaf.el, xml, prefix, fix)?;
             }
             let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
@@ -1278,13 +1286,37 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 }
                 Mark::New(_) => false,
             };
+            let after = || match mark {
+                Mark::Own { paragraph, .. } => self.following(paragraph),
+                Mark::New(_) => None,
+            };
             if !gone {
                 last = Some(here.clone());
+            } else if last.is_none() {
+                last = after().or_else(|| Some(here.clone()));
             }
             out.push(Grounds::new(here, last.clone()));
         }
         out.reverse();
         out
+    }
+
+    /// 这一处以外，原件的这一段并到后一段去是哪一段。一格、一条注、整份的最后一段后面没有，还是它自己。
+    fn following(&self, paragraph: usize) -> Option<Ground> {
+        let all = &self.book.doc.paragraphs;
+        let mine = &all[paragraph];
+        let same = |one: &&Paragraph| {
+            (one.part, &one.note, one.cell) == (mine.part, &mine.note, mine.cell)
+        };
+        let after = all[paragraph + 1..].iter().take_while(same);
+        let mut end = None;
+        for (at, one) in (paragraph + 1..).zip(after) {
+            end = Some(at);
+            if one.mark.deleted.is_none() {
+                break;
+            }
+        }
+        end.map(|at| self.sight.ground(at, None, true))
     }
 
     /// 段落属性。

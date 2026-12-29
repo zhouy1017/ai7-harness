@@ -22,6 +22,7 @@ mod pair;
 mod plan;
 mod printed;
 mod save;
+mod seen;
 mod veil;
 mod write;
 mod xml;
