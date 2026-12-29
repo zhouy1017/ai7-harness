@@ -2232,7 +2232,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model && cargo test --locked -p ai7-replay && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast tasks:: -- quota:: http_track:: cli_track:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-402.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-403",
