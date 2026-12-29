@@ -1790,7 +1790,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-229.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-230",
@@ -1917,7 +1917,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-manuscript books:: && cargo test --locked -p ai7-tests --test fast manuscript:: && pnpm --dir web exec tsc --noEmit && pnpm --dir web exec playwright test --project=chromium tests/manuscript tests/keepalive && cargo test --locked -p ai7-desktop --example driver && python tools/desktop-driver/run.py self-test && python tools/perf/service.py self-test",
       "card_path": "tasks/cards/T-233.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-234",
@@ -2175,7 +2175,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-tests --test fast tasks::",
       "card_path": "tasks/cards/T-402.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-403",
@@ -3172,7 +3172,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text::",
       "card_path": "tasks/cards/T-445.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-438",
