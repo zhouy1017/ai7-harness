@@ -348,10 +348,14 @@ test("断开后又改了几个字再查结果：后改的留着，能接着存",
     );
   const reads = (await sent(page, "library.book")).length;
   await button(page, "查一下结果").click();
-  // 提示一点就收，说明不了什么。假服务写下了不发通知，页面再读书目，就是回话到了、存成了。
+  // 提示一点就收，说明不了什么。换过进程的先读一遍核对，再交；假服务写下了不发通知，交过以后页面再读
+  // 书目，就是回话到了、存成了。
+  await expect
+    .poll(async () => (await sent(page, "library.change_book")).length)
+    .toBe(2);
   await expect
     .poll(async () => (await sent(page, "library.book")).length)
-    .toBeGreaterThan(reads);
+    .toBeGreaterThan(reads + 1);
   expect(await info()).toMatchObject({ title: "渡口故人", number: null });
   await expect(page.getByLabel("本社书号")).toHaveValue("A-12");
   await button(page, "存好修改").click();
@@ -409,6 +413,10 @@ test("改人名时断开：查一下结果有结果", async ({ page }) => {
   );
   await button(page, "查一下结果").click();
   await expect(notice(page)).toBeHidden();
+  // 换过进程的，先读一遍核对再交。
+  await expect
+    .poll(async () => (await sent(page, "library.rename_person")).length)
+    .toBe(2);
   const [first, second] = await writeIds(page, "library.rename_person");
   expect(second).toBe(first);
 });

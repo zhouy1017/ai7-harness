@@ -249,8 +249,9 @@ export function NoticePlace() {
 /** 连点的第二下最晚隔多久，最多偏开多远。 */
 const TWICE_MS = 500;
 const TWICE_PX = 24;
-/** 鼠标移过去、按一下，先后来的这几样。 */
+/** 鼠标移过去、按一下，先后来的这几样；键盘按下。 */
 const PRESS = [
+  "keydown",
   "pointermove",
   "pointerdown",
   "mousedown",
@@ -263,6 +264,8 @@ const PRESS = [
 /**
  * 提示上的按钮只算一下。点了以后提示收掉了、换成别的了，原处露出来的可能是工具栏，可能是后一条提示：
  * 紧跟着落在同一处的第二下是连点，不是要点它们，拦下来。提示没有变的不拦。
+ *
+ * 用键盘的也一样：没换过按钮又按一下的拦，按住不放的一直拦。用 Tab 换过按钮的，是看过了再按，照做。
  */
 function useOnce(place: { readonly current: HTMLElement | null }): void {
   const app = useApp();
@@ -286,8 +289,20 @@ function useOnce(place: { readonly current: HTMLElement | null }): void {
         now.length !== then.length || now.some((one, nth) => one !== then[nth])
       );
     };
-    const look = (event: MouseEvent): void => {
-      const { type, target, clientX: x, clientY: y } = event;
+    const isOurs = (target: EventTarget | null): boolean =>
+      target instanceof Element &&
+      !!target.closest("button") &&
+      !!place.current?.contains(target);
+    const look = (event: MouseEvent | KeyboardEvent): void => {
+      const { type, target } = event;
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Tab") last = undefined;
+        else if (event.repeat && event.key === "Enter" && isOurs(target)) {
+          event.preventDefault();
+        }
+        return;
+      }
+      const { clientX: x, clientY: y } = event;
       const keyed = type === "click" && event.detail === 0;
       // 鼠标离开过那一处的，再点就不是连点了。
       const away =
@@ -296,11 +311,8 @@ function useOnce(place: { readonly current: HTMLElement | null }): void {
         Math.max(Math.abs(x - last.x), Math.abs(y - last.y)) > TWICE_PX;
       if (away) last = undefined;
       if (type === "pointermove") return;
-      const ours =
-        target instanceof Element &&
-        !!target.closest("button") &&
-        !!place.current?.contains(target);
-      // 按着回车不放的，没有鼠标按下那几样，只在提示里面算连着的。
+      const ours = isOurs(target);
+      // 键盘按的没有鼠标按下那几样，只在提示里面算连着的。
       if (type === "pointerdown") stopping = repeats();
       else if (keyed) stopping = ours && repeats();
       if (stopping) {

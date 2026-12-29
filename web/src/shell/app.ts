@@ -76,6 +76,8 @@ interface Asked {
   notice: Notice;
   /** 点了“另存后关闭”，正做着。 */
   closing: boolean;
+  /** 问着的时候，有登记着没存的给编辑放弃了、改回去了。这时不能说都存好了。 */
+  dropped: boolean;
 }
 
 /** 一页上填了还没有存、本机也没有记着的东西。每改一下换一个新的，见 `App.holdUnstored`。 */
@@ -681,13 +683,15 @@ export class App {
   /**
    * 哪一页填了东西还没有存、本机又没有记着，就来登记，存好了、不要了就收走（`one` 空着）。关窗口以前
    * 问到它，断开时也说到它。`at` 是哪一处；每改一下都要拿新的一份来，才分得出哪些是问过以后又改的。
-   * 平常不用直接叫它，填着的放进 `Held` 就登记上了。
+   * `stored` 是收走的时候真存成了；不要了、改回去了的不是。平常不用直接叫它，填着的放进 `Held` 就
+   * 登记上了。
    */
-  holdUnstored(at: object, one: Unstored | undefined): void {
+  holdUnstored(at: object, one: Unstored | undefined, stored = false): void {
     if (one) {
       this.#unstored.set(at, one);
       this.edited();
     } else if (!this.#unstored.delete(at)) return;
+    else if (this.#asked && !stored) this.#asked.dropped = true;
     this.tellLeft();
   }
 
@@ -949,7 +953,7 @@ export class App {
   #ask(): void {
     const notice = this.#question();
     if (this.#asked) this.#asked.notice = notice;
-    else this.#asked = { notice, closing: false };
+    else this.#asked = { notice, closing: false, dropped: false };
     this.notice.set(notice);
   }
 
@@ -1012,7 +1016,7 @@ export class App {
     };
   }
 
-  /** 问着的时候都存好了。 */
+  /** 问着的时候都存好了，或者不要了。 */
   #aboutNothing(): Notice {
     const choices = this.#inOrder
       .filter((session) => session.choices > 0)
@@ -1020,7 +1024,10 @@ export class App {
         ({ choices, book }) =>
           `《${book.value.info.title}》还有 ${choices} 处要你选留哪一份，这台电脑上记着，下次打开接着选。`,
       );
-    const all = choices.join("") || "刚才没存好的，现在都存好了，";
+    const settled = this.#asked?.dropped
+      ? "现在没有要存的了，"
+      : "刚才没存好的，现在都存好了，";
+    const all = choices.join("") || settled;
     return {
       text: `${all}窗口先没有关。`,
       buttons: [

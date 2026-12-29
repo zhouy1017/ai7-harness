@@ -2,9 +2,9 @@
 // 这里只管画。填着的和交出去的都在 `desk.ts`，这一页拆掉了也还在。
 
 import { useLayoutEffect } from "preact/hooks";
+import type { BookDetail } from "../../generated/BookDetail";
 import type { BookInfo } from "../../generated/BookInfo";
 import type { BookPerson } from "../../generated/BookPerson";
-import type { DataVersion } from "../../generated/DataVersion";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
 import { useApp, useKept, useRead } from "../../shell/context";
@@ -20,9 +20,10 @@ import {
   type NewForm,
   NOBODY,
   NOTHING,
-  type Renaming,
+  type Named,
 } from "./desk";
 import { Pages } from "./list";
+import type { Seen } from "./sheet";
 import { ROLES, STAGES } from "./words";
 
 /** 离开眼前这一块以前，几个按钮上写什么，见 `App.leavePart`。 */
@@ -44,14 +45,14 @@ export function NewBook({
   form: NewForm;
   onCancel: () => void;
 }) {
-  const draft = useStore(form.draft) ?? NOTHING;
+  const draft = useStore(form.draft)?.typed ?? NOTHING;
   const busy = useStore(form.busy);
   return (
     <>
       <h2>新建一本书</h2>
       <Fields
         draft={draft}
-        onChange={(next) => form.draft.set(next)}
+        onChange={(next) => form.draft.type(next)}
         adding={form.adding}
       />
       <p>
@@ -83,16 +84,16 @@ export function Book({
   const app = useApp();
   const { book } = form;
   const op = { name: "library.book", params: { book } } as const;
-  const { value, version, error } = useKept(op);
+  const { value, version, epoch, error } = useKept(op);
   const edited = useStore(form.edited);
   const renaming = useStore(form.renaming);
   const said = useStore(form.said);
   const busy = useStore(form.busy);
   const removing = useStore(form.removing);
-  const people = edited?.people ?? value?.people;
+  const nameSaid = useStore(form.nameSaid);
   useLayoutEffect(() => {
-    if (people) form.follow(people);
-  }, [people, renaming?.id]);
+    if (value) form.follow({ value, version, epoch });
+  }, [value, version, epoch]);
 
   if (!value) {
     // 读不出来的，存也存不了，只问要不要。
@@ -106,7 +107,12 @@ export function Book({
       </>
     );
   }
-  const draft = edited ?? asDraft(value);
+  const there = { value, version, epoch };
+  const draft = edited?.typed ?? asDraft(value);
+  const named = renaming?.typed;
+  /** 正改着名的那个人已经不在名单里了。同名的不是他，不能套过去。 */
+  const gone =
+    !!named && !value.people.some(({ person }) => person === named.id);
   const { paragraphs } = value.summary;
   const { title } = value.summary.info;
   return (
@@ -145,17 +151,31 @@ export function Book({
       )}
       <Fields
         draft={draft}
-        onChange={(next) => form.change(next, value, version!)}
+        onChange={(next) => form.change(next, there)}
         adding={form.adding}
         off={!!removing}
         rename={{
-          now: renaming,
-          set: (now) => form.renaming.set(now),
+          now: gone ? undefined : named,
+          said: nameSaid,
+          start: (one) => form.startName(one, there),
+          type: (name) => form.typeName(name),
           stop: form.keepName,
-          off: edited ? "edited" : busy ? "busy" : undefined,
-          go: () => void form.rename(version!),
+          off: edited || gone ? "edited" : busy ? "busy" : undefined,
+          go: () => void form.rename(),
         }}
       />
+      {gone && (
+        <div class="ai7-attention">
+          <p>
+            {renaming!.from.value.name}
+            已经不在名单里了。你填的新名字存不进去，要留着就先复制下来。名单里有同名的也不是同一个人，要改就先点“不要这个名字”，再给他改。
+          </p>
+          <input aria-label="新名字" readOnly value={named.name} />{" "}
+          <button type="button" onClick={form.keepName}>
+            不要这个名字
+          </button>
+        </div>
+      )}
       {said && (
         <p class="ai7-attention" role="status">
           {said}
@@ -175,7 +195,7 @@ export function Book({
           </button>
         )}
       </p>
-      <Remove form={form} title={title} version={version!} />
+      <Remove form={form} there={there} />
     </>
   );
 }
@@ -194,8 +214,11 @@ function Fields({
   off?: boolean;
   /** 能改人名时给。`off` 是现在改不了：有没存的修改，免得两样搅在一起；或者正在存。 */
   rename?: {
-    now: Renaming | undefined;
-    set: (now: Renaming) => void;
+    now: Named | undefined;
+    /** 框下面要说的一句。 */
+    said: string | undefined;
+    start: (one: BookPerson) => void;
+    type: (name: string) => void;
     stop: () => void;
     off: "edited" | "busy" | undefined;
     go: () => void;
@@ -291,13 +314,7 @@ function Fields({
                 <input
                   aria-label="新名字"
                   value={renaming.name}
-                  onInput={(event) =>
-                    rename.set({
-                      id: one.person,
-                      name: event.currentTarget.value,
-                      was: one.name,
-                    })
-                  }
+                  onInput={(event) => rename.type(event.currentTarget.value)}
                 />
                 <button
                   type="button"
@@ -309,11 +326,8 @@ function Fields({
                 <button type="button" onClick={rename.stop}>
                   不改了
                 </button>
-                {renaming.failed && (
-                  <small class="ai7-attention">
-                    名字没有改成，还是{one.name}
-                    。填的新名字还在，可以再点“改名”。
-                  </small>
+                {rename.said && (
+                  <small class="ai7-attention">{rename.said}</small>
                 )}
                 {rename.off === "edited" && (
                   <small>先把上面改的存好，再改名字。</small>
@@ -325,17 +339,11 @@ function Fields({
             ) : (
               <>
                 <b>{one.name}</b>
-                {rename && !rename.off && !renaming && (
+                {rename && rename.off !== "edited" && !renaming && (
                   <button
                     type="button"
                     aria-label={`给${one.name}改名`}
-                    onClick={() =>
-                      rename.set({
-                        id: one.person,
-                        name: one.name,
-                        was: one.name,
-                      })
-                    }
+                    onClick={() => rename.start(one)}
                   >
                     改名
                   </button>
@@ -445,15 +453,8 @@ function AddPerson({
   );
 }
 
-function Remove({
-  form,
-  title,
-  version,
-}: {
-  form: BookForm;
-  title: string;
-  version: DataVersion;
-}) {
+function Remove({ form, there }: { form: BookForm; there: Seen<BookDetail> }) {
+  const { title } = there.value.summary.info;
   const asking = useStore(form.asking);
   const removing = useStore(form.removing);
   const op = { name: "library.removal", params: { book: form.book } } as const;
@@ -482,7 +483,7 @@ function Remove({
           <button
             type="button"
             disabled={!!removing}
-            onClick={() => form.remove(title, version)}
+            onClick={() => form.remove(there)}
           >
             确认删掉
           </button>{" "}

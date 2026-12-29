@@ -369,6 +369,64 @@ test("几条里收掉一条，别的顶上来：第二下不算在顶上来的�
   await expect(alert).not.toContainText("第二件");
 });
 
+/** 摆一条提示，点了头一个按钮就换成后一条，几个按钮；按过哪个记在 `window.pressed`。 */
+const tellTwice = (page: Page, first: string, then: string[]) =>
+  page.evaluate(
+    ([first, then]) => {
+      const seen = window as unknown as { pressed: string[] };
+      seen.pressed = [];
+      const { notice } = window.app;
+      const press = (name: string) => () => {
+        seen.pressed.push(name);
+        notice.set(undefined);
+      };
+      const next = () => {
+        seen.pressed.push("头一条");
+        const buttons = then.map(
+          (name) => [name, press(name)] satisfies [string, () => void],
+        );
+        notice.set({ text: "后一条。", buttons });
+      };
+      notice.set({ text: "头一条。", buttons: [[first, next]] });
+    },
+    [first, then] as const,
+  );
+
+test("按回车换上来的提示，用 Tab 换过按钮再按回车，照做", async ({ page }) => {
+  await tellTwice(page, "一处一处选", ["用已保存的", "用我的草稿", "都留下"]);
+  const alert = page.getByRole("alert");
+  await alert.getByRole("button", { name: "一处一处选" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(alert).toContainText("后一条");
+  const mine = alert.getByRole("button", { name: "用我的草稿" });
+  // 原来的按钮没了，从它那里往下数，头一次到第几个各家不一样。
+  await page.keyboard.press("Tab");
+  if (!(await mine.evaluate((one) => one === document.activeElement))) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(mine).toBeFocused();
+  await page.keyboard.press("Enter");
+  expect(await pressed(page)).toEqual(["头一条", "用我的草稿"]);
+});
+
+test("按住回车不放、没换过按钮就连按两下：后一条不算", async ({ page }) => {
+  const alert = page.getByRole("alert");
+  for (const held of [true, false]) {
+    await tellTwice(page, "知道了", ["知道了"]);
+    await alert.getByRole("button", { name: "知道了" }).focus();
+    await page.keyboard.down("Enter");
+    if (!held) await page.keyboard.up("Enter");
+    await expect(alert).toContainText("后一条");
+    // 按住的，过了半秒系统才接着发。
+    if (held) await page.waitForTimeout(600);
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await page.waitForTimeout(100);
+    expect(await pressed(page)).toEqual(["头一条"]);
+    await expect(alert).toContainText("后一条");
+  }
+});
+
 test("点不动的按钮看得出来，指上去也不变样", async ({ page }) => {
   await button(page, "书库").click();
   await button(page, "新建一本书").click();
