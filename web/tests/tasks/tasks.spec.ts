@@ -2551,6 +2551,7 @@ test("问要不要继续的时候任务变了：要重新认；已经不能继�
   await expect(sure).toBeEnabled();
   await move({ state: "cancelled", actions: [] });
   await expect(box).toContainText("它现在是“已取消”，不用再继续了");
+  await box.getByRole("checkbox", { name: LOOKED_AGAIN }).check();
   await expect(sure).toBeDisabled();
   expect(await calls(page, "tasks.change")).toEqual([]);
 });
