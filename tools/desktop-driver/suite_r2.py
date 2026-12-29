@@ -27,7 +27,9 @@ SMALL_BOOKS = ["sample1", "luxun-nahan", "wujingzi-rulin-waishi"]
 GROUPS = {"windows": ["long", "files", "interrupt", "ime-long"],
           "mac": ["long", "files", "interrupt", "mac-own", "ime-long"]}
 # 一组最多跑几分钟。长稿要造库、开很多次，比别的久得多。
-MINUTES = {"long": 75, "files": 15, "interrupt": 20, "mac-own": 15, "ime-long": 20}
+#
+# 量时间的几项先等电脑闲下来，一次驱动一共最多等 30 分钟（`idle.rs`），`long` 和 `layout` 算在里面。
+MINUTES = {"long": 75 + 30, "layout": 12 + 30, "files": 15, "interrupt": 20, "mac-own": 15, "ime-long": 20}
 
 BOTH = ("windows", "mac")
 # `row` 是清单表里“项”那一栏。`group` 是空的，就是要人做的。
@@ -47,24 +49,28 @@ def both(name, scale=1):
     return [f"{budgets.limit(platform, name) / scale:g}" for platform in ("windows", "mac")]
 
 
-KEYS = "短段或长段 100 万字稿，在开头、中间、末尾各按 60 下，三轮，每轮取按下到画出的 95%，记下量到几下"
-BUDGET = "每轮量到 60 下才算数，最差一轮不超过 Windows {} 毫秒、Mac {} 毫秒".format(*both("long.key_p95"))
+CALM = "先量 10 秒，盘队列小于 3、处理器低于 90% 才开始，Mac 上只看处理器；一共最多等 30 分钟，还忙或者量不出来，记“没能验证”"
+KEYS = "短段或长段 100 万字稿，在开头、中间、末尾各按 60 下，三轮，每轮取按下到画出的 95%，记下量到几下。" + CALM
+BUDGET = "每轮量到 60 下才算数，最差一轮不超过 Windows {} 毫秒、Mac {} 毫秒"
+LONG_BUDGET = BUDGET.format(*both("long.key_p95"))
+# 只有 Windows 另定过（assumptions 第 147 条）。
+SHORT_BUDGET = BUDGET.format(f"{budgets.limit('windows', 'million_short.key_p95'):g}", both("long.key_p95")[1])
 FIRST, AGAIN, SHOWN, GROWTH = (both(f"long.{name}", 1000) for name in ("first", "again", "shown", "shown_growth"))
 OPENED = (f"从启动到能编辑：Windows 头一次不超过 {FIRST[0]} 秒、再打开 {AGAIN[0]} 秒，Mac {FIRST[1]} 秒、{AGAIN[1]} 秒；"
           f"重新载入（不含开窗口和启动服务）不超过 {SHOWN[0]} 秒；两样 100 万字比 10 万字都最多多用 {GROWTH[0]} 秒")
+PLACES = ("开头", "中间", "末尾")
 MEMORY = ("库里只有百万字稿时，记刚打开、打过字滚过；关掉放进三本样书，重开点到百万字稿，"
-          "记再开两本换来换去、换到第四本。记的都是整组进程")
+          "记再开两本换来换去、换到第四本；第四本每 5 秒量一次，到回落为止，最多等 60 秒，等了几秒写进结果。记的都是整组进程")
 MEMORY_PASSES = "记下数字，问 Owner 预算怎么定；换到第四本时比换着三本时少"
 
 ITEMS = [
-    auto("长稿", "按键", "long", "按键：长段 100 万字", KEYS + "；长段三处", BUDGET),
-    auto("长稿", "按键", "long", "按键：短段 100 万字中预算内的几格", KEYS + "；短段里不超预算的几处", BUDGET),
-    auto("长稿", "按键", "long", "超预算格子：短段 100 万字开头", "同上，短段开头，单列（assumptions 第 106 条）", BUDGET),
-    auto("长稿", "按键", "long", "超预算格子：短段 100 万字中间", "同上，短段中间，单列（assumptions 第 106 条）", BUDGET, on=("mac",)),
+    auto("长稿", "按键", "long", "按键：长段 100 万字", KEYS + "。长段三处", LONG_BUDGET),
+    *(auto("长稿", "按键", "long", f"按键：短段 100 万字{place}", f"{KEYS}。短段{place}，单列（assumptions 第 147 条）", SHORT_BUDGET)
+      for place in PLACES),
     auto("长稿", "内存", "long", "内存：长段 100 万字打开、打字滚动、换书", "长段。" + MEMORY, MEMORY_PASSES),
     auto("长稿", "内存", "long", "内存：短段 100 万字打开、打字滚动、换书", "短段。" + MEMORY, MEMORY_PASSES),
     auto("长稿", "打开", "long", "打开：10 万字和 100 万字，头一次和再打开",
-         "长段、短段各两种长度，各打开两次（头一次、再打开）：记从启动到能编辑，接着记页面重新载入到能编辑",
+         "长段、短段各两种长度，各打开两次（头一次、再打开）：记从启动到能编辑，接着记页面重新载入到能编辑。" + CALM,
          OPENED),
     auto("长稿", "位置", "long", "位置：100 万字稿末尾，重开还是那一行",
          "滚到 100 万字稿末尾（长段、短段），核对光标在最后一段的最后面，关掉重开",
@@ -110,8 +116,8 @@ ITEMS = [
     hand("输入法", "真的输入法", "真的输入法：候选框", "在开头和第 128、129 段用拼音组字，看候选框", "候选框跟着光标"),
 ]
 
-# 超预算的那几格，清单单列时认这个开头。
-OVER = "超预算格子："
+# 量时间的几行：驱动里要用 `check_timed`，电脑忙时不量。
+TIMED = {"按键", "打开"}
 
 
 def books():
@@ -137,7 +143,7 @@ def by_hand(platform):
 
 
 # 驱动里登记一项检查的写法：行首，前面至多一个 cfg。
-CHECK = re.compile(r'^[ \t]*(?:#\[cfg\(([^\]]*)\)\]\s*)?bench\.check\(\s*\d+,\s*"([^"]+)"', re.M)
+CHECK = re.compile(r'^[ \t]*(?:#\[cfg\(([^\]]*)\)\]\s*)?bench\.(check|check_timed)\(\s*\d+,\s*"([^"]+)"', re.M)
 CFG = {"": BOTH, "windows": ("windows",), 'target_os = "macos"': ("mac",)}
 # `main.rs` 里两个平台各有一张分组表。
 TABLES = {"windows": "#[cfg(windows)]\nfn run(", "mac": '#[cfg(target_os = "macos")]\nfn run('}
@@ -153,8 +159,10 @@ def registered(sources, group, platform):
     body = re.search(rf"^pub fn {function}\(bench: &mut Bench\) \{{\n(.*?)^\}}", sources[f"{module}.rs"], re.M | re.S)
     assert body, f"{module}.rs 里找不到 {function}"
     found = []
-    for cfg, name in CHECK.findall(body[1]):
+    for cfg, how, name in CHECK.findall(body[1]):
         assert cfg in CFG, f"{name} 的 cfg 看不懂：{cfg}"
+        timed = any(one.name == name and one.row in TIMED for one in ITEMS)
+        assert (how == "check_timed") == timed, f"{name}：量时间的才先等电脑闲，用 check_timed"
         if platform in CFG[cfg]:
             found.append(name)
     return found
@@ -356,6 +364,7 @@ def self_test():
         ("只在 Mac 上编", '#[cfg(target_os = "macos")]\n    ' + service_check),
         ("多了一项", service_check + '\n    bench.check(3, "清单里没有的", service_gone);'),
         ("注释掉了", "// " + service_check),
+        ("当成量时间的", service_check.replace("check(", "check_timed(")),
     ):
         assert service_check in sources["interrupt.rs"], "这条自检要跟着驱动改"
         try:
@@ -367,13 +376,22 @@ def self_test():
     # 一组只交回一项，其余的要记失败。
     back = [{"name": "按键：长段 100 万字", "result": "pass"}]
     lost = not_run("windows", back, "long")
-    assert [one["result"] for one in lost] == ["fail"] * 6, lost
+    assert [one["result"] for one in lost] == ["fail"] * 7, lost
     assert len(not_run("windows", [], "long", "内存")) == 2
     unbooked = not_run("mac", [{"name": "long 这一组", "result": "unverified", "detail": "没有约"}], "long")
     assert unbooked and {one["result"] for one in unbooked} == {"unverified"}, unbooked
 
-    over = {platform: sum(one.name.startswith(OVER) and platform in one.on for one in ITEMS) for platform in BOTH}
-    assert over == {"windows": 1, "mac": 2}, f"超预算的格子应当单列三个，是 {over}"
+    for place in PLACES:
+        assert [one.on for one in ITEMS if one.name == f"按键：短段 100 万字{place}"] == [BOTH], f"短段百万字稿的{place}要单列"
+    assert "Windows 25 毫秒、Mac 16.7 毫秒" in SHORT_BUDGET and "Windows 12 毫秒" in LONG_BUDGET, (SHORT_BUDGET, LONG_BUDGET)
+    calm = "bench.check_timed(1, \"打开：10 万字"
+    assert calm in sources["long.rs"], "这条自检要跟着驱动改"
+    try:
+        check_driver(sources | {"long.rs": sources["long.rs"].replace(calm, calm.replace("check_timed", "check"))})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("量时间的一项不先等电脑闲，应当查得出来")
     assert [size for _, _, size in books()] == [100_000, 1_000_000] * 2
 
     with tempfile.TemporaryDirectory() as folder:

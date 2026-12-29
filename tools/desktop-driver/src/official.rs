@@ -13,7 +13,9 @@ use std::{
 use crate::{
     app::{App, Portable, copy_dir},
     bench::{Bench, splice},
-    desk::{self, Button, Done, Key, characters, family, keys, pause, press, text, wait},
+    desk::{
+        self, Button, Done, Key, characters, family, keys, pause, press, text, wait, whole_family,
+    },
     library,
     trouble::{save_to, where_to},
 };
@@ -421,7 +423,7 @@ fn saved(app: &App) -> Done {
 
 /// 已经叫它退出了，等到全部进程都没了。
 fn quit(mut app: App) -> Done {
-    let all = family(app.pid());
+    let all = whole_family(app.pid())?;
     app.wait_gone()?;
     wait("软件和它的全部进程退出", 20, || {
         all.iter().all(|one| !one.alive()).then_some(())

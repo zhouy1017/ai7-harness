@@ -19,11 +19,12 @@ import type { WriteOp } from "../../generated/WriteOp";
 import {
   type HalfComment,
   type HalfPlace,
+  type Kept,
   LocalDrafts,
 } from "../../pages/manuscript/localDrafts";
 import { beginning } from "../../pages/manuscript/document";
 import type { Moved } from "../../pages/manuscript/editor";
-import type { Session } from "../../pages/manuscript/session";
+import type { Session, Step } from "../../pages/manuscript/session";
 import type { Notice } from "../../shell/nextStep";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
@@ -92,10 +93,10 @@ export interface Adding {
   sent?: boolean;
 }
 
-/** 写到一半的批注：各是怎么开头的，本机都记下了没有。 */
+/** 写到一半的批注：各是怎么开头的，本机记得怎么样。 */
 export interface HalfWritten {
   written: string[];
-  stored: boolean;
+  kept: Kept;
 }
 
 /** 新加的那条在本机没有卡片的号。 */
@@ -168,6 +169,8 @@ export class Model {
   readonly #local = new LocalDrafts();
   /** 本机没有记下来的那几条。 */
   readonly #unstored = new Set<Where>();
+  /** 正往本机写、还没有结果的，各是最近的哪一次。 */
+  readonly #writing = new Map<Where, symbol>();
   /** 该在本机记着的那几条，各是怎么记的。 */
   readonly #kept = new Map<Where, HalfComment>();
   /** 编辑说了不要、窗口正要关。没关成就 `stay`。 */
@@ -665,8 +668,13 @@ export class Model {
     for (const one of this.#asides.values()) {
       if (!written.some((other) => other.includes(one))) written.push(one);
     }
-    const stored = this.#unstored.size === 0;
-    return { written: written.map(beginning), stored };
+    return { written: written.map(beginning), kept: this.kept };
+  }
+
+  /** 写到一半的，本机记得怎么样。 */
+  get kept(): Kept {
+    if (this.#unstored.size > 0) return "lost";
+    return this.#writing.size > 0 ? "storing" : "stored";
   }
 
   /** 正往本机记的都有了结果。 */
@@ -719,6 +727,7 @@ export class Model {
     places: readonly HalfPlace[],
   ): void {
     this.#put(this.#note(mark, draft, places));
+    this.session.typed();
   }
 
   #note(
@@ -745,20 +754,29 @@ export class Model {
     // 同一条再记一次也要是新的一份：排在清掉前面的旧的那次不能顶掉它。
     const kept = this.#local.keepHalf({ ...one }, () => {
       this.#unstored.delete(mark);
+      this.session.tellKept();
     });
+    const mine = Symbol();
+    this.#writing.set(mark, mine);
     this.#storing = kept.then((stored) => {
+      // 又写了一遍的，成没成看后面那一次；已经清掉了的，再记上就没有哪次写能去掉它。
+      if (this.#writing.get(mark) !== mine) return;
+      this.#writing.delete(mark);
       if (stored) this.#unstored.delete(mark);
-      // 结果回来时这一条可能已经清掉了：再记上就没有哪次写能去掉它。
-      else if (this.#kept.has(mark)) this.#unstored.add(mark);
+      else this.#unstored.add(mark);
+      this.session.tellKept();
     });
+    this.session.tellKept();
   }
 
   #forget(marks: readonly Where[]): void {
     for (const mark of marks) {
       this.#unstored.delete(mark);
+      this.#writing.delete(mark);
       this.#kept.delete(mark);
     }
     this.#storing = this.#local.dropHalf(this.session.book.value.id, marks);
+    this.session.tellKept();
   }
 
   look(scope: Scope): void {
@@ -954,7 +972,14 @@ export class Model {
         };
         return { name: "marks.change", params };
       },
-      { id, what },
+      {
+        id,
+        what,
+        step: this.session.begin(
+          verb === "accepted" ? "接受建议" : id ? "记下批注" : "处理批注",
+          { rewrites: verb === "accepted" },
+        ),
+      },
     );
   }
 
@@ -987,7 +1012,7 @@ export class Model {
         };
         return { name: "marks.add", params };
       },
-      { id, what },
+      { id, what, step: this.session.begin(id ? "记下批注" : "加标记") },
     );
   }
 
@@ -1075,12 +1100,30 @@ export class Model {
   /**
    * 一次只写一下。前一下还在写，后点的排着，照点的先后接着做；等久了就说清楚没有做，不悄悄丢掉。
    * `what` 是这一下做的哪几件：和正在写的一样，就是手抖点了两下，不再做一遍。
+   * `step` 见 `Session.begin`，从点下去起就算，等前一下、等字存好的时候也在。
    */
   async #write(
     make: (base: never, text: never) => Promise<WriteOp | undefined>,
-    { id = "", what }: { id: string | undefined; what: readonly string[] },
+    {
+      id = "",
+      what,
+      step,
+    }: { id: string | undefined; what: readonly string[]; step: Step },
   ): Promise<boolean> {
-    this.session.app.edited();
+    const done = await this.#writeNow(make, id, what, step);
+    // 手抖点了两下的，头一下还在做，不算没做成。
+    const again =
+      what.length > 0 && what.every((one) => this.#doing?.what.has(one));
+    this.session.end(step, { refused: !done && !again });
+    return done;
+  }
+
+  async #writeNow(
+    make: (base: never, text: never) => Promise<WriteOp | undefined>,
+    id: string,
+    what: readonly string[],
+    step: Step,
+  ): Promise<boolean> {
     if (this.#doing) {
       let late = false;
       const long = new Promise<void>((done) => {
@@ -1119,16 +1162,19 @@ export class Model {
         session.say("还有字没有存好，这一步先没做。等显示“已保存”以后再试。");
         return false;
       }
-      const receipt = await session.perform(async () => {
-        const read = await session.app.client.read({
-          name: "marks.counts",
-          params: { manuscript: this.#manuscript },
-        });
-        const text = session.version;
-        if (!read || text === undefined) return undefined;
-        if (this.#withdrawn.has(id)) return undefined;
-        return make(read.version as never, text as never);
-      });
+      const receipt = await session.perform(
+        async () => {
+          const read = await session.app.client.read({
+            name: "marks.counts",
+            params: { manuscript: this.#manuscript },
+          });
+          const text = session.version;
+          if (!read || text === undefined) return undefined;
+          if (this.#withdrawn.has(id)) return undefined;
+          return make(read.version as never, text as never);
+        },
+        { step },
+      );
       return !!receipt;
     } catch (caught) {
       const { code } = toFailure(caught).error;
