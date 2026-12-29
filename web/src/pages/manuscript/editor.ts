@@ -93,6 +93,8 @@ export interface EditorEvents extends Pick<WidgetsHost, "image"> {
   /** 手头还没交出去的有了变化。组字没有结束时不会叫。空的是又改回去了。 */
   onSketch(edit: Unsaved | undefined, goesOn: boolean): void;
   onRefused(what: Refusal): void;
+  /** 又打了字，正在组的也算。每按一下都叫，要快。 */
+  onTyped(): void;
   /** 手头有没有还没交出去的编辑，变了就叫。 */
   onPending(pending: boolean): void;
   onHistory(which: "undo" | "redo"): void;
@@ -172,6 +174,8 @@ export class Editor {
   #last: { edit: Edit; at: number; composing: boolean } | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #sketch: ReturnType<typeof setTimeout> | undefined;
+  /** 手头打的都给过 `onSketch`、`onEdit` 了。没给过的，本机还没有开始记。 */
+  #handed = true;
 
   constructor(
     element: HTMLElement,
@@ -263,6 +267,7 @@ export class Editor {
     clearTimeout(this.#timer);
     clearTimeout(this.#sketch);
     this.#sketch = undefined;
+    this.#handed = true;
     this.#pending = [];
     this.#before.clear();
     this.#last = undefined;
@@ -327,6 +332,11 @@ export class Editor {
   /** 有没有还没交出去的编辑。组字没结束也算，这时不能换稿件内容。 */
   get hasPending(): boolean {
     return this.#pending.length > 0 || this.#view.composing;
+  }
+
+  /** 刚打的，还没有让本机开始记。 */
+  get unhanded(): boolean {
+    return !this.#handed;
   }
 
   /** 手头还没交出去的，在哪几段。组着的字也算。 */
@@ -935,6 +945,8 @@ export class Editor {
     this.#pending = all.reduce(take, this.#pending);
     const { composing } = this.#view;
     this.#last = { edit: this.#pending.at(-1)!.edit, at: now, composing };
+    this.#handed = false;
+    this.#events.onTyped();
     if (fresh) this.#events.onPending(true);
     if (alone) {
       this.#submit();
@@ -944,6 +956,7 @@ export class Editor {
     this.#sketch ??= setTimeout(() => {
       this.#sketch = undefined;
       if (this.#view.composing) return;
+      this.#handed = true;
       this.#events.onSketch(this.#collected(), this.#goesOn);
     }, SKETCH_MS);
     this.#wait();
@@ -967,6 +980,7 @@ export class Editor {
     clearTimeout(this.#sketch);
     this.#sketch = undefined;
     if (this.#pending.length === 0) return;
+    this.#handed = true;
     const edit = this.#collected();
     this.#pending = [];
     this.#before.clear();
