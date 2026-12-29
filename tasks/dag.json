@@ -1983,7 +1983,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-library --lib",
       "card_path": "tasks/cards/T-236.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-209",
