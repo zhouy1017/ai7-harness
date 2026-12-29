@@ -932,6 +932,52 @@ test("批量预览过期了会换成现在的", async ({ page }) => {
   await expect(line(page, 1)).toContainText("金桂");
 });
 
+test("批量预览列出来以后，有一条换到了别处：不照旧清单写，列出现在的", async ({
+  page,
+}) => {
+  await open(page, [suggestion(1), suggestion(2)]);
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview).toContainText("第 2 段");
+  await page.evaluate(() => {
+    const { marks, paragraphs } = window.marksService;
+    // 原文、改法、处置都没有变，只是定到了另一段里一样的字上。
+    marks[0]!.position = {
+      ...marks[0]!.position,
+      paragraph: paragraphs[5]!.id,
+    };
+  });
+  await press(page, "接受这 2 条").click();
+  await expect(preview).toContainText("第 6 段");
+  await expect(line(page, 5)).toContainText("桂花");
+  expect(await changes(page)).toHaveLength(0);
+  await press(page, "接受这 2 条").click();
+  await expect(line(page, 5)).toContainText("丹桂");
+  await expect(line(page, 1)).toContainText("桂花");
+});
+
+test("批量预览列好了切走再回来：重读回来以前，旧的那份不能按", async ({
+  page,
+}) => {
+  await open(page, [suggestion(1), suggestion(2)]);
+  await press(page, "全书").click();
+  await press(page, "批量接受建议").click();
+  await expect(press(page, "接受这 2 条")).toBeVisible();
+  await page.getByRole("button", { name: "书库", exact: true }).click();
+  await expect(page.locator(".ai7-editor")).toBeHidden();
+  await page.evaluate(() => {
+    window.marksService.marks[0]!.state = "rejected";
+    window.marksService.hold("marks.page");
+  });
+  await page.getByRole("button", { name: "样稿", exact: true }).click();
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview).toContainText("正在读");
+  await expect(preview.getByRole("button", { name: /^接受这/ })).toHaveCount(0);
+  await page.evaluate(() => window.marksService.release("marks.page"));
+  await expect(press(page, "接受这 1 条")).toBeVisible();
+});
+
 /** 批量预览要过几次清单。 */
 const previews = (page: Page) =>
   page.evaluate(

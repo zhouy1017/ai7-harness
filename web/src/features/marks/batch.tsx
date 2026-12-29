@@ -1,6 +1,6 @@
 // 会一下改好几处的，先一条条列出来，看过了才做。一次写，能一步撤销。
 
-import { useEffect, useState } from "preact/hooks";
+import { useLayoutEffect, useState } from "preact/hooks";
 import type { BundleId } from "../../generated/BundleId";
 import type { Mark } from "../../generated/Mark";
 import { useShown } from "../../shell/context";
@@ -115,9 +115,10 @@ export function Batch({
   const [round, setRound] = useState(0);
   const { counts } = model.state.value;
   const shown = useShown();
-  useEffect(() => {
-    // 切走了不发请求，回来再读一遍。
-    if (!shown) return;
+  useLayoutEffect(() => {
+    // 切走了不发请求，回来再读一遍。读回来以前，走时列的那份不给按。要赶在画出来以前停：等画完才收，
+    // 刚到的答复还会追问下一页。
+    if (!shown) return setFound(undefined);
     let gone = false;
     const { origins } = model.state.value.filter;
     void model
@@ -140,7 +141,7 @@ export function Batch({
   const word = verb === "accepted" ? "接受" : "拒绝";
   const run = async (take: readonly Mark[]) => {
     const changes = () => decisions(take, verb);
-    const done = await model.change(changes, take, { verb });
+    const done = await model.change(changes, take, { verb, listed: true });
     if (done) onDone();
     else setRound(round + 1);
   };
