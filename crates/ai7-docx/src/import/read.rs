@@ -9,8 +9,9 @@ use super::{
     ImportRefused, combine, fields,
     numbering::Numbering,
     package::{Package, Rel},
-    styles::{Look, Props, Resolved, Styles},
-    xml::Element,
+    sight::{PAPER, Sight, Spot, TINY},
+    styles::{Look, Props, Resolved, Shade, Styles},
+    xml::{Element, switched},
 };
 use crate::model::{
     Anchor, Comment, Document, Finding, HiddenWhy, ImportHow as How, ImportWhat as What, Inline,
@@ -82,6 +83,7 @@ pub(super) struct Hint {
 pub(super) struct Loaded {
     pub document: Document,
     pub hints: Vec<Hint>,
+    pub sight: Sight,
 }
 
 /// 正在读的域。
@@ -104,6 +106,8 @@ struct Walk {
     tables: u32,
     cell: Option<TableCell>,
     cell_fill: Option<String>,
+    /// 所在的表格带来的隐藏。
+    shade: Shade,
     fields: Vec<Field>,
     whole_fields: HashSet<usize>,
     /// 落在段落之间的范围起点，挂到下一段开头。
@@ -127,6 +131,7 @@ struct Reader {
     numbering: Numbering,
     document: Document,
     hints: Vec<Hint>,
+    spots: Vec<Spot>,
     /// 批注的 `w:id` 是第几条。
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
@@ -185,7 +190,7 @@ fn whole_fields(root: &Element) -> HashSet<usize> {
     whole
 }
 
-/// 一条批注或者注文里的字，几段用换行连着。
+/// 页眉页脚里的字，几段用换行连着。
 fn words(element: &Element, out: &mut String) {
     for one in element.elements() {
         match one.name.as_str() {
@@ -205,6 +210,107 @@ fn words(element: &Element, out: &mut String) {
                 }
             }
             _ => words(one, out),
+        }
+    }
+}
+
+/// 一条批注里的字，和 [`words`] 数的一样，另记着每个字藏不藏。
+struct Said<'s> {
+    styles: &'s Styles,
+    text: String,
+    veils: Vec<bool>,
+}
+
+/// 批注里的字在哪样的段、哪样的表格里。
+#[derive(Clone, Default)]
+struct Among {
+    paragraph: Resolved,
+    around: Option<String>,
+    shade: Shade,
+}
+
+impl Said<'_> {
+    fn push(&mut self, letter: char, veil: Option<HiddenWhy>) {
+        // 拆开写的字母合成一个，藏不藏照字母。
+        let last = self.text.chars().next_back();
+        if let Some(both) = last.and_then(|last| combine::composed(last, letter)) {
+            self.text.pop();
+            self.text.push(both);
+            return;
+        }
+        self.text.push(letter);
+        // 空白和底色一样不一样都看不出来。
+        let blank = letter.is_whitespace() && veil == Some(HiddenWhy::SameColour);
+        self.veils.push(veil.is_some() && !blank);
+    }
+
+    fn read(&mut self, element: &Element, among: &Among, veil: Option<HiddenWhy>) {
+        for one in element.elements() {
+            match one.name.as_str() {
+                "w:t" | "w:delText" | "m:t" => {
+                    for letter in one.text().chars() {
+                        self.push(letter, veil);
+                    }
+                }
+                "w:tab" => self.push(' ', veil),
+                "w:br" | "w:cr" => self.push('\n', None),
+                "w:p" => {
+                    if !self.text.is_empty() {
+                        self.push('\n', None);
+                    }
+                    let properties = one.child("w:pPr");
+                    let style = properties.and_then(|one| one.child("w:pStyle"));
+                    let paragraph = self.styles.paragraph(style.and_then(Element::val));
+                    let fill = Props::read(properties).fill;
+                    let fill = fill.or_else(|| paragraph.props.fill.clone());
+                    let among = Among {
+                        around: fill.or_else(|| among.around.clone()),
+                        paragraph,
+                        shade: among.shade,
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:tbl" => {
+                    let style = one.child("w:tblPr");
+                    let style = style.and_then(|one| one.child("w:tblStyle"));
+                    let shade = self.styles.shade(style.and_then(Element::val));
+                    let among = Among {
+                        shade,
+                        ..among.clone()
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:tc" => {
+                    let fill = one.child("w:tcPr").and_then(|one| one.child("w:shd"));
+                    let fill = fill.and_then(|one| one.attr("w:fill"));
+                    let fill = fill.filter(|one| *one != "auto");
+                    let among = Among {
+                        around: fill.map(str::to_ascii_uppercase),
+                        ..among.clone()
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:r" => {
+                    let rpr = one.child("w:rPr");
+                    let style = rpr.and_then(|one| one.child("w:rStyle"));
+                    let ground = &among.paragraph;
+                    let look = self.styles.word(
+                        &ground.look,
+                        (ground.veiled, among.shade),
+                        style.and_then(Element::val),
+                        &Look::read(rpr),
+                    );
+                    let veil = hidden(&look, among.around.as_deref(), "字");
+                    self.read(one, among, veil);
+                }
+                "w:pPr" | "w:rPr" => {}
+                "mc:AlternateContent" => {
+                    if let Some(one) = branch(one) {
+                        self.read(one, among, veil);
+                    }
+                }
+                _ => self.read(one, among, veil),
+            }
         }
     }
 }
@@ -280,11 +386,11 @@ fn mark_zero_width(content: &mut [Inline]) {
     }
 }
 
-fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
-    let background = look.fill.as_deref().or(around).unwrap_or("FFFFFF");
+pub(super) fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
+    let background = look.fill.as_deref().or(around).unwrap_or(PAPER);
     if look.vanish == Some(true) {
         Some(HiddenWhy::Hidden)
-    } else if look.size.is_some_and(|size| size < 4) {
+    } else if look.size.is_some_and(|size| size < TINY) {
         Some(HiddenWhy::TooSmall)
     } else {
         let same = look.color.as_deref() == Some(background) && !text.trim().is_empty();
@@ -302,6 +408,8 @@ struct Piece<'a> {
     converted: bool,
     /// 这里面有目录域显示的字。
     toc: bool,
+    /// 在注音这类外壳里面的 run 里。
+    inner: bool,
 }
 
 impl Reader {
@@ -508,6 +616,12 @@ impl Reader {
             .clone()
             .or(resolved.props.fill.clone())
             .or(walk.cell_fill.clone());
+        let spot = Spot {
+            style: style.clone(),
+            fill: direct.fill.clone(),
+            cell: walk.cell_fill.clone(),
+            shade: walk.shade,
+        };
         let mut context = Context {
             paragraph: resolved,
             around,
@@ -562,6 +676,7 @@ impl Reader {
             mark,
         });
         self.hints.push(line.hint);
+        self.spots.push(spot);
         walk.number += 1;
         Ok(())
     }
@@ -653,17 +768,8 @@ impl Reader {
         element: &Element,
         revised: Revised,
     ) {
-        let rpr = element.child("w:rPr");
-        let style = rpr
-            .and_then(|rpr| rpr.child("w:rStyle"))
-            .and_then(Element::val)
-            .map(str::to_string);
-        let mut look = context.paragraph.look.clone();
-        if let Some(style) = &style {
-            look.under(&self.styles.character(style));
-        }
-        look.under(&Look::read(rpr));
-        if let Some(rpr) = rpr {
+        let (style, look) = self.dress(walk, context, element);
+        if let Some(rpr) = element.child("w:rPr") {
             line.formatted |= formatted(rpr);
             if let Some(change) = rpr.child("w:rPrChange") {
                 self.revision(change, RevisionKind::RunFormat);
@@ -678,9 +784,23 @@ impl Reader {
             text: String::new(),
             converted: false,
             toc: false,
+            inner: false,
         };
         self.run_content(walk, line, context, &mut piece, element);
         flush(line, context, &mut piece);
+    }
+
+    /// 这个 run 用的文字样式，和它的字最后是什么样子。
+    fn dress(&self, walk: &Walk, context: &Context, run: &Element) -> (Option<String>, Look) {
+        let rpr = run.child("w:rPr");
+        let style = rpr
+            .and_then(|rpr| rpr.child("w:rStyle"))
+            .and_then(Element::val);
+        let ground = &context.paragraph;
+        let look = Look::read(rpr);
+        let table = (ground.veiled, walk.shade);
+        let look = self.styles.word(&ground.look, table, style, &look);
+        (style.map(str::to_string), look)
     }
 
     fn run_content(
@@ -811,10 +931,21 @@ impl Reader {
                     self.find(What::Ruby, How::Changed);
                     piece.converted = true;
                     if let Some(base) = one.child("w:rubyBase") {
-                        for run in base.elements() {
-                            self.run_content(walk, line, context, piece, run);
-                        }
+                        self.run_content(walk, line, context, piece, base);
                     }
+                }
+                // 外壳里面另有 run 的（注音的底字），字是什么样子照最里面的那个，外面的格式管不到。
+                "w:r" => {
+                    flush(line, context, piece);
+                    let (style, look) = self.dress(walk, context, one);
+                    let outer = (
+                        std::mem::replace(&mut piece.style, style),
+                        std::mem::replace(&mut piece.look, look),
+                        std::mem::replace(&mut piece.inner, true),
+                    );
+                    self.run_content(walk, line, context, piece, one);
+                    flush(line, context, piece);
+                    (piece.style, piece.look, piece.inner) = outer;
                 }
                 "w:drawing" | "w:pict" => {
                     flush(line, context, piece);
@@ -927,6 +1058,10 @@ impl Reader {
         let outer = walk.cell;
         let mut rows = Vec::new();
         gather(element, "w:tr", &mut rows);
+        let style = element.child("w:tblPr");
+        let style = style.and_then(|one| one.child("w:tblStyle"));
+        let shade = self.styles.shade(style.and_then(Element::val));
+        let around = std::mem::replace(&mut walk.shade, shade);
         // 表里套的表，字算在外层那一格。
         if outer.is_some() {
             for row in rows {
@@ -934,6 +1069,7 @@ impl Reader {
                     self.block(walk, row, revised)?;
                 }
             }
+            walk.shade = around;
             return Ok(());
         }
         self.find(What::Tables, How::Changed);
@@ -1037,6 +1173,7 @@ impl Reader {
         }
         walk.cell = None;
         walk.cell_fill = None;
+        walk.shade = around;
         Ok(())
     }
 
@@ -1078,7 +1215,7 @@ fn flush(line: &mut Line, context: &mut Context, piece: &mut Piece<'_>) {
         hidden: hidden(&piece.look, context.around.as_deref(), &text),
         text,
         bytes: piece.element.bytes.clone(),
-        converted: std::mem::take(&mut piece.converted),
+        converted: std::mem::take(&mut piece.converted) || piece.inner,
         style: piece.style.clone(),
         revised: piece.revised,
     }));
@@ -1113,7 +1250,8 @@ fn comments(
     package: &mut Package<'_>,
     rels: &[Rel],
     read: &mut HashSet<String>,
-) -> Result<Vec<Comment>, ImportRefused> {
+    styles: &Styles,
+) -> Result<(Vec<Comment>, Vec<Vec<bool>>), ImportRefused> {
     let mut part = |package: &mut Package<'_>, kind: &str| {
         let Some(rel) = rels.iter().find(|one| one.kind == kind && !one.external) else {
             return Ok(None);
@@ -1122,7 +1260,7 @@ fn comments(
         package.xml(&rel.target)
     };
     let Some(root) = part(package, "comments")? else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let extended = part(package, "commentsExtended")?;
     let ids = part(package, "commentsIds")?;
@@ -1131,7 +1269,7 @@ fn comments(
     let mut threads = HashMap::new();
     for one in extended.iter().flat_map(Element::elements) {
         if let Some(id) = one.attr("w15:paraId") {
-            let done = matches!(one.attr("w15:done"), Some("1" | "true"));
+            let done = switched(one.attr("w15:done"));
             threads.insert(id, (one.attr("w15:paraIdParent"), done));
         }
     }
@@ -1142,6 +1280,7 @@ fn comments(
         .collect();
 
     let mut all = Vec::new();
+    let mut veils = Vec::new();
     let mut by_paragraph = HashMap::new();
     let mut parents = Vec::new();
     for one in root.elements().filter(|one| one.name == "w:comment") {
@@ -1151,8 +1290,13 @@ fn comments(
             .last()
             .and_then(|last| last.attr("w14:paraId"))
             .map(str::to_string);
-        let mut text = String::new();
-        words(one, &mut text);
+        let mut said = Said {
+            styles,
+            text: String::new(),
+            veils: Vec::new(),
+        };
+        said.read(one, &Among::default(), None);
+        veils.push(said.veils);
         let thread = para_id.as_deref().and_then(|id| threads.get(id));
         parents.push(thread.and_then(|thread| thread.0));
         for paragraph in &paragraphs {
@@ -1170,7 +1314,7 @@ fn comments(
             parent: None,
             author: one.attr("w:author").map(str::to_string),
             at: one.attr("w:date").map(str::to_string),
-            text: combine::compose(&text).0,
+            text: said.text,
             resolved: thread.is_some_and(|thread| thread.1),
         });
     }
@@ -1180,7 +1324,7 @@ fn comments(
             .copied()
             .filter(|&parent| parent != at);
     }
-    Ok(all)
+    Ok((all, veils))
 }
 
 /// 同一个人紧挨着的几个修订标记算一处：一删一插是一处替换，连同段落标记的算整段。
@@ -1323,7 +1467,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
     let numbering = Numbering::read(related(&mut package, "numbering")?.as_ref())?;
     let footnotes = related(&mut package, "footnotes")?;
     let endnotes = related(&mut package, "endnotes")?;
-    let comments = comments(&mut package, &rels, &mut used)?;
+    let (comments, said) = comments(&mut package, &rels, &mut used, &styles)?;
 
     let mut reader = Reader {
         document: Document {
@@ -1334,6 +1478,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         styles,
         numbering,
         hints: Vec::new(),
+        spots: Vec::new(),
         comments: HashMap::new(),
         ranged: HashSet::new(),
         pointed: HashSet::new(),
@@ -1431,6 +1576,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
     Ok(Loaded {
         document,
         hints: reader.hints,
+        sight: Sight {
+            styles: reader.styles,
+            spots: reader.spots,
+            said,
+        },
     })
 }
 

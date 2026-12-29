@@ -31,7 +31,7 @@ const PAIRS: &[(char, &str)] = &[
     ('\u{327}', "cçsşCÇSŞ"),
 ];
 
-fn composed(base: char, mark: char) -> Option<char> {
+pub(super) fn composed(base: char, mark: char) -> Option<char> {
     let (_, pairs) = PAIRS.iter().find(|(one, _)| *one == mark)?;
     let mut pairs = pairs.chars();
     while let (Some(from), Some(to)) = (pairs.next(), pairs.next()) {
