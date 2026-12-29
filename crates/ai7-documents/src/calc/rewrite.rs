@@ -58,7 +58,8 @@ pub fn changed(old: &ScoreSheet, new: &ScoreSheet) -> Changed {
 }
 
 /// 一节的话是照什么写的。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Relies {
     pub items: BTreeSet<String>,
     pub risks: BTreeSet<String>,
