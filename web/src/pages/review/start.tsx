@@ -20,7 +20,15 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime, useRoutesMoved } from "../tasks/routes";
-import { gotOf, lookOf, useEpoch, useLibrary, useNow } from "../tasks/now";
+import {
+  askAgain,
+  gotOf,
+  lookOf,
+  type Moved,
+  useEpoch,
+  useLibrary,
+  useNow,
+} from "../tasks/now";
 import { useRenewed } from "../tasks/dialogs";
 import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
 import { isRestored, useSawRestored } from "../tasks/sawRestored";
@@ -32,6 +40,7 @@ import {
   useLook,
   useSameLibrary,
   useStarts,
+  useTurns,
 } from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
@@ -56,8 +65,8 @@ const RANGES: [Range, string, string][] = [
   ["continue", "续审", "接着做停下的那一次"],
 ];
 
-/** 等手头的字存好的时候，编辑认过的不算了：为什么没有交出去，接着怎么办。 */
-const STALE: Record<Elsewhere | "changed", string> = {
+/** 点了开始、还没有交出去的时候，又不能照着交了：为什么，接着怎么办。 */
+const STALE: Record<Elsewhere | "changed" | "routes", string> = {
   handed:
     "同样的一件在别处交过，那一次可能已经开始了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
   dropped:
@@ -66,7 +75,13 @@ const STALE: Record<Elsewhere | "changed", string> = {
     "这部稿件停下的任务在别处接着做了，你认过的那些可能已经发出去了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
   changed:
     "要做的变了，和你认过的不一样了，所以这次 AI 没有开始。看看现在的样子，重新勾过再点一次。",
+  routes:
+    "用的模型变了，和你看过的不一样了，所以这次 AI 没有开始。看看现在用的是哪一个，要做就再点一次。",
 };
+const staleWords = (stale: Elsewhere | Moved): string =>
+  typeof stale === "object"
+    ? `AI 没有开始：要交的时候再看一遍做多少、用哪个模型，没有读到${stale.unread}勾的和选的都还在，过一会儿再点一次。`
+    : `点了开始、还没有交出去的时候，${STALE[stale]}`;
 
 /** 手头的字最多等这么久。 */
 const SETTLE_MS = 5_000;
@@ -94,8 +109,12 @@ export function StartBox(props: Props) {
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
   const [unsaved, setUnsaved] = useState(false);
-  /** 等存盘的时候，编辑认过的不算了，是哪一种。 */
-  const [stale, setStale] = useState<keyof typeof STALE>();
+  /** 点了开始、还没有交出去的时候，又不能照着交了，是哪一种。 */
+  const [stale, setStale] = useState<Elsewhere | Moved>();
+  /** 字存好了，正在再问一次预览。 */
+  const [asking, setAsking] = useState(false);
+  /** 交以前问到的和框里的不一样了几次：框里的也要重问，编辑才看得见现在的。 */
+  const [outdated, setOutdated] = useState(0);
   const starts = useStarts();
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
@@ -177,11 +196,14 @@ export function StartBox(props: Props) {
       act.settled,
       library,
       epoch,
+      outdated,
     ],
   );
   const seen = preview.state === "sure" ? preview.value : undefined;
   const scope = seen?.review;
-  const only = seen?.others.find((route) => idOf(route) === other);
+  const pick = ({ others }: TaskPreview) =>
+    others.find((route) => idOf(route) === other);
+  const only = seen && pick(seen);
   // 头一次审没有旧结果，用不着问重不重读。重算的时候照上一次的，免得勾选框闪一下。
   const first = useRef(true);
   if (scope) first.current = scope.first;
@@ -199,14 +221,16 @@ export function StartBox(props: Props) {
     big,
     other,
   ]);
-  const look = useLook({ job, manuscript, attempts: resend }, [
-    choice,
-    lookOf(seen, request, only),
-  ]);
+  const parts = [choice, lookOf(seen, request, only)];
+  const look = useLook({ job, manuscript, attempts: resend }, parts);
   const [allowed, allow] = useAgreed(look);
-  /** 眼前的。点下去以后还要等存盘，等到了拿它和点的时候那一份比。 */
-  const latest = useRef(look);
-  latest.current = look;
+  /**
+   * 眼前的变过几次。点下去以后还要等一会儿才交，等到了拿它和点的时候比。不拿 `look` 比：正在重读的时候没有
+   * 尝试号，别处交过几笔数不全，什么也没变也不一样；那几笔另外数。
+   */
+  const turns = useTurns(parts);
+  const latest = useRef(turns);
+  latest.current = turns;
   const routesMoved = useRoutesMoved(choice, seen && (only ?? seen.routes));
   const sure = renewed.sure && (library === 0 || schemesNow.sure);
   /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
@@ -241,7 +265,7 @@ export function StartBox(props: Props) {
   const title = range === "gaps" ? "补查缺口" : "开始审阅";
 
   const go = () => {
-    if (!ready || request?.kind !== "review") return;
+    if (!ready || !seen || request?.kind !== "review") return;
     // 交出去的就是点下去这一刻看到的；等存盘的时候各选项都锁着。
     const op: WriteOp = {
       name: "tasks.start",
@@ -251,7 +275,7 @@ export function StartBox(props: Props) {
         request: major ? { ...request, reread: big! } : request,
         // 只管这一次，不改设置。
         routes: only
-          ? seen!.routes.map(({ tier }) => ({ tier, route: only }))
+          ? seen.routes.map(({ tier }) => ({ tier, route: only }))
           : [],
         resend,
         ...restored.saw,
@@ -259,7 +283,7 @@ export function StartBox(props: Props) {
     };
     setUnsaved(false);
     setStale(undefined);
-    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过、变过由服务说。
+    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过由服务说。
     const agreed = resend.length > 0 || restored.asks;
     const elsewhere = starts.watch(job, manuscript, resend);
     // 按钮要变灰了，焦点留在框里，Esc 才还管用。
@@ -271,16 +295,31 @@ export function StartBox(props: Props) {
           setUnsaved(true);
           return undefined;
         }
-        // 存好了、要交了才核：等存盘的时候可能换了书库；也可能在任务页交过同样的一件，或者重读出来的
-        // 变了，那时的同意就不算了。
+        // 大改怎么办是看了要做多少才选的，问的还是框里问的那一样，不然比出来总是不同。
+        setAsking(true);
+        const moved = await askAgain(
+          app,
+          { manuscript, request },
+          { seen, agreed, used: (now) => (only ? pick(now) : now.routes) },
+        );
+        setAsking(false);
+        // 问的这会儿又打了字。
+        if (session.unsaved) {
+          setUnsaved(true);
+          return undefined;
+        }
+        // 问回来、要交了才核：等的时候可能换了书库；也可能在任务页交过同样的一件，那时的同意就不算了。
         const went = elsewhere();
         if (went === "dropped" || (went && agreed)) {
           setStale(went);
           return undefined;
         }
         if (!same()) return undefined;
-        if (agreed && latest.current !== look) {
-          setStale("changed");
+        // 画面上变过又变回来的，勾已经掉了，也算变过。
+        const now = moved ?? (agreed && latest.current !== turns && "changed");
+        if (now) {
+          setStale(now);
+          if (typeof now === "string") setOutdated((times) => times + 1);
           return undefined;
         }
         return op;
@@ -480,7 +519,7 @@ export function StartBox(props: Props) {
       )}
       {held && !locked && <Blocked key={held.task} start={held} />}
       {why && <p role="alert">{why}</p>}
-      {stale && <p role="alert">等手头的字存好的时候，{STALE[stale]}</p>}
+      {stale && <p role="alert">{staleWords(stale)}</p>}
       {unsaved && (
         <p role="alert">
           手头还有字没有存好，先没有开始。等右上角写着“已保存”，再来一次。
@@ -503,7 +542,9 @@ export function StartBox(props: Props) {
             : "关掉"}
         </button>
         {act.state === "preparing" && (
-          <span role="status">正在存手头的字…</span>
+          <span role="status">
+            {asking ? "正在核对做多少、用哪个模型…" : "正在存手头的字…"}
+          </span>
         )}
         {act.state === "sending" && <span role="status">正在交给服务…</span>}
       </div>

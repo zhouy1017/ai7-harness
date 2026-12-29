@@ -3104,8 +3104,11 @@ for (const [read, how] of [
     await expect(box).toContainText("照现在的重新读过才能定");
     await cannotTick(page);
     if (how === "没读成") {
+      // 真的没读成了再放开：放早了，正在路上的那一次会读成。
+      const retry = box.getByRole("button", { name: "再试一次" });
+      await expect(retry).toBeVisible();
       await page.evaluate(() => (window.brokenReads = []));
-      await box.getByRole("button", { name: "再试一次" }).click();
+      await retry.click();
     } else await page.evaluate((read) => window.fake.release(read), read);
     await expect(box).toContainText("没查到的 7 处");
     for (const tick of ticks(page)) {
@@ -3222,6 +3225,9 @@ for (const how of ["还没读回来", "没读成"] as const) {
     }, how);
     const box = await openFill(page);
     await cannotTick(page);
+    if (how === "没读成") {
+      await expect(box.getByRole("button", { name: "再试一次" })).toBeVisible();
+    }
     await looks(page, { gaps: 7 });
     await page.evaluate(() => {
       window.fake.disconnect();

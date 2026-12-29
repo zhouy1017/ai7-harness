@@ -7,17 +7,20 @@
 import { useRef, useState } from "preact/hooks";
 import type { Cursor } from "../../generated/Cursor";
 import type { DataVersion } from "../../generated/DataVersion";
+import type { PreviewTask } from "../../generated/PreviewTask";
 import type { ReadOp } from "../../generated/ReadOp";
 import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskSummary } from "../../generated/TaskSummary";
+import type { App } from "../../shell/app";
 import { areasOf } from "../../shell/cache";
 import { useApp, useRead } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import type { ReadResult } from "../../transport/client";
 import { type Got, useFresh, useListFrom } from "../review/reads";
+import { metWith } from "./check";
 import { useStarts } from "./starts";
 import { libraryOf, swapping } from "./swaps";
 
@@ -121,6 +124,39 @@ export const lookOf = (
     preview.unknown.map(({ attempt }) => attempt).sort(),
     used,
   ]);
+
+/** 交以前又问了一次，不能照着交的缘由：编辑认过的那一份变了，只是用的线路变了，没有问成（`unread` 是碰到了什么）。 */
+export type Moved = "changed" | "routes" | { unread: string };
+
+/**
+ * 点了开始、还要等一会儿才交的，等好了、要交了，再问一次 `params` 的预览，和点下去那一刻编辑看着的 `seen` 比。
+ * 有要认的（`agreed`），那几样有一样不同，认过的就不算了。没有的，编辑看过的是用哪几条线路，只比它，别的由
+ * 服务说。`used` 是实际用的线路，没有给的就是照设置的那几档。还能照着交的返回空。
+ */
+export async function askAgain(
+  app: App,
+  params: PreviewTask,
+  {
+    seen,
+    agreed,
+    used = ({ routes }) => routes,
+  }: {
+    seen: TaskPreview;
+    agreed: boolean;
+    used?: (preview: TaskPreview) => unknown;
+  },
+): Promise<Moved | undefined> {
+  let now: TaskPreview;
+  try {
+    now = (await app.client.read({ name: "tasks.preview", params }))!.value;
+  } catch (caught) {
+    return { unread: metWith(caught) };
+  }
+  const look = (preview: TaskPreview) =>
+    agreed ? lookOf(preview, used(preview)) : JSON.stringify(used(preview));
+  if (look(now) === look(seen)) return undefined;
+  return agreed ? "changed" : "routes";
+}
 
 type PagedOp = Extract<ReadOp, { params: { after: Cursor | null } }>;
 

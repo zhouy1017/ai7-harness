@@ -2263,11 +2263,10 @@ for (const how of ["还没读回来", "没读成", "旧的回话晚到"] as cons
     await cannotYet(page);
     await expect(wish(page)).toHaveValue("要突出校注");
     if (how === "没读成") {
+      // 真的没读成了再放开：放早了，正在路上的那一次会读成。
+      await expect(retry(page)).toBeVisible();
       await broken(page, false);
-      await page
-        .getByRole("dialog")
-        .getByRole("button", { name: "再试一次" })
-        .click();
+      await retry(page).click();
     } else {
       await page.evaluate(() => window.fake.release("tasks.preview"));
     }
@@ -2295,11 +2294,9 @@ for (const [what, ask] of Object.entries(BEGINS)) {
     await broken(page, true);
     await ask(page);
     await cannotYet(page);
+    await expect(retry(page)).toBeVisible();
     await broken(page, false);
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "再试一次" })
-      .click();
+    await retry(page).click();
     await begin(page).click();
     await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
   });
@@ -2391,6 +2388,7 @@ for (const [what, ask] of Object.entries(BEGINS)) {
       );
       await cannotTick(page);
       if (how === "没读成") {
+        await expect(retry(page)).toBeVisible();
         await asksBoth(page, "official_client");
         await retry(page).click();
       } else await page.evaluate((read) => window.fake.release(read), read);
@@ -2819,9 +2817,177 @@ test("整篇重写没有要认的，正等着读时同一部稿件停下的任�
 }) => {
   await rewriting(page, false);
   await continueElsewhere(page);
-  const asked = (await calls(page, "tasks.preview")).length;
   await page.evaluate(() => window.fake.release("documents.one"));
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
-  // 没有要认的，不为它多问一次。
-  expect(await calls(page, "tasks.preview")).toHaveLength(asked);
 });
+
+for (const what of ["线路", "别的"] as const) {
+  test(`整篇重写没有要认的，正等着读时${what}变了：${what === "线路" ? "不照新的开始，说用的模型变了，看过再点才交" : "不拦，照旧交"}`, async ({
+    page,
+  }) => {
+    await rewriting(page, false);
+    await page.evaluate((what) => {
+      const { fake } = window;
+      const now = fake.reply("tasks.preview", "review_again");
+      fake.on("tasks.preview", () => ({
+        ...now,
+        review: null,
+        ...(what === "线路"
+          ? {
+              routes: now.routes.map((one) => ({
+                ...one,
+                route: one.route && {
+                  ...one.route,
+                  account: "sample-second" as never,
+                  track: "official_client" as const,
+                },
+              })),
+            }
+          : { restored: 3 }),
+      }));
+      fake.release("documents.one");
+    }, what);
+    if (what === "别的") {
+      await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+      return;
+    }
+    await expect(talk(page)).toContainText("用的模型变了，和你看过的不一样了");
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    await button(page, "整篇重写").click();
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+for (const asks of [true, false]) {
+  test(`整篇重写${asks ? "认过了" : "没有要认的"}，交以前再问的预览没读成：不开始，说清楚，再来一次能交`, async ({
+    page,
+  }) => {
+    await rewriting(page, asks);
+    await page.evaluate(() => {
+      const { fake } = window;
+      fake.on("tasks.preview", () => {
+        throw window.failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      });
+      fake.release("documents.one");
+    });
+    await expect(talk(page)).toContainText(
+      "没有读到“新闻稿（二）”这次用哪个模型",
+    );
+    await expect(talk(page)).toContainText("AI 没有开始改");
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    if (asks) await asksBoth(page);
+    else {
+      await page.evaluate(() => {
+        const { fake } = window;
+        const now = fake.reply("tasks.preview", "review_again");
+        fake.on("tasks.preview", () => ({ ...now, review: null }));
+      });
+    }
+    await button(page, "整篇重写").click();
+    if (asks) await tickBoth(page);
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+for (const what of ["变了", "没读成"] as const) {
+  test(`整篇重写认过了，手改先存成一版，照新的那一版再问的预览${what}：不开始，说清楚手改存在哪；再来一次照新的那一版，不再存一版`, async ({
+    page,
+  }) => {
+    await open(page);
+    await asksBoth(page);
+    await openDoc(page, "新闻稿（二）");
+    await type(page, "手改");
+    await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+    await button(page, "整篇重写").click();
+    await tickBoth(page);
+    await page.evaluate((what) => {
+      const { fake } = window;
+      const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+      fake.on("tasks.preview", ({ request }) => {
+        const fresh = request.kind === "revise" && request.base.version === 2;
+        if (fresh && what === "没读成") {
+          throw window.failure({
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 30000 },
+          });
+        }
+        return { ...now, review: null, restored: fresh ? 7 : 1 };
+      });
+    }, what);
+    await begin(page).click();
+    await expect(talk(page)).toContainText("你的手改先存成了第 2 版");
+    await expect(talk(page)).toContainText(
+      what === "变了"
+        ? "和你认过的不一样了"
+        : "没有读到“新闻稿（二）”这次用哪个模型",
+    );
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    expect(await calls(page, "documents.save_version")).toHaveLength(1);
+    await asksBoth(page);
+    await button(page, "整篇重写").click();
+    await tickBoth(page);
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    const [only] = await calls(page, "tasks.start");
+    expect(only!.params.request).toMatchObject({
+      base: { version: 2, edits: 0 },
+    });
+    expect(await calls(page, "documents.save_version")).toHaveLength(1);
+  });
+}
+
+for (const how of ["没读成", "服务断了又接上", "换过书库"] as const) {
+  test(`整篇重写，手改先存成了一版，再读这一篇${how}：不开始，说清楚手改存在哪，不说什么都没有改动`, async ({
+    page,
+  }) => {
+    await open(page);
+    await asksBoth(page);
+    await openDoc(page, "新闻稿（二）");
+    await type(page, "手改");
+    await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+    await button(page, "整篇重写").click();
+    await tickBoth(page);
+    await page.evaluate(() => window.fake.hold("documents.save_version"));
+    await begin(page).click();
+    await expect
+      .poll(() => calls(page, "documents.save_version"))
+      .toHaveLength(1);
+    const before = (await calls(page, "documents.one")).length;
+    await page.evaluate(() => {
+      window.fake.hold("documents.one");
+      window.fake.release("documents.save_version");
+    });
+    await expect
+      .poll(async () => (await calls(page, "documents.one")).length)
+      .toBeGreaterThan(before);
+    if (how === "换过书库") {
+      await swapping(page, false);
+      await swapping(page, true);
+    }
+    await page.evaluate((how) => {
+      const { fake } = window;
+      if (how === "换过书库") return fake.release("documents.one");
+      if (how === "服务断了又接上") return fake.disconnect();
+      fake.on("documents.one", () => {
+        throw window.failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      });
+      fake.release("documents.one");
+    }, how);
+    await expect(talk(page)).toContainText(
+      how === "换过书库"
+        ? "你的手改先存成了第 2 版。中间恢复或者合并过备份"
+        : "你的手改先存成了第 2 版。没有读到“新闻稿（二）”现在的样子",
+    );
+    await expect(talk(page)).toContainText("AI 没有开始改");
+    await expect(talk(page)).not.toContainText("什么都没有改动");
+    expect(await calls(page, "tasks.start")).toEqual([]);
+  });
+}

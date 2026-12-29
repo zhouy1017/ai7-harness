@@ -40,6 +40,11 @@ const MOVED = "正查着又变了，没有查全。先别再重发，过一会�
 export function whyNot(caught: unknown): string {
   const checked = "刚才查过，没有查出来";
   if (caught instanceof CannotTell) return `${checked}：${caught.message}`;
+  return `${checked}${metWith(caught)}先别再做一次，过一会儿再查。`;
+}
+
+/** 读的时候碰到了什么，直接接在“没有读到”这样的话后面。 */
+export function metWith(caught: unknown): string {
   const { error } = toFailure(caught);
   // 这几种的说法本来是说写的，摆在这里像是在说那一步。
   const { code, reason } = error;
@@ -47,8 +52,7 @@ export function whyNot(caught: unknown): string {
     code === "OUTCOME_UNKNOWN" ||
     code === "CANCELLED" ||
     (code === "STORAGE_FAILED" && reason.kind === "nothing_written");
-  const about = misleads ? "。" : `：${errorText(error).what}`;
-  return `${checked}${about}先别再做一次，过一会儿再查。`;
+  return misleads ? "。" : `：${errorText(error).what}`;
 }
 
 const UNKNOWN = new ServiceFailure({

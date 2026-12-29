@@ -21,8 +21,8 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, sameLibrary, whyNot } from "../tasks/check";
-import { lookOf } from "../tasks/now";
+import { howItWent, metWith, sameLibrary, whyNot } from "../tasks/check";
+import { askAgain } from "../tasks/now";
 import { jobOf, movedSince, startsOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
@@ -371,7 +371,7 @@ export function useActions() {
     const job = jobOf.revise(document);
     if (blocked(job, resend, document)) return false;
     const starts = startsOf(app);
-    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过、变过都不碍着。
+    // 编辑认过的只管一笔、只管他看着的那一份。没有要认的，别处交过不碍着。
     const agreed = resend.length > 0 || !!consent.saw_restored;
     const elsewhere = starts.watch(job, manuscript, resend);
     // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
@@ -379,11 +379,13 @@ export function useActions() {
       how.kind === "continue"
         ? "你说的还在，要改就再发一次。"
         : `要做就再点一次“${what}”。`;
+    /** 手改先存成了一版的，后面不管为什么没有开始，都先说这一句：不能说成什么都没有改动。 */
+    let kept = "";
     const sameBooks = (): boolean => {
       const moved = movedSince(app, library);
       if (!moved) return true;
       refuse(
-        `${moved}，AI 没有开始改。看看“${title}”现在的样子。${again}`,
+        `${kept}${moved}，AI 没有开始改。看看“${title}”现在的样子。${again}`,
         document,
       );
       return false;
@@ -407,14 +409,13 @@ export function useActions() {
         if (version === mine.version && edits === mine.edits) return true;
         refuse(
           version === seen.version
-            ? `“${title}”第 ${version} 版在别处又改过，和你看着的不一样了，AI 没有开始改。看看现在的样子。${again}`
-            : `“${title}”刚刚到了第 ${version} 版，不是你看着的第 ${seen.version} 版了，AI 没有开始改。看看现在的样子。${again}`,
+            ? `${kept}“${title}”第 ${version} 版在别处又改过，和你看着的不一样了，AI 没有开始改。看看现在的样子。${again}`
+            : `${kept}“${title}”刚刚到了第 ${version} 版，不是你看着的第 ${seen.version} 版了，AI 没有开始改。看看现在的样子。${again}`,
           document,
         );
         return false;
       };
       if (!still(now, at)) return false;
-      let kept = "";
       if (now.edits > 0) {
         const from = atOf(now);
         const next = from.version + 1;
@@ -448,19 +449,32 @@ export function useActions() {
             unsure: UNSURE,
           },
         );
-        if (saved !== true || !sameBooks()) return false;
-        now = await latest(where, document);
+        if (saved !== true) return false;
+        kept = `你的手改先存成了第 ${next} 版。`;
+        if (!sameBooks()) return false;
+        try {
+          now = await latest(where, document);
+        } catch (caught) {
+          if (!sameBooks()) return false;
+          const why =
+            caught instanceof Swapped
+              ? "。后台服务刚才重新接上过。"
+              : metWith(caught);
+          refuse(
+            `${kept}没有读到“${title}”现在的样子${why}AI 没有开始改。${again}`,
+            document,
+          );
+          return false;
+        }
         if (!now || !sameBooks()) return false;
         if (!still(now, { version: next, edits: 0 })) return false;
-        kept = `你的手改先存成了第 ${next} 版。`;
       }
       const base = atOf(now);
       const request = { kind: "revise", document, base, how } as const;
-      // 框已经收了，等着读、等着存的时候变没变没有人看着：有认过的，交以前再问一次。
+      // 框已经收了，等着读、等着存的时候变没变没有人看着：在框里看过的，交以前再问一次。
+      const { seen } = consent;
       const params = { manuscript, request };
-      const fresh =
-        agreed &&
-        (await app.client.read({ name: "tasks.preview", params }))!.value;
+      const moved = seen && (await askAgain(app, params, { seen, agreed }));
       if (!sameBooks()) return false;
       // 这中间同样的几次外发也可能在别处交过：框里那时的同意就不算了，不管有没有查清。
       if (blocked(job, resend, document)) return false;
@@ -476,11 +490,14 @@ export function useActions() {
         );
         return false;
       }
-      if (fresh && lookOf(fresh) !== consent.seen) {
-        refuse(
-          `${kept}“${title}”要做的变了，和你认过的不一样了，AI 没有开始改。${again}`,
-          document,
-        );
+      if (moved) {
+        const why =
+          typeof moved === "object"
+            ? `没有读到“${title}”这次用哪个模型${moved.unread}`
+            : moved === "changed"
+              ? `“${title}”要做的变了，和你认过的不一样了，`
+              : `改“${title}”用的模型变了，和你看过的不一样了，`;
+        refuse(`${kept}${why}AI 没有开始改。${again}`, document);
         return false;
       }
       const said = `${kept}在“${title}”第 ${base.version} 版上${what}，写完另出一版，原来的各版不动。`;
