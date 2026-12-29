@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::{
     app::{App, Portable, check_cursor},
-    bench::{Bench, pick, splice},
+    bench::{Bench, UNVERIFIED, pick, splice},
     desk::{self, Button, Done, characters, family, keys, pause, wait, wheel},
     page::Page,
 };
@@ -29,7 +29,7 @@ pub fn run(bench: &mut Bench) {
     }
 
     bench.check_timed(2, "快慢和内存", |bench| {
-        let mut seen = Vec::new();
+        let (mut seen, mut memories) = (Vec::new(), Vec::new());
         for book in [SHORT, LONG] {
             let (portable, paragraphs) = bench.portable(book)?;
             let place = pick(&paragraphs, 1)[0];
@@ -51,8 +51,9 @@ pub fn run(bench: &mut Bench) {
             let pinyin = measure(&app, &mut page, Kind::Pinyin)?;
             page.wait_saved()?;
             let rolling = roll(&app, &mut page)?;
-            let memory = desk::memory_mb(&family(app.pid()))
-                .map_or("没读到".into(), |all| format!("{all} MB"));
+            let memory = desk::memory_mb(&family(app.pid()));
+            memories.push(memory);
+            let memory = said_memory(memory);
             // 同一个窗口、同样多的字，放在浏览器自带的文本框里，拿来比。
             page.eval("ai7Measure.box()")?;
             pause(500);
@@ -68,8 +69,20 @@ pub fn run(bench: &mut Bench) {
             ));
             drop(app);
         }
-        Ok(seen.join("。"))
+        all_read(&memories, seen.join("。"))
     });
+}
+
+fn said_memory(memory: Option<u64>) -> String {
+    memory.map_or("没读到".into(), |all| format!("{all} MB"))
+}
+
+/// 这一项里有内存数。有一次没读到，这一项就是没能验证，量到的别的数照样写出来。
+fn all_read(memories: &[Option<u64>], said: String) -> Done<String> {
+    if memories.iter().all(Option::is_some) {
+        return Ok(said);
+    }
+    Err(format!("{UNVERIFIED}内存有没读到的。{said}"))
 }
 
 #[cfg(windows)]
@@ -343,3 +356,21 @@ pub const MEASURE: &str = r"(() => {
     },
   };
 })()";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_and_memory_are_not_verified_without_the_memory() {
+        let said = || "内存 没读到".to_owned();
+        assert_eq!(all_read(&[Some(300), Some(500)], said()), Ok(said()));
+        for memories in [[Some(300), None], [None, Some(500)], [None, None]] {
+            let why = all_read(&memories, said()).unwrap_err();
+            assert!(
+                why.starts_with(UNVERIFIED) && why.ends_with(&said()),
+                "{why}"
+            );
+        }
+    }
+}

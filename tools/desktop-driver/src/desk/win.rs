@@ -22,7 +22,7 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
-use super::{Button, Done, Key, Rect, pause, text, wait};
+use super::{Button, Done, Key, Rect, added_mb, pause, text, wait};
 use crate::screen::Screen;
 
 /// 这个会话现在收不收得到键盘鼠标。
@@ -822,7 +822,7 @@ pub fn take_children_along() {
 }
 
 /// 这些进程自己占的内存一共多少兆，和“任务管理器”里的“内存”一栏同一个口径。
-/// 有一个读不到，加起来就少了，整次不算，返回空的。
+/// 没量全的那次不算，返回空的，见 `added_mb`。
 pub fn memory_mb(pids: &[Process]) -> Option<u64> {
     let of = |pid: u32| unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -833,7 +833,5 @@ pub fn memory_mb(pids: &[Process]) -> Option<u64> {
         let _ = CloseHandle(process);
         read.ok().map(|()| counters.PrivateWorkingSetSize as u64)
     };
-    let each: Option<Vec<_>> = pids.iter().map(|one| of(one.pid)).collect();
-    each.filter(|all| !all.is_empty())
-        .map(|all| all.iter().sum::<u64>() / 1024 / 1024)
+    added_mb(pids.iter().map(|one| of(one.pid)))
 }

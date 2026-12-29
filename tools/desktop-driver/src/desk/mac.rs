@@ -7,14 +7,14 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     sync::Mutex,
     time::Duration,
 };
 
 use serde_json::{Value, json};
 
-use super::{Button, Done, Key, Rect, pause, text, wait};
+use super::{Button, Done, Key, Rect, added_mb, pause, text, wait};
 
 static HANDS: Mutex<Option<BufReader<UnixStream>>> = Mutex::new(None);
 
@@ -598,14 +598,28 @@ pub struct Process {
     started: String,
 }
 
+/// `ps` 也是驱动拉起来的，列完就退，不能算进来，不然再去读它的内存就读不到。
+/// 一次只列一份：两处同时列，会把对方的 `ps` 列进来。
 pub fn processes() -> Vec<Process> {
-    let listed = Command::new("/bin/ps")
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _alone = ONE_AT_A_TIME.lock().unwrap();
+    let Ok(ps) = Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid=,lstart=,comm="])
         .env("LC_ALL", "C")
-        .output();
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let itself = ps.id();
+    let listed = ps.wait_with_output();
     let listed = listed.map(|done| done.stdout).unwrap_or_default();
-    let listed = String::from_utf8_lossy(&listed);
-    listed.lines().filter_map(process).collect()
+    let mut all: Vec<Process> = String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(process)
+        .collect();
+    all.retain(|one| one.pid != itself);
+    all
 }
 
 /// `  501     1 Thu Dec 24 21:00:00 2026     /路径/程序`
@@ -674,7 +688,7 @@ pub fn kill(pid: u32) -> Done {
 }
 
 /// 这些进程一共占多少兆内存，和“活动监视器”里的“内存”一栏同一个口径。
-/// 有一个读不到，加起来就少了，整次不算，返回空的。
+/// 没量全的那次不算，返回空的，见 `added_mb`。
 pub fn memory_mb(pids: &[Process]) -> Option<u64> {
     let of = |pid: u32| {
         // 系统头文件里的 `rusage_info_v0`，第十个数是 `ri_phys_footprint`。
@@ -682,9 +696,7 @@ pub fn memory_mb(pids: &[Process]) -> Option<u64> {
         let read = unsafe { proc_pid_rusage(pid as i32, 0, usage.as_mut_ptr()) };
         (read == 0).then_some(usage[9])
     };
-    let each: Option<Vec<_>> = pids.iter().map(|one| of(one.pid)).collect();
-    each.filter(|all| !all.is_empty())
-        .map(|all| all.iter().sum::<u64>() / 1024 / 1024)
+    added_mb(pids.iter().map(|one| of(one.pid)))
 }
 
 #[cfg(test)]
@@ -753,6 +765,20 @@ mod tests {
         let own = family(std::process::id());
         assert!(own[0].alive());
         assert!(memory_mb(&own).is_some_and(|all| all > 0));
+    }
+
+    #[test]
+    fn listing_processes_does_not_list_the_lister() {
+        let own = std::process::id();
+        let list = || {
+            let all = processes();
+            assert!(all.iter().any(|one| one.pid == own));
+            assert!(all.iter().all(|one| one.parent != own || one.name != "ps"));
+        };
+        std::thread::scope(|both| {
+            both.spawn(list);
+            both.spawn(list);
+        });
     }
 
     #[test]

@@ -17,6 +17,12 @@ pub use mac::*;
 #[cfg(windows)]
 pub use win::*;
 
+/// 各个进程占的字节，加起来是多少兆。一个进程也没有、有一个读不到、合计是 0，都是没量出来，不是占得少。
+fn added_mb(each: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    let each: Vec<u64> = each.into_iter().collect::<Option<_>>()?;
+    Some(each.iter().sum::<u64>() / 1024 / 1024).filter(|all| *all > 0)
+}
+
 /// 键盘上的一个键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -80,5 +86,19 @@ pub fn wait<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -
             return Err(format!("等了 {seconds} 秒，没等到：{what}"));
         }
         pause(30);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_counts_only_when_every_process_was_read() {
+        let mb = |all: u64| Some(all * 1024 * 1024);
+        assert_eq!(added_mb([mb(300), mb(500)]), Some(800));
+        assert_eq!(added_mb([mb(300), None]), None);
+        assert_eq!(added_mb([]), None);
+        assert_eq!(added_mb([Some(0), Some(0)]), None);
     }
 }

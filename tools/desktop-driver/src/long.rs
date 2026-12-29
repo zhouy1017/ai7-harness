@@ -183,7 +183,8 @@ const TIMES: usize = 12;
 fn settled(three: u64, mut read: impl FnMut() -> Option<u64>) -> Vec<Option<u64>> {
     let mut all = Vec::new();
     while all.len() < TIMES {
-        let one = read();
+        // 合计是 0 的也是没读到。
+        let one = read().filter(|&one| one > 0);
         all.push(one);
         if one.is_some_and(|one| judge_memory(three, one)) {
             break;
@@ -192,15 +193,14 @@ fn settled(three: u64, mut read: impl FnMut() -> Option<u64>) -> Vec<Option<u64>
     all
 }
 
-/// 最后一次真量到的。
+/// 最后量到的。最后一次没读到就是没能验证：前面还没回落，不等于最后也没有。
 fn last_read(all: &[Option<u64>]) -> Done<u64> {
-    let unread = || {
-        format!(
-            "{UNVERIFIED}量了 {} 次，一次也没有读到进程的内存",
-            all.len()
-        )
-    };
-    all.iter().rev().find_map(|one| *one).ok_or_else(unread)
+    let read = all.iter().flatten().count();
+    let unread = format!(
+        "{UNVERIFIED}量了 {} 次进程的内存，读到 {read} 次，最后一次没有读到",
+        all.len()
+    );
+    all.last().copied().flatten().ok_or(unread)
 }
 
 /// 换到第四本时应当回落。
@@ -533,13 +533,18 @@ mod tests {
         let mut some = [Some(900), None, Some(700)].into_iter();
         let read = settled(800, || some.next().unwrap());
         assert_eq!(read, [Some(900), None, Some(700)]);
-        // 最后几次没读到的，照前面真量到的算，不算回落。
-        let mut lost = [900].into_iter();
-        let read = settled(800, || lost.next());
-        assert_eq!((read.len(), last_read(&read)), (TIMES, Ok(900)));
-        // 一次也没读到，是没能验证。
-        let why = last_read(&settled(800, || None)).unwrap_err();
-        assert!(why.starts_with(UNVERIFIED), "{why}");
+        // 合计是 0 的一样作废，不是回落。
+        let mut zero = [Some(800), Some(0), Some(700)].into_iter();
+        let read = settled(800, || zero.next().unwrap());
+        assert_eq!(read, [Some(800), None, Some(700)]);
+        // 后来一直没读到、合计是 0，或者一次也没读到，都是没能验证，不判回落没回落。
+        for (first, later) in [(800, Some(0)), (900, None), (0, Some(0)), (0, None)] {
+            let mut first = [Some(first)].into_iter();
+            let read = settled(800, || first.next().unwrap_or(later));
+            assert_eq!(read.len(), TIMES);
+            let why = last_read(&read).unwrap_err();
+            assert!(why.starts_with(UNVERIFIED), "{why}");
+        }
         // 读不到的进程不当成 0 兆。
         assert_eq!(desk::memory_mb(&[]), None);
         let mut own = family(std::process::id());
