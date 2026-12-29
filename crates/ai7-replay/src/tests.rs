@@ -326,10 +326,10 @@ fn a_script_the_real_parser_would_read_differently_is_refused() {
     let player = player();
     for fault in [
         Fault::RateLimit {
-            wait_seconds: Some(601),
+            wait_seconds: Some(121),
         },
         Fault::WindowExhausted {
-            reset_after: Some(600),
+            reset_after: Some(120),
         },
         Fault::WindowExhausted {
             reset_after: Some(32 * 24 * 3600),

@@ -51,9 +51,15 @@ impl Served {
             Outcome::Refused(Refusal::Unknown { .. }) => {
                 stream(chunk(&self.partial.0, Value::Null))
             }
-            Outcome::Refused(Refusal::RateLimited { wait_seconds }) => {
-                refused(429, "rate_limit_exceeded", *wait_seconds)
-            }
+            Outcome::Refused(Refusal::RateLimited { wait_seconds }) => refused(
+                429,
+                if wait_seconds.is_some() {
+                    "rate_limit_exceeded"
+                } else {
+                    "slow_down"
+                },
+                *wait_seconds,
+            ),
             Outcome::Refused(Refusal::WindowExhausted { resets_at: Some(_) }) => {
                 refused(429, "rate_limit_exceeded", self.reset_after)
             }
@@ -83,13 +89,14 @@ impl Served {
         departure: Departure<'_, L>,
     ) -> io::Result<Arrived<'_, L>> {
         let address = self.reply(&request.model).serve()?;
-        request.endpoint = format!("http://{address}/v1");
+        request.endpoint = http::ConfirmedAddress::confirm(&format!("http://{address}/v1"))
+            .map_err(|_| io::Error::other("回放地址无效"))?;
         request.key = Secret::new("replay-no-key".into());
         request.format = Format::ChatCompletions;
         // 本机地址和固定的假密钥，只有网络组件起不来才会失败。
         let prepared =
             http::prepare(request).map_err(|error| io::Error::other(format!("{error:?}")))?;
-        Ok(prepared.send(departure).await)
+        Ok(prepared.send_lab(departure).await)
     }
 }
 

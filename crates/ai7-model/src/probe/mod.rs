@@ -13,7 +13,12 @@ pub use pool::{
     Cooling, Member, PoolError, PoolId, Recovery, RotationPool, RotationSetting, Same, Step,
     StopReason, Until,
 };
-pub use quota::{
-    Amount, AmountKind, QueryFailure, QuotaApi, QuotaReading, QuotaRequest, QuotaSnapshot,
-    ResetTime, Window, WindowSpan, WindowState, query_quota,
-};
+/// 查得的额度仅供设置页展示。调度、冷却和续做只接收真实拒单。
+pub mod display {
+    pub use super::quota::{
+        Amount, AmountKind, QueryFailure, QuotaApi, QuotaReading, QuotaRequest, QuotaSnapshot,
+        ResetTime, Window, WindowSpan, WindowState, query_quota,
+    };
+}
+#[cfg(any(test, feature = "lab-raw-cli"))]
+pub use display::*;

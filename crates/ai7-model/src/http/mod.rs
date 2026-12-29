@@ -30,10 +30,13 @@ pub use note::ErrorNote;
 
 use std::{fmt, time::Duration};
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
+use crate::send::{Arrived, Departure};
 use ai7_protocol::ids::RequestId;
+use ai7_runtime::guard::Departed;
 use reqwest::{
     Client, Url,
-    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT},
+    header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT},
     redirect, retry,
 };
 use serde::Deserialize;
@@ -42,8 +45,8 @@ use serde_json::{Value, json};
 use crate::{
     profile::{self, Endpoint, Header, Marker, Model, gateway},
     send::{
-        Arrived, Departure, Outcome, Refusal, RefusalText, Timeouts, Tokens, UnknownReason, Watch,
-        chars, unix_now,
+        Outcome, Refusal, RefusalText, Returned, Timeouts, Tokens, UnknownReason, Watch, chars,
+        unix_now,
     },
 };
 
@@ -127,8 +130,8 @@ pub fn served_by(endpoint: &str, domain: &str) -> bool {
 
 pub struct Request {
     pub format: Format,
-    /// 完整的接口地址，含路径。
-    pub endpoint: String,
+    /// 编辑确认的基础地址，格式规定的路径由 prepare 添加。
+    pub endpoint: ConfirmedAddress,
     pub key: Secret,
     /// 具体的模型名。用别名的话，应答报的名字对不上，会按结果不明处理。
     pub model: String,
@@ -163,12 +166,14 @@ pub enum NotSendable {
 
 /// 准备好的请求。先准备，再登记和取放行条，最后发。
 pub struct Prepared {
+    address: ConfirmedAddress,
     client: Client,
     request: reqwest::Request,
     /// 应答照它认。
     endpoint: &'static Endpoint,
     model: String,
     sent_chars: u64,
+    cache_session: bool,
     timeouts: Timeouts,
     /// 拒单原话里万一回显了密钥，要抹掉。
     key: Secret,
@@ -262,7 +267,9 @@ pub fn prepare_for(request: ProviderRequest) -> Result<Prepared, NotSendable> {
     let url = checked_url(&address).ok_or(NotSendable::BadAddress)?;
     let request = Request {
         format: request.format,
-        endpoint: address,
+        // 档案决定接口路径和模型段。自定义网关走 prepare，仍须核对完整的自定义前缀。
+        endpoint: ConfirmedAddress::confirm(&url.origin().ascii_serialization())
+            .map_err(|_| NotSendable::BadAddress)?,
         key: request.key,
         model: request.model,
         fixed: request.fixed,
@@ -274,10 +281,24 @@ pub fn prepare_for(request: ProviderRequest) -> Result<Prepared, NotSendable> {
     build(request, url, &plan)
 }
 
-/// 照完整地址准备。自定义网关走这里，用一份保守的默认；地址正好是某份档案的，照那份档案来，
-/// 给的会话编号也只在它要时才带。
-pub fn prepare(mut request: Request) -> Result<Prepared, NotSendable> {
-    let mut url = checked_url(&request.endpoint).ok_or(NotSendable::BadAddress)?;
+/// 网关根据已确认的基础地址和请求格式拼接路径。
+pub fn prepare(request: Request) -> Result<Prepared, NotSendable> {
+    let address = request
+        .endpoint
+        .endpoint(request.endpoint.as_str(), request.format, &request.model)
+        .map_err(|_| NotSendable::BadAddress)?;
+    prepare_at(request, &address)
+}
+
+/// 实验台的旧记录保存的是完整接口地址，不能重复追加路径。
+#[cfg(any(test, feature = "lab-raw-cli"))]
+pub fn prepare_lab(request: Request) -> Result<Prepared, NotSendable> {
+    let address = request.endpoint.as_str().to_owned();
+    prepare_at(request, &address)
+}
+
+fn prepare_at(mut request: Request, address: &str) -> Result<Prepared, NotSendable> {
+    let mut url = checked_url(address).ok_or(NotSendable::BadAddress)?;
     // 不带它，Gemini 回的不是事件流，钱花了却读不出。
     if request.format == Format::Gemini && url.query_pairs().all(|(name, _)| name != "alt") {
         url.query_pairs_mut().append_pair("alt", "sse");
@@ -339,11 +360,13 @@ fn build(request: Request, url: Url, plan: &Plan) -> Result<Prepared, NotSendabl
         .build()
         .map_err(|_| NotSendable::BadAddress)?;
     Ok(Prepared {
+        address: request.endpoint,
         client,
         request: built,
         endpoint: plan.endpoint,
         model: request.model,
         sent_chars: chars(&request.fixed) + chars(&request.text),
+        cache_session: plan.marker == Marker::Key,
         timeouts: request.timeouts,
         key: request.key,
     })
@@ -465,31 +488,139 @@ fn set(body: &mut Value, path: &str, value: Value) {
 }
 
 impl Prepared {
+    /// 实际请求的摘要，不含鉴权头。登记和出站前各核对一次。
+    pub fn digest(&self) -> ai7_protocol::work::keys::Digest {
+        let bytes = self
+            .request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .expect("已编码成 JSON");
+        ai7_store::digest::Digest::default()
+            .text(self.request.url().as_str())
+            .hash(bytes)
+            .done()
+            .into()
+    }
+
+    /// 编辑同意重发时只略去由本模块生成的随机缓存会话号。
+    /// 登记与出站核对仍使用完整的 digest。
+    pub fn consent_digest(&self) -> ai7_protocol::work::keys::Digest {
+        if !self.cache_session {
+            return self.digest();
+        }
+        let bytes = self
+            .request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .expect("已编码成 JSON");
+        let mut body: Value = serde_json::from_slice(bytes).expect("已编码成 JSON");
+        if let Some(obj) = body.as_object_mut()
+            && obj.remove("prompt_cache_key").is_some()
+        {
+            return ai7_store::digest::Digest::default()
+                .text(self.request.url().as_str())
+                .hash(&serde_json::to_vec(&body).expect("已编码成 JSON"))
+                .done()
+                .into();
+        }
+        self.digest()
+    }
+
+    pub fn address(&self) -> &ConfirmedAddress {
+        &self.address
+    }
+
+    pub fn matches(&self, line: &ai7_runtime::guard::Through) -> bool {
+        line.route.track == ai7_protocol::ops::settings::Track::Direct
+            && line.route.model == self.model
+            && match profile::at(
+                self.endpoint.format,
+                &self.model,
+                self.request.url().as_str(),
+            ) {
+                Some((profile, _)) => profile.id == line.route.provider,
+                None => profile::find(&line.route.provider).is_none(),
+            }
+    }
+
     /// 发出去，等到有结局为止。中途丢掉这个 future，盘上停在“可能已出站”。
-    pub async fn send<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+    pub async fn send(self, departure: Departed) -> Returned {
         self.send_noting(departure).await.0
     }
 
+    pub async fn send_noting(self, departure: Departed) -> (Returned, Noted) {
+        let through = departure.through();
+        if !self.matches(through) {
+            return (
+                Returned::new(
+                    departure,
+                    Outcome::unknown(UnknownReason::NotConnected),
+                    0,
+                    Duration::ZERO,
+                    Tokens::default(),
+                ),
+                Noted::default(),
+            );
+        }
+        let chars = self.sent_chars;
+        let (outcome, tokens, elapsed, aside) = self.once().await;
+        let note = aside
+            .note
+            .as_ref()
+            .map(|e| ai7_protocol::ops::tasks::ProviderNote {
+                status: Some(e.status),
+                code: e.code.clone(),
+                request: e.request_id.clone(),
+            });
+        let arrived = Returned::new(departure, outcome, chars, elapsed, tokens)
+            .heard(aside.first_content, note);
+        (
+            arrived,
+            Noted {
+                error: aside.note,
+                retry_after: aside.retry_after,
+                bad_request: aside.bad_request,
+                thinking_tokens: aside.thinking_tokens,
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn send_lab<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+        self.send_lab_noting(departure).await.0
+    }
+
     /// 同 [`Prepared::send`]，另外交出回执里没有的几样。
-    pub async fn send_noting<L>(self, departure: Departure<'_, L>) -> (Arrived<'_, L>, Noted) {
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn send_lab_noting<L>(self, departure: Departure<'_, L>) -> (Arrived<'_, L>, Noted) {
         let sent_chars = self.sent_chars;
-        let mut watch = Watch::start(self.timeouts);
-        let mut aside = Aside::default();
-        let (outcome, tokens) = self.exchange(&mut watch, &mut aside).await;
-        let tokens = Tokens {
-            internal_requests: Some(1),
-            ..tokens
-        };
+        let (outcome, tokens, elapsed, aside) = self.once().await;
         let arrived = departure
-            .arrive(outcome, sent_chars, watch.elapsed(), tokens)
+            .arrive(outcome, sent_chars, elapsed, tokens)
             .heard(aside.first_content, aside.refusal_text);
         let noted = Noted {
             error: aside.note,
+            retry_after: aside.retry_after,
+            bad_request: aside.bad_request,
             thinking_tokens: aside.thinking_tokens,
         };
         (arrived, noted)
     }
 
+    async fn once(self) -> (Outcome, Tokens, Duration, Aside) {
+        let mut watch = Watch::start(self.timeouts);
+        let mut aside = Aside::default();
+        let (outcome, tokens) = self.exchange(&mut watch, &mut aside).await;
+        (
+            outcome,
+            Tokens {
+                internal_requests: Some(1),
+                ..tokens
+            },
+            watch.elapsed(),
+            aside,
+        )
+    }
     async fn exchange(self, watch: &mut Watch, aside: &mut Aside) -> (Outcome, Tokens) {
         let nothing = |reason| (Outcome::unknown(reason), Tokens::default());
         let response = match watch.next(self.client.execute(self.request)).await {
@@ -501,11 +632,29 @@ impl Prepared {
         let status = response.status().as_u16();
         let request_id = note::request_id(response.headers(), &self.key);
         if status != 200 {
+            let (retry_after, date) = refusal::retry_after(response.headers(), unix_now());
+            aside.retry_after = retry_after;
+            let retry_after = if date && self.endpoint.base_url.is_empty() {
+                None
+            } else {
+                retry_after
+            };
             return match read_refusal(response, watch).await {
-                Ok((retry_after, body)) => {
+                Ok(body) => {
                     let mut said = String::from_utf8_lossy(&body).into_owned();
                     if !self.key.0.is_empty() {
                         said = said.replace(&self.key.0, "（密钥已抹掉）");
+                    }
+                    if status == 400 {
+                        let value: Value = serde_json::from_slice(&body).unwrap_or_default();
+                        let reason = value
+                            .pointer("/error/message")
+                            .or_else(|| value.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(&said);
+                        if !reason.is_empty() {
+                            aside.bad_request = Some(ai7_runtime::gate::text_digest(reason));
+                        }
                     }
                     aside.refusal_text = RefusalText::new(said);
                     let refusal = refusal::classify(
@@ -561,6 +710,9 @@ impl Prepared {
 /// 回执以外的。都可以落盘和进日志，拒单原话不行。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Noted {
+    /// 同类 400 错误的摘要，绝不保存原话。
+    pub bad_request: Option<ai7_protocol::work::keys::Digest>,
+    pub retry_after: Option<u64>,
     /// 认不出的报错留下的几样。
     pub error: Option<ErrorNote>,
     /// 服务商报的思考用量，已经算在输出里。没报、档案没写在哪的，留空。
@@ -570,6 +722,8 @@ pub struct Noted {
 /// 结局和用量之外，顺路记下的。
 #[derive(Default)]
 struct Aside {
+    bad_request: Option<ai7_protocol::work::keys::Digest>,
+    retry_after: Option<u64>,
     first_content: Option<Duration>,
     refusal_text: Option<RefusalText>,
     /// 流里那条报错的原文，只用来取原因码。
@@ -581,12 +735,7 @@ struct Aside {
 async fn read_refusal(
     mut response: reqwest::Response,
     watch: &mut Watch,
-) -> Result<(Option<u64>, Vec<u8>), UnknownReason> {
-    let retry_after = response
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse().ok());
+) -> Result<Vec<u8>, UnknownReason> {
     let mut body = Vec::new();
     while let Some(piece) = watch
         .next(response.chunk())
@@ -598,7 +747,7 @@ async fn read_refusal(
             return Err(UnknownReason::Malformed);
         }
     }
-    Ok((retry_after, body))
+    Ok(body)
 }
 
 /// 放正文的字段：没给就是没有；给了却不是字符串，跳过去会丢字，算读不懂。

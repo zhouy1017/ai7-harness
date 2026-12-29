@@ -4,9 +4,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
 use super::{Attempt, Outcome, Refusal};
 
 /// 每次真实尝试记一条，按 `attempt` 去重。
+#[cfg(any(test, feature = "lab-raw-cli"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UsageEntry {
     pub attempt: Attempt,
@@ -19,6 +21,7 @@ pub struct UsageEntry {
     pub tokens: Tokens,
 }
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ended {
@@ -44,6 +47,7 @@ pub struct Tokens {
     pub internal_requests: Option<u32>,
 }
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
 impl UsageEntry {
     pub(super) fn new(
         attempt: &Attempt,

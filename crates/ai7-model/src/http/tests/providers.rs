@@ -140,7 +140,7 @@ fn the_three_tried_providers_send_the_same_bytes_as_before() {
         ),
     ];
     for (format, endpoint, model, own, body) in cases {
-        let by_address = prepare(Request {
+        let by_address = prepare_lab(Request {
             model: model.into(),
             ..request(format, endpoint)
         });
@@ -401,7 +401,7 @@ fn only_a_provider_that_asks_gets_the_session() {
     }
     // 照完整地址发的一样：多给了也不带。
     let by_address = |endpoint: &str, session: Option<Session>| {
-        prepare(Request {
+        prepare_lab(Request {
             session,
             ..request(Format::ChatCompletions, endpoint)
         })
@@ -439,7 +439,7 @@ fn the_version_header_goes_to_those_who_document_it() {
         let id = text(&profile["id"]);
         let format = format_of(&endpoint["format"]);
         let by_profile = prepare_for(ask(id, format, "m-1")).unwrap();
-        let by_address = prepare(Request {
+        let by_address = prepare_lab(Request {
             session: Session::new("x-opencode-session", "session-1"),
             ..request(format, by_profile.request.url().as_str())
         });
@@ -480,7 +480,8 @@ fn a_similar_address_is_not_taken_for_a_provider() {
     // 照档案的话是 `max_completion_tokens`。
     let official = "https://api.openai.com/v1/chat/completions";
     let limit = |endpoint: &str| {
-        let prepared = prepare(request(Format::ChatCompletions, endpoint)).unwrap();
+        // 精确匹配的反例包含确认阶段就会被挡下的查询串，直接测底层地址识别。
+        let prepared = prepare_at(request(Format::ChatCompletions, official), endpoint).unwrap();
         sent_body(&prepared).contains("max_completion_tokens")
     };
     assert!(limit(official));
@@ -1054,4 +1055,76 @@ async fn a_list_with_page_numbers_is_read_to_the_end() {
     let broken = error(200, "", r#"{"output":{"models":[{"model":"a"}]}}"#);
     let (got, _) = fetch(vec![broken.into_bytes()]).await;
     assert_eq!(got, Err(ListFailure::Unreadable));
+}
+
+#[test]
+fn confirmation_covers_provider_origin_across_formats_and_models() {
+    let addr = |provider, format, model| {
+        prepare_for(ask(provider, format, model))
+            .unwrap()
+            .address()
+            .clone()
+    };
+    let chat = addr("openai", Format::ChatCompletions, "test-model");
+    assert_eq!(chat, addr("openai", Format::Responses, "test-model"));
+    assert_eq!(
+        addr("google-gemini", Format::Gemini, "first"),
+        addr("google-gemini", Format::Gemini, "second")
+    );
+    assert_ne!(chat, addr("google-gemini", Format::Gemini, "first"));
+}
+
+#[tokio::test]
+async fn dated_retry_after_uses_the_provider_clock_delay() {
+    let before = unix_now();
+    let (settled, noted) = receive_from(
+        ask("openai", Format::ChatCompletions, "test-model"),
+        error(
+            429,
+            "retry-after: Fri, 01 Jan 2100 00:00:00 GMT\r\n",
+            r#"{"error":{"code":"rate_limit_exceeded"}}"#,
+        ),
+    )
+    .await;
+    let seconds = noted.retry_after.unwrap();
+    assert!((before..=unix_now()).contains(&(4_102_444_800 - seconds)));
+    // 远超 31 天，仍能从头部读到秒数，但不能据它排程。
+    assert_eq!(settled.outcome, Outcome::Refused(window(None)));
+    let now = 4_102_444_800 - 30;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "retry-after",
+        "Fri, 01 Jan 2100 00:00:00 GMT".parse().unwrap(),
+    );
+    let (wait, is_date) = refusal::retry_after(&headers, now);
+    assert_eq!((wait, is_date), (Some(30), true));
+    let endpoint = profile::find("openai")
+        .unwrap()
+        .endpoint(Format::ChatCompletions)
+        .unwrap();
+    assert_eq!(
+        refusal::classify(
+            &endpoint.errors,
+            429,
+            wait,
+            br#"{"error":{"code":"rate_limit_exceeded"}}"#,
+            now
+        ),
+        limited(Some(30))
+    );
+}
+
+#[test]
+fn mistral_consent_ignores_only_session() {
+    let mut a = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    a.session_id = "one".into();
+    let a = prepare_for(a).unwrap();
+    let mut b = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    b.session_id = "two".into();
+    let b = prepare_for(b).unwrap();
+    assert_ne!(a.digest(), b.digest());
+    assert_eq!(a.consent_digest(), b.consent_digest());
+    let mut c = ask("mistral", Format::ChatCompletions, "mistral-large-4");
+    c.text.push('改');
+    assert_ne!(a.consent_digest(), prepare_for(c).unwrap().consent_digest());
 }
