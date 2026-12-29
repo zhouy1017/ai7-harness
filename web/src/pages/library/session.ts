@@ -16,12 +16,13 @@ import type { RestoredBackup } from "../../generated/RestoredBackup";
 import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { App } from "../../shell/app";
+import type { Button, Notice } from "../../shell/nextStep";
 import type { Shown } from "../../shell/operations";
 import { Store } from "../../shell/store";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
-import type { Session } from "../manuscript/session";
+import { type Session, tellOfCards, undone } from "../manuscript/session";
 
 type Work = Extract<
   OperationKind["name"],
@@ -334,10 +335,12 @@ export class PackageSession {
     return value.state === "ready" ? { from: value.epoch } : {};
   }
 
-  /** 换过库了：手里读过的重新核对，打开着的页放掉。 */
+  /** 换过库了：手里读过的重新核对，打开着的页放掉。做的途中又写了字的不放，留着和换上来的核对。 */
   #done(books: BookId[], restarting: boolean): void {
     this.app.swapped(restarting);
-    for (const id of books) this.app.release(id);
+    for (const id of books) {
+      if (!this.app.release(id)) this.app.session(id)!.swapped();
+    }
     this.app.cache.missed();
   }
 
@@ -360,71 +363,127 @@ export class PackageSession {
   }
 
   /**
-   * 把这些书打开着的页面放掉。有一本还有没存好的文字，就说出来，什么都不做；
+   * 把这些书打开着的页面放掉。有一本手里还有没落定的，就说出来，什么都不做；
    * 编辑在提示里定了怎么办，再叫 `then` 接着做。
    */
   #letGo(books: BookId[], then: () => void): boolean {
     const { app } = this;
-    const unsaved = books.flatMap((id) => {
-      const session = app.session(id);
-      return session?.unsaved ? [session] : [];
-    });
-    if (unsaved.length > 0) {
-      // 总库坏了时打不开书，也存不进去，不能叫编辑先存好。
-      if (app.operations.system.value?.data === "restore_only") {
-        this.#askUnsaved(unsaved, then);
-      } else {
-        const { title } = unsaved[0]!.book.value.info;
-        app.notice.set({
-          text: `《${title}》还有没存好的文字，现在什么都没有动。先打开它，等存好了再来。`,
-          buttons: [["知道了", () => app.notice.set(undefined)]],
-        });
-      }
-      return false;
+    const [first] = this.#holding(books);
+    if (!first) return books.every((id) => app.release(id));
+    // 总库坏了时打不开书，也存不进去，不能叫编辑先存好。
+    if (app.operations.system.value?.data === "restore_only") {
+      this.#askUnsaved(books, then);
+    } else {
+      const { title } = first.book.value.info;
+      app.notice.set({
+        text: `《${title}》还有没存好的文字、批注或还没做完的一步，现在什么都没有动。先打开它，等存好了再来。`,
+        buttons: [["知道了", () => app.notice.set(undefined)]],
+      });
     }
-    for (const id of books) app.release(id);
-    return true;
+    return false;
   }
 
-  /** 没存的字另存成文件，或者不要了，放掉那几页，接着做。 */
-  #askUnsaved(sessions: Session[], then: () => void): void {
+  /** 这些书里，现在放掉就会丢东西的。 */
+  #holding(books: readonly BookId[]): Session[] {
+    return books.flatMap((id) => {
+      const session = this.app.session(id);
+      return session?.holds ? [session] : [];
+    });
+  }
+
+  /**
+   * 手里没落定的都说清楚，编辑定了要不要才放掉那几页，接着做。他说的只算到问他的那一刻：
+   * 以后又变了的（`again`），照最新的重新问。
+   */
+  #askUnsaved(books: BookId[], then: () => void, again = false): void {
     const { app } = this;
+    const sessions = this.#holding(books);
+    // 等的这会儿都落定了，没有要问的了。
+    if (sessions.length === 0) return then();
+    const agreed = new Map(sessions.map((one) => [one, one.held]));
+    // 另存的文件里只有稿件的字。只剩批注时，另存帮不上忙。
+    const copying = sessions.filter(({ left }) => left);
+    const changed = (): boolean =>
+      this.#holding(books).some((one) => !agreed.has(one)) ||
+      [...agreed].some(([one, held]) => one.heldMore(held));
+    const askAgain = (): void => this.#askUnsaved(books, then, true);
     const close = (): void => app.notice.set(undefined);
+    let going = false;
     const go = async (save: boolean): Promise<void> => {
+      if (changed()) return askAgain();
       // 全部存成了文件才往下走。有一本没存成，什么都不丢，提示还在。
-      if (save) {
-        for (const session of sessions) {
-          if (!(await session.saveCopy())) return;
-        }
+      for (const session of save ? copying : []) {
+        // 等着存的时候点了“先不恢复”，或者换过服务进程、备份包没了的，不接着做。
+        if (!(await session.saveCopy()) || app.notice.value !== asked) return;
+      }
+      if (changed()) return askAgain();
+      app.notice.set({
+        text: "正在清掉这台电脑上记着的那一份，清完就恢复…",
+        buttons: [],
+      });
+      // 问话里都说清了，没记下来的也是编辑定的，下次打开不说是意外。
+      for (const session of sessions) session.closing();
+      const ids = sessions.map(({ book }) => book.value.id);
+      if (!(await app.discard(...ids))) {
+        if (changed()) return askAgain();
+        app.notice.set({
+          text: "你说不要的那些字，这台电脑上记着的那一份没有清掉，现在还没有恢复。请再点一次“确认恢复”。",
+          buttons: [["知道了", close]],
+        });
+        return;
       }
       close();
-      for (const session of sessions) {
-        if (!(await app.discard(session.book.value.id))) {
-          app.notice.set({
-            text: `《${session.book.value.info.title}》没存的字，这台电脑上记着的那一份没有清掉，现在还没有恢复。请再点一次“确认恢复”。`,
-            buttons: [["知道了", close]],
-          });
-          return;
-        }
-      }
-      // 问的途中换过服务进程的，备份包没了，从头选。
+      // 清的途中换过服务进程的，备份包没了，从头选。
       if (this.state.value.step.at === "confirm") then();
     };
+    /** 连点两下的，第二下不算。 */
+    const once = (save: boolean) => async (): Promise<void> => {
+      if (going) return;
+      going = true;
+      try {
+        await go(save);
+      } finally {
+        going = false;
+      }
+    };
     const which = sessions.map((session) => {
-      const { count } = session.left!;
+      const { count = 0, steps = [] } = session.left ?? {};
       const { title } = session.book.value.info;
-      return count > 0
-        ? `《${title}》有 ${count} 段还没保存。`
-        : `《${title}》刚才点的一步还没有做完。`;
+      const words = count > 0 ? `《${title}》有 ${count} 段还没保存。` : "";
+      const queued = steps.length > 0 ? `《${title}》${undone(steps)}。` : "";
+      return `${words}${queued}${tellOfCards(session)}`;
     });
-    app.notice.set({
-      text: `${which.join("")}现在打不开书，这些字存不进书库。恢复以前，要不要另存成文件？`,
+    const words = sessions.some(({ left }) => left && left.count > 0);
+    const queued = sessions.some(({ left }) => left && left.steps.length > 0);
+    const cards = sessions.some(
+      ({ halfWritten }) => halfWritten.written.length,
+    );
+    const lost = [
+      queued ? "没做完的，另存的文件里没有，恢复以后也不会再做。" : "",
+      !cards
+        ? ""
+        : copying.length > 0
+          ? "批注不在另存的文件里，恢复以后就没有了。"
+          : "批注恢复以后就没有了，要留的先抄到别处。",
+    ].join("");
+    const ask =
+      copying.length > 0
+        ? "恢复以前，要不要把稿件的文字另存成文件？"
+        : "还要不要恢复？";
+    const asked: Notice = {
+      text: `${again ? "刚才又有变化，还没有恢复。" : ""}${which.join("")}现在打不开书，这些存不进书库。${lost}${ask}`,
       buttons: [
-        ["另存成文件，再恢复", () => go(true)],
-        ["不要这些字，直接恢复", () => go(false)],
+        ...(copying.length > 0
+          ? [["另存成文件，再恢复", once(true)] satisfies Button]
+          : []),
+        [
+          words || cards ? "不要这些字，直接恢复" : "不做了，直接恢复",
+          once(false),
+        ],
         ["先不恢复", close],
       ],
-    });
+    };
+    app.notice.set(asked);
   }
 
   #close(): void {

@@ -96,6 +96,8 @@ export interface Adding {
 /** 写到一半的批注：各是怎么开头的，本机记得怎么样。 */
 export interface HalfWritten {
   written: string[];
+  /** 各写了什么，全的。 */
+  words: string[];
   kept: Kept;
 }
 
@@ -181,6 +183,8 @@ export class Model {
   readonly #withdrawn = new Set<string>();
   /** 服务说这个号早就收下过别的内容的。再交要换一个号，不然怎么交都不收。 */
   readonly #used = new Set<string>();
+  /** 换过的号，头一个是什么。 */
+  readonly #first = new Map<string, string>();
   #storing: Promise<unknown> = Promise.resolve();
   /** 正摆着的“上一步还没有做完”，和最早什么时候收。 */
   #told: Notice | undefined;
@@ -399,23 +403,36 @@ export class Model {
     const place = { position, text: "", whole: "", cell: false };
     if (!goesOn) this.#setAside(old, [place], id);
     const { value } = draft;
-    if (!value.trim() || value === start) return this.#forget([id]);
+    if (!isWritten({ value, start })) {
+      if (goesOn) this.#gaveUp(old);
+      return this.#forget([id]);
+    }
     this.#store(id, { ...draft, id: this.drafts.get(id)!.id! }, [place]);
   }
 
-  /** 卡片上写了一半的不要了。 */
-  drop(id: MarkId): void {
+  /** 卡片上写了一半的不要了。`stored` 是写的已经存成了，用不着了。 */
+  drop(id: MarkId, stored = false): void {
     const old = this.drafts.get(id);
+    if (!stored) this.#gaveUp(old);
     if (old?.sent) this.#withdrawn.add(old.id!);
     this.drafts.delete(id);
     this.#forget([id]);
     this.set({});
   }
 
-  /** 新加的那条写到了这里；空着是不要了。 */
-  write(adding: Pick<Adding, "kind" | "value"> | undefined): void {
+  /** 写着字的不要了，关窗口的问话不能把它说成存好的。交出去了的另记着一份，还算在手里。 */
+  #gaveUp(old: { value: string; start?: string } | undefined): void {
+    if (old && isWritten(old)) this.session.app.gaveUp();
+  }
+
+  /** 新加的那条写到了这里；空着是不要了，`stored` 是存成了。 */
+  write(
+    adding: Pick<Adding, "kind" | "value"> | undefined,
+    stored = false,
+  ): void {
     const old = this.adding.value;
     if (!adding) {
+      if (!stored) this.#gaveUp(old);
       if (old?.sent) this.#withdrawn.add(old.id);
       this.adding.set(undefined);
       return this.#forget([NEW]);
@@ -433,7 +450,10 @@ export class Model {
     if (old && !goesOn) {
       this.#setAside({ ...old, form: old.kind }, old.places, NEW);
     }
-    if (!value.trim()) return this.#forget([NEW]);
+    if (!value.trim()) {
+      if (goesOn) this.#gaveUp(old);
+      return this.#forget([NEW]);
+    }
     this.#store(NEW, { id, form: kind, value }, places);
   }
 
@@ -536,7 +556,7 @@ export class Model {
   heardNew(handed: Adding, done: boolean): void {
     const now = this.adding.value;
     const same = now?.value === handed.value && now.kind === handed.kind;
-    if (now && done && same) this.write(undefined);
+    if (now && done && same) this.write(undefined, true);
     else if (now && now.id === handed.id) {
       const id = this.#unusedOr(now.id);
       this.adding.set({ ...now, id, sent: false });
@@ -556,7 +576,10 @@ export class Model {
 
   /** 还是这个号；早就收下过别的内容的，换一个。 */
   #unusedOr<Id extends string>(id: Id): Id {
-    return this.#used.delete(id) ? randomId<Id>() : id;
+    if (!this.#used.delete(id)) return id;
+    const fresh = randomId<Id>();
+    this.#first.set(fresh, this.#first.get(id) ?? id);
+    return fresh;
   }
 
   /** 让出了位置的那一条有了回音：做成了就清掉，没做成的摆出来，写的字不丢。 */
@@ -668,7 +691,7 @@ export class Model {
     for (const one of this.#asides.values()) {
       if (!written.some((other) => other.includes(one))) written.push(one);
     }
-    return { written: written.map(beginning), kept: this.kept };
+    return { written: written.map(beginning), words: written, kept: this.kept };
   }
 
   /** 写到一半的，本机记得怎么样。 */
@@ -977,7 +1000,7 @@ export class Model {
         what,
         step: this.session.begin(
           verb === "accepted" ? "接受建议" : id ? "记下批注" : "处理批注",
-          { rewrites: verb === "accepted" },
+          { rewrites: verb === "accepted", of: this.#sameThing(id, what) },
         ),
       },
     );
@@ -1012,8 +1035,19 @@ export class Model {
         };
         return { name: "marks.add", params };
       },
-      { id, what, step: this.session.begin(id ? "记下批注" : "加标记") },
+      {
+        id,
+        what,
+        step: this.session.begin(id ? "记下批注" : "加标记", {
+          of: this.#sameThing(id, what),
+        }),
+      },
     );
+  }
+
+  /** 做的是哪一件事，见 `Step.of`：写了字的认那一条，换过号也还是它；没写字的看做了什么。 */
+  #sameThing(id: string | undefined, what: readonly string[]): string {
+    return id ? (this.#first.get(id) ?? id) : what.join("\n");
   }
 
   /** 这几处在要写的那一版稿件里的位置。后来又打的字还没交，不能算进去。 */

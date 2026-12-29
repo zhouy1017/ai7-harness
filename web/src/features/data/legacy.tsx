@@ -39,7 +39,8 @@ export function Legacy() {
   const slot = state.legacy;
   const busy = slot?.job.at === "busy";
   const { found, retry } = useFound(slot?.job.at);
-  const [folder, setFolder] = useState("");
+  const [folder, setTyped] = useState(session.folder);
+  const setFolder = (now: string): void => setTyped((session.folder = now));
 
   const preview = async (from: string): Promise<void> => {
     session.remember({ folder: from });

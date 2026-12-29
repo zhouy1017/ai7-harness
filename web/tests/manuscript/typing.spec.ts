@@ -161,6 +161,8 @@ test("撤销还没回来就去拆那一段，停下来问，字都在", async ({
   await expect(status(page)).toHaveText("没有存进去，草稿还在");
   await page.getByRole("button", { name: "一处一处选" }).click();
   await expect(notice(page).locator("dd").first()).toHaveText(FIRST);
+  // 同一处紧跟着的第二下算连点，页面不理：看过再点，鼠标先挪开。
+  await page.mouse.move(0, 0);
   await page.getByRole("button", { name: "把草稿也留下" }).click();
   expect((await same(page)).slice(1, 4)).toEqual([
     FIRST,
@@ -247,6 +249,7 @@ test("同一段两边都改了，停下来，一处一处选", async ({ page }) 
     `别处${FIRST}`,
     `${FIRST}我的接着`,
   ]);
+  await page.mouse.move(0, 0);
   await page.getByRole("button", { name: "用我的草稿" }).click();
   expect((await same(page))[1]).toBe(`${FIRST}我的接着`);
   await expect.poll(() => drafts(page)).toEqual([]);

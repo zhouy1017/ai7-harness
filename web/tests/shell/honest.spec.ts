@@ -166,6 +166,7 @@ test("说了不建了，那条提示和按钮一起收走，重建只多一本",
   await createThenDrop(page);
   await page.evaluate(() => window.fake.release("library.create_book"));
   await button(page, "不建了").click();
+  await button(page, "不要了，回书库").click();
   await expect(page.locator(".ai7-notice")).toBeHidden();
   await button(page, "新建一本书").click();
   await page.getByLabel("书名").fill("新书");
@@ -192,6 +193,7 @@ test("还在建就说不建了，随后断开：不摆会再建一次的按钮",
   await button(page, "建这本书").click();
   await expect.poll(() => asked(page, "library.create_book")).toBe(1);
   await button(page, "不建了").click();
+  await button(page, "不要了，回书库").click();
   await page.evaluate(() => window.fake.disconnect());
   await expect(alert(page)).toContainText("还不知道刚才那件事办成了没有");
   await expect(button(page, "查一下现在的情况")).toHaveCount(0);
