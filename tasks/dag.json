@@ -2620,7 +2620,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast documents:: -- score:: skills::",
       "card_path": "tasks/cards/T-415.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-416",
@@ -3064,6 +3064,9 @@
         "web/tests/settings/**",
         "web/tests/versions/**",
         "web/tests/marks/**",
+        "web/tests/library/**",
+        "web/tests/import/**",
+        "web/tests/keepalive/**",
         "web/src/pages/manuscript/session.ts",
         "web/src/features/data/**",
         "web/tests/data/**"
@@ -3075,7 +3078,7 @@
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/data tests/shell",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/import tests/data tests/shell tests/keepalive",
       "card_path": "tasks/cards/T-434.md",
       "status": "pending"
     },
