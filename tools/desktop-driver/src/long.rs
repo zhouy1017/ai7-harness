@@ -33,9 +33,9 @@ pub enum Place {
     End,
 }
 
-const ALL: [Place; 3] = [Place::Start, Place::Middle, Place::End];
-
 impl Place {
+    const ALL: [Self; 3] = [Self::Start, Self::Middle, Self::End];
+
     fn name(self) -> &'static str {
         match self {
             Self::Start => "开头",
@@ -65,27 +65,21 @@ fn limit(windows: bool, name: &str) -> f64 {
         .unwrap_or_else(|| panic!("budgets.json 里没有 {platform} 的 {name}"))
 }
 
-/// 按键到画出的预算，毫秒。
-fn budget(windows: bool) -> f64 {
-    limit(windows, "long.key_p95")
+/// 按键到画出的预算，毫秒。100 万字又全是短段的单列，只有 Windows 另定过（assumptions 第 147 条）。
+fn budget(windows: bool, book: &str) -> f64 {
+    let own = windows && book == SHORT_BIG;
+    limit(
+        windows,
+        if own {
+            "million_short.key_p95"
+        } else {
+            "long.key_p95"
+        },
+    )
 }
 
 /// 一轮按这么多下，量到的少于它的不算数。
 const PRESSES: usize = 60;
-
-/// R2 实测时超了预算的格子，都在 100 万字短段稿上。单列，不和别的混在一起。
-fn over(windows: bool) -> &'static [Place] {
-    if windows {
-        &[Place::Start]
-    } else {
-        &[Place::Start, Place::Middle]
-    }
-}
-
-fn within(windows: bool) -> Vec<Place> {
-    let over = over(windows);
-    ALL.into_iter().filter(|one| !over.contains(one)).collect()
-}
 
 /// 一轮量到的 95% 和次数。
 type Round = (f64, usize);
@@ -152,6 +146,8 @@ enum Step {
     Work,
     /// 记一次整组进程。
     Measure,
+    /// 刚换到第四本，等放掉的那本真的还回来，见 `settled`。
+    Settle,
     Close,
 }
 
@@ -173,9 +169,22 @@ fn memory_steps(big: &'static str) -> [Step; 16] {
         Step::Switch(OTHERS[1]),
         Step::Measure,
         Step::Switch(OTHERS[2]),
-        Step::Measure,
+        Step::Settle,
         Step::Close,
     ]
+}
+
+/// 换到第四本以后隔几秒量一次，最多量几次：一共最多等 60 秒。
+const EVERY_S: u64 = 5;
+const TIMES: usize = 12;
+
+/// 放掉一本书，浏览器内核过一会儿才还内存。一次一次量，到比 `three` 少了为止，返回量到的每一次。
+fn settled(three: u64, mut read: impl FnMut() -> u64) -> Vec<u64> {
+    let mut all = Vec::new();
+    while all.len() < TIMES && all.last().is_none_or(|&last| !judge_memory(three, last)) {
+        all.push(read());
+    }
+    all
 }
 
 /// 换到第四本时应当回落。
@@ -184,21 +193,17 @@ fn judge_memory(three: u64, four: u64) -> bool {
 }
 
 pub fn run(bench: &mut Bench) {
-    let windows = cfg!(windows);
-    bench.check(1, "按键：长段 100 万字", |bench| {
-        judge(&typed(bench, LONG_BIG, &ALL)?, budget(windows))
+    bench.check_timed(1, "按键：长段 100 万字", |bench| {
+        keys(bench, LONG_BIG, &Place::ALL)
     });
-    bench.check(
-        1,
-        "按键：短段 100 万字中预算内的几格",
-        |bench| judge(&typed(bench, SHORT_BIG, &within(windows))?, budget(windows)),
-    );
-    bench.check(1, "超预算格子：短段 100 万字开头", |bench| {
-        judge(&typed(bench, SHORT_BIG, &[Place::Start])?, budget(windows))
+    bench.check_timed(1, "按键：短段 100 万字开头", |bench| {
+        keys(bench, SHORT_BIG, &[Place::Start])
     });
-    #[cfg(target_os = "macos")]
-    bench.check(1, "超预算格子：短段 100 万字中间", |bench| {
-        judge(&typed(bench, SHORT_BIG, &[Place::Middle])?, budget(windows))
+    bench.check_timed(1, "按键：短段 100 万字中间", |bench| {
+        keys(bench, SHORT_BIG, &[Place::Middle])
+    });
+    bench.check_timed(1, "按键：短段 100 万字末尾", |bench| {
+        keys(bench, SHORT_BIG, &[Place::End])
     });
     bench.check(
         1,
@@ -210,8 +215,12 @@ pub fn run(bench: &mut Bench) {
         "内存：短段 100 万字打开、打字滚动、换书",
         |bench| memory(bench, SHORT_BIG),
     );
-    bench.check(1, "打开：10 万字和 100 万字，头一次和再打开", opening);
+    bench.check_timed(1, "打开：10 万字和 100 万字，头一次和再打开", opening);
     bench.check(1, "位置：100 万字稿末尾，重开还是那一行", position);
+}
+
+fn keys(bench: &Bench, book: &str, places: &[Place]) -> Done<String> {
+    judge(&typed(bench, book, places)?, budget(cfg!(windows), book))
 }
 
 /// 在这几处各按 60 下，三轮。返回每一处每一轮的 95% 和量到的次数。
@@ -384,6 +393,7 @@ fn walk(steps: &[Step], mut perform: impl FnMut(Step) -> Done<Option<u64>>) -> D
 fn memory(bench: &Bench, big: &'static str) -> Done<String> {
     let (portable, _) = bench.portable(big)?;
     let mut running = None;
+    let (mut last, mut waited) = (0, Vec::new());
     let read = walk(&memory_steps(big), |step| {
         match step {
             Step::Add(books) => {
@@ -410,8 +420,13 @@ fn memory(bench: &Bench, big: &'static str) -> Done<String> {
             }
             Step::Measure => {
                 let (app, _) = running.as_ref().ok_or("软件没有开着")?;
-                pause(5000);
-                return Ok(Some(desk::memory_mb(&family(app.pid()))));
+                last = memory_later(app);
+                return Ok(Some(last));
+            }
+            Step::Settle => {
+                let (app, _) = running.as_ref().ok_or("软件没有开着")?;
+                waited = settled(last, || memory_later(app));
+                return Ok(waited.last().copied());
             }
         }
         Ok(None)
@@ -420,13 +435,19 @@ fn memory(bench: &Bench, big: &'static str) -> Done<String> {
         return Err(format!("应当记下四个数，记下的是 {read:?}"));
     };
     let said = format!(
-        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB。预算怎么定要问 Owner"
+        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB（每 {EVERY_S} 秒量一次，等了 {} 秒：{waited:?}）。预算怎么定要问 Owner",
+        waited.len() as u64 * EVERY_S
     );
     if judge_memory(three, four) {
         Ok(said)
     } else {
         Err(format!("换到第四本没有回落。{said}"))
     }
+}
+
+fn memory_later(app: &App) -> u64 {
+    pause(EVERY_S * 1000);
+    desk::memory_mb(&family(app.pid()))
 }
 
 /// 打几十个字，再往下滚一段。
@@ -464,13 +485,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_three_cells_over_budget_are_listed_apart() {
-        assert_eq!(over(true), [Place::Start]);
-        assert_eq!(over(false), [Place::Start, Place::Middle]);
-        assert_eq!(over(true).len() + over(false).len(), 3);
-        assert_eq!(within(true), [Place::Middle, Place::End]);
-        assert_eq!(within(false), [Place::End]);
-        assert_eq!((budget(true), budget(false)), (12.0, 16.7));
+    fn only_the_million_character_book_of_short_paragraphs_has_its_own_budget() {
+        assert_eq!(budget(true, SHORT_BIG), 25.0);
+        for book in [LONG_BIG, SHORT_SMALL, LONG_SMALL] {
+            assert_eq!(budget(true, book), 12.0, "{book}");
+        }
+        assert_eq!(budget(false, SHORT_BIG), 16.7);
+        assert_eq!(budget(false, LONG_BIG), 16.7);
+    }
+
+    #[test]
+    fn memory_is_read_until_it_falls_or_a_minute_is_over() {
+        let mut falls = [900, 850, 700, 600].into_iter();
+        assert_eq!(settled(800, || falls.next().unwrap()), [900, 850, 700]);
+        assert_eq!(settled(800, || 799), [799]);
+        let never = settled(800, || 800);
+        assert_eq!(never.len() as u64 * EVERY_S, 60);
+        assert!(!judge_memory(800, never[TIMES - 1]));
     }
 
     #[test]
@@ -499,7 +530,7 @@ mod tests {
 
     #[test]
     fn typing_places_stay_inside_the_book() {
-        assert_eq!(ALL.map(|one| one.paragraph(2641)), [0, 1320, 2639]);
+        assert_eq!(Place::ALL.map(|one| one.paragraph(2641)), [0, 1320, 2639]);
     }
 
     #[test]
@@ -543,7 +574,7 @@ mod tests {
                         held.insert(book);
                     }
                     Step::Work | Step::Close => {}
-                    Step::Measure => read.push(held.clone()),
+                    Step::Measure | Step::Settle => read.push(held.clone()),
                 }
             }
             let long = BTreeSet::from([big]);
@@ -558,7 +589,7 @@ mod tests {
     fn a_step_that_fails_midway_leaves_the_numbers_already_read() {
         let mut measured = [512, 640].into_iter();
         let why = walk(&memory_steps(LONG_BIG), |step| match step {
-            Step::Measure => Ok(measured.next()),
+            Step::Measure | Step::Settle => Ok(measured.next()),
             Step::Switch(_) => Err("换不过去".to_owned()),
             _ => Ok(None),
         })

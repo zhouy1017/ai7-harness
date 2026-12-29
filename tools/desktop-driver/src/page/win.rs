@@ -63,6 +63,11 @@ impl Page {
         })
         .map_err(|_| format!("等了 30 秒，没接上页面的调试口：{refused}"))?;
         let mut page = Self { stream, next: 0 };
+        // 早接上的，看到的还是空白页或者没画的页：观察员装进去，软件的页面一来就没了。
+        wait("软件的页面", 30, || {
+            let shown = "document.getElementById('app')?.childElementCount > 0";
+            (page.eval(shown).ok()? == true).then_some(())
+        })?;
         // 接上的那一刻页面可能正在换，换的途中算不了。
         wait("页面算得了东西", 10, || page.eval(LISTEN).ok())?;
         Ok(page)
