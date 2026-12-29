@@ -39,24 +39,26 @@ interface Props {
   onClose: () => void;
 }
 
-const about = (task: TaskSummary) => `${task.title} · 《${task.book_title}》`;
+export const about = (task: TaskSummary) =>
+  `${task.title} · 《${task.book_title}》`;
 
 const ready = (state: string) => state === "ready";
 
-function useOnline(): boolean {
+export function useOnline(): boolean {
   return ready(useStore(useApp().link).state);
 }
 
 /**
  * 在已有的任务上改的几个框用的：重发哪几次、换还没做的哪几步、取消的是什么样的任务，都是照读到的定的。
  * 换过书库的，头一次点只说清楚（见 `useSameLibrary`）；`read` 那几份在换上来的书库里重新读过，编辑照着
- * 再认一次，`ready` 才是真。认的是看着的 `seen`，变了要重新认。`now` 是换过以后任务的样子还能不能办。
+ * 再认一次，`ready` 才是真。认的是看着的 `seen`，变了要重新认。`version` 是任务现在什么样，给了的，开着的时候
+ * 任务变了也要再认。
  */
-function useLookedAgain(
+export function useLookedAgain(
   read: readonly Reading<unknown>[],
   not: string,
   still: string,
-  seen = "",
+  { seen = "", version = "" } = {},
 ) {
   const app = useApp();
   const { same, why, swapped } = useSameLibrary(
@@ -84,20 +86,22 @@ function useLookedAgain(
     if (library !== opened && !unsettled) app.cache.restarted();
   }, [library, unsettled]);
   const [agreedTo, setAgreedTo] = useState<string>();
-  const now = `${library} ${seen}`;
+  const [before] = useState(version);
+  const changed = version !== before;
+  const now = `${library} ${version} ${seen}`;
   const agreed = agreedTo === now;
   return {
     same,
     /** 换过书库了，下一次点先说清楚、不交。 */
     moved: library !== opened,
     swapped,
-    ready: reread && (!swapped || agreed),
+    ready: reread && ((!swapped && !changed) || agreed),
     /** 换没换过的话，和要重新认的那一勾。 */
     asks: (
       <>
         {why && <p role="alert">{why}</p>}
         {!reread && <p>中间换过书库，照现在的重新读过才能定。</p>}
-        {swapped && (
+        {(swapped || changed) && (
           <label>
             <input
               type="checkbox"
@@ -107,7 +111,8 @@ function useLookedAgain(
                 setAgreedTo(event.currentTarget.checked ? now : undefined)
               }
             />{" "}
-            中间换过书库，上面写的是现在的。我重新看过了，{still}
+            {swapped ? "中间换过书库" : "任务刚才变了"}
+            ，上面写的是现在的。我重新看过了，{still}
           </label>
         )}
       </>
@@ -115,7 +120,7 @@ function useLookedAgain(
   };
 }
 
-const detailOf = ({ book, task }: TaskSummary) =>
+export const detailOf = ({ book, task }: TaskSummary) =>
   ({ name: "tasks.one", params: { book, task } }) as const;
 
 export function CancelDialog({
@@ -208,7 +213,7 @@ export function ResendDialog({
     [useRead(op)],
     "没有重发",
     "同意重发",
-    `${starts.drops(...listed)} ${listed.join()}`,
+    { seen: `${starts.drops(...listed)} ${listed.join()}` },
   );
   /** 不是头一次看着就能定的，另外勾一次。换过书库的，那一勾在 `asks` 里。 */
   const asksMore = !moved && (grown > 0 || dropped);
@@ -409,7 +414,7 @@ export function SwitchDialog({
     [settings, providers, detail],
     "没有换模型",
     "还是改用它",
-    `${done}/${total} ${chosen}`,
+    { seen: `${done}/${total} ${chosen}` },
   );
   const gone = swapped && !current.actions.includes("switch_route");
   return (
@@ -417,7 +422,10 @@ export function SwitchDialog({
       <p>{about(task)}</p>
       <p>
         {total === null ? "还没做完的部分" : `还没做的 ${total - done} 步`}
-        换成下面选的模型。只管这一个任务，已经做好的不重做，不改设置里的三档。
+        换成下面选的模型。只管这一个任务，
+        {current.why?.kind === "restored"
+          ? "不改设置里的三档。它是从备份恢复的，接着做的时候，备份以后做过的可能会重新发送，再算一次钱。"
+          : "已经做好的不重做，不改设置里的三档。"}
       </p>
       {gone && <p>它现在是“{stateWords(current)}”，现在换不了模型。</p>}
       {settings.error && <ReadFailed op={settingsOp} error={settings.error} />}

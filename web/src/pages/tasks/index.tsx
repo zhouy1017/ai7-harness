@@ -26,6 +26,7 @@ import {
   SwitchDialog,
 } from "./dialogs";
 import { type Listing, pageOf, usePaged } from "./paged";
+import { useAskRestored } from "./restored";
 import { Row } from "./row";
 import { BOOKS, BookUsage } from "./usage";
 import { GROUPS } from "./words";
@@ -81,6 +82,7 @@ export function Page() {
   useEffect(() => () => clearTimeout(settled.current), []);
   const sure = useSureWrite();
   const starts = useStarts();
+  const goingOn = useAskRestored();
   const page = useRef<HTMLDivElement>(null);
 
   const rowsOf = (group: TaskGroup): readonly TaskSummary[] => {
@@ -300,8 +302,14 @@ export function Page() {
   const act = (task: TaskSummary, action: TaskAction) => {
     switch (action) {
       case "continue":
-        return void change(task, { kind: "continue" });
-      case "continue_now":
+      case "continue_now": {
+        const one: TaskChange =
+          action === "continue"
+            ? { kind: action }
+            : { kind: action, plan: task.plan!.plan };
+        const wanted = { book: task.book, task: task.task, read: task };
+        return goingOn.ask(wanted, () => change(task, one));
+      }
       case "cancel_plan":
       case "restore_plan":
         return void change(task, { kind: action, plan: task.plan!.plan });
@@ -390,6 +398,7 @@ export function Page() {
         );
       })}
       <BookUsage />
+      {goingOn.box}
       {asking?.what === "cancel" && (
         <CancelDialog
           task={asking.task}

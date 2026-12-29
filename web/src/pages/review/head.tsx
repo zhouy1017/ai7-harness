@@ -15,6 +15,7 @@ import {
   TASK_ACTIONS,
 } from "../../features/why/words";
 import type { Session } from "../manuscript/session";
+import { useAskRestored } from "../tasks/restored";
 import { useSameLibrary } from "../tasks/starts";
 import { timeOf } from "../versions/state";
 import type { Act } from "./act";
@@ -215,10 +216,13 @@ function Running({
       () => setSure(false),
     );
   };
+  const goingOn = useAskRestored();
+  const goOn = (kind: "continue" | "continue_now") =>
+    goingOn.ask({ book, task: id, read: task }, () => change(kind));
   const toTasks = () => app.go({ page: "tasks", task: id });
   const DO: Record<TaskAction, () => void> = {
-    continue: () => change("continue"),
-    continue_now: () => change("continue_now"),
+    continue: () => goOn("continue"),
+    continue_now: () => goOn("continue_now"),
     cancel_plan: () => change("cancel_plan"),
     restore_plan: () => change("restore_plan"),
     cancel: () => setSure(true),
@@ -284,6 +288,7 @@ function Running({
           </button>
         ))}
       </div>
+      {goingOn.box}
       {sure && (
         <Cancel
           busy={act.state !== "idle"}

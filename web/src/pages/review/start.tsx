@@ -20,6 +20,7 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
+import { continueWords, useAskRestored } from "../tasks/restored";
 import {
   Blocked,
   jobOf,
@@ -506,38 +507,46 @@ function ResumeTask({
 }) {
   const task = useLatest(read);
   const plan = task.plan?.plan;
+  const goingOn = useAskRestored();
   const change = task.actions.includes("continue")
     ? ({ kind: "continue" } as const)
     : task.actions.includes("continue_now") && plan
       ? ({ kind: "continue_now", plan } as const)
       : undefined;
-  if (!change) return <>{none}</>;
+  // 问着的时候任务变了，框还要在：由它说清楚。
+  if (!change) {
+    return (
+      <>
+        {none}
+        {goingOn.box}
+      </>
+    );
+  }
+  const go = () =>
+    act.run(
+      {
+        name: "tasks.change",
+        params: { manuscript: task.manuscript, task: task.task, change },
+      },
+      () => {
+        close();
+        session.say("接着审了。");
+      },
+    );
   return (
     <>
-      <p>接着做停下的那一次，做完的不重做。</p>
+      <p>{continueWords(task)}</p>
       <button
         type="button"
         class="primary"
         disabled={act.state !== "idle"}
         onClick={() =>
-          act.run(
-            {
-              name: "tasks.change",
-              params: {
-                manuscript: task.manuscript,
-                task: task.task,
-                change,
-              },
-            },
-            () => {
-              close();
-              session.say("接着审了。");
-            },
-          )
+          goingOn.ask({ book: task.book, task: task.task, read: task }, go)
         }
       >
         {TASK_ACTIONS[change.kind]}
       </button>
+      {goingOn.box}
     </>
   );
 }

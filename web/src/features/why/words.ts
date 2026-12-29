@@ -131,8 +131,8 @@ const GAPS: Record<
     action: "在新的一稿上重新开始。",
   },
   restored: {
-    what: "这份是从备份恢复的，不知道当时做到了哪里。",
-    action: "看看已经有的结果，缺的再补查。",
+    what: "这份是从备份恢复的，备份以后又做过什么，看不出来。",
+    action: "接着做，备份以后做过的可能会重新发送，再算一次钱。",
   },
   foreign_text: {
     what: "这一步读过从外面来的文字，不让它接着发送或者改动稿件。",
@@ -226,7 +226,7 @@ const STOPPED: Record<PlanStopped, Words> = {
   nothing_left: { what: "没有还要做的了。", action: "看结果就行。" },
   restored: {
     what: "这份是从备份恢复的，原来排好的继续停掉了。",
-    action: "看看任务，还要做就点继续。",
+    action: "接着做，备份以后做过的可能会重新发送，再算一次钱。",
   },
 };
 

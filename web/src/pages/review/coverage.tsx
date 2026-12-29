@@ -19,6 +19,7 @@ import {
   statesOf,
   titlesOf,
 } from "./data";
+import { useAskRestored } from "../tasks/restored";
 import { Row } from "./overview";
 import { doubted, type Got, inHand, type List, useGot, useList } from "./reads";
 import { Say } from "./say";
@@ -60,6 +61,7 @@ export function CoverageTab({
     name: "coverage.gaps",
     params: { manuscript, task: null, states: [], after: null },
   });
+  const goingOn = useAskRestored();
   const read = inHand(gaps);
   const titles = titlesOf(chapters);
   const items = read?.value.items ?? [];
@@ -74,6 +76,7 @@ export function CoverageTab({
       findings={findings}
       act={act}
       open={open}
+      ask={goingOn.ask}
       shown={opened.has(keyOf(gap))}
       onShow={() => {
         const next = new Set(opened);
@@ -100,6 +103,7 @@ export function CoverageTab({
     gaps.state === "sure" && whole.state === "sure" && rest.length === 0;
   return (
     <div>
+      {goingOn.box}
       <section class="ai7-panel" aria-label="查到了哪里">
         <Say got={whole} of="whole" />
         {value && (
@@ -238,6 +242,7 @@ function Gap({
   findings,
   act,
   open,
+  ask,
   shown,
   onShow,
   place,
@@ -248,6 +253,8 @@ function Gap({
   findings: Got<List<Finding>>;
   act: Act;
   open: (preset: Preset) => void;
+  /** 接着做以前，要不要先问一句。 */
+  ask: ReturnType<typeof useAskRestored>["ask"];
   shown: boolean;
   onShow: () => void;
   place: (gap: CoverageGap) => Promise<void>;
@@ -265,15 +272,18 @@ function Gap({
       states: [state],
     });
   const next = {
-    continue: () =>
-      gap.task &&
-      act.run(
-        {
-          name: "tasks.change",
-          params: { manuscript, task: gap.task, change: { kind: "continue" } },
-        },
-        () => session.say("接着审了。"),
-      ),
+    continue: () => {
+      const { task } = gap;
+      if (!task) return;
+      const change = { kind: "continue" } as const;
+      const params = { manuscript, task, change };
+      // 缺口自己说不出任务是不是恢复回来的，先读任务。
+      ask({ book, task }, () =>
+        act.run({ name: "tasks.change", params }, () =>
+          session.say("接着审了。"),
+        ),
+      );
+    },
     fill: () => fill(gap.state),
     fill_low: () => fill("low"),
     place: () => void place(gap),
