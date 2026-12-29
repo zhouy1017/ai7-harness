@@ -56,7 +56,23 @@ pub fn rewrite_comments(
 }
 
 fn splice(old: &Draft, wanted: &BTreeSet<String>, reply: &mut PreparedDraft) {
-    let spliced = calc::splice(&old.body, wanted, &reply.draft.body.sections);
+    let mut spliced = calc::splice(&old.body, wanted, &reply.draft.body.sections);
+    // 旧版把提示放进标题。只清理重写后从旧稿继承的前缀，不动编辑定稿和新标题。
+    for section in &mut spliced.body.sections {
+        if !spliced.rewritten.contains(&section.key)
+            || reply.draft.body.sections.iter().any(|s| {
+                s.key == section.key && s.title.as_ref().is_some_and(|t| !t.trim().is_empty())
+            })
+        {
+            continue;
+        }
+        if let Some(title) = section.title.as_deref()
+            && let Some(rest) = title.strip_prefix("沿用旧稿结论，未复核")
+            && (rest.is_empty() || rest.starts_with(' '))
+        {
+            section.title = (!rest.trim().is_empty()).then(|| rest.trim_start().to_owned());
+        }
+    }
     reply.retained = old
         .body
         .sections

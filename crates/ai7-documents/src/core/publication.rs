@@ -299,6 +299,20 @@ fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
         .filter_map(|r| r.slice(text).ok())
         .find(|line| {
             let s = line.split_whitespace().collect::<String>();
+            // 明列的四种结论要逐一对上。普通否定句只说明目前不能推荐。
+            let statement = s.trim_end_matches(['。', '！', '!', '.', '”', '」']);
+            let stated = statement.split_once("结论").map_or(statement, |(_, tail)| {
+                tail.trim_start_matches(['为', '是', '：', ':', '“', '「'])
+            });
+            if let Some(choice) = match stated {
+                "暂缓" => Some(Conclusion::Postpone),
+                "不推荐" => Some(Conclusion::Decline),
+                "修改后再议" => Some(Conclusion::ReviseFirst),
+                "推荐出版" => Some(Conclusion::Recommend),
+                _ => None,
+            } {
+                return expected != Some(choice);
+            }
             let negative = [
                 "不能推荐",
                 "不推荐",
@@ -339,4 +353,27 @@ pub fn publish_itemized(
     }
     let (draft, stats) = itemized_report(title, findings);
     Ok((finish(write, started, &draft, None, now)?, stats))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conclusion::*, contradiction};
+
+    #[test]
+    fn review_distinguishes_stated_conclusions_from_negation() {
+        for (text, expected) in [
+            ("结论为推荐本书出版。", Recommend),
+            ("结论为修改后再议。", ReviseFirst),
+            ("结论为暂缓。", Postpone),
+            ("结论为不推荐。", Decline),
+        ] {
+            for actual in [Recommend, ReviseFirst, Postpone, Decline] {
+                assert_eq!(
+                    contradiction(text, Some(actual)).is_some(),
+                    actual != expected
+                );
+            }
+        }
+        assert!(contradiction("目前不能推荐出版。", Some(ReviseFirst)).is_none());
+    }
 }

@@ -56,7 +56,12 @@ pub(super) fn stamp(
     };
     let mut record: serde_json::Value = serde_json::json!({"documents":{}});
     // checks 的主键没有文档号。同一稿件、相同正文可能属于多版。
-    let mut query=write.prepare("SELECT report FROM checks WHERE digest=ai7_digest(?1) AND version=?2 AND json_type(report,'$.documents')='object'").map_err(unreadable)?;
+    let mut query = write
+        .prepare(
+            "SELECT report FROM checks
+         WHERE digest=ai7_digest(?1) AND version=?2 AND json_type(report,'$.documents')='object'",
+        )
+        .map_err(unreadable)?;
     let rows = query
         .query_map(params![body, version.to_string()], |r| {
             r.get::<_, String>(0)

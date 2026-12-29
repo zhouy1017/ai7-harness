@@ -829,90 +829,90 @@ fn document_window_full_step_and_checkpoint() {
         work::order::{GapWhy, WorkKind},
     };
     with_writer(|writer, b| {
-        let (manuscript,id)=writer.transaction(|w| {
-        let d=DocumentId::random();
-        let t=TaskId::random();
-        order(w, d, t, "one", 0, "running")?;
-        let manuscript = ManuscriptId::random();
-        w.execute(
-            "INSERT INTO manuscripts(id,book) VALUES(?1,?2)",
-            params![manuscript.to_string(), b.to_string()],
-        )
-        .map_err(not_written)?;
-        let unit = Unit::Volume {
-            first: None,
-            last: None,
-            texts: &[],
-        };
-        super::register_volumes(w, manuscript, t, &[unit], &GapWhy::NoModel {})?;
-        let count =
-            |w: &Write<'_>, sql: &str| w.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap();
-        let gap = "SELECT count(*) FROM coverage WHERE state='unchecked' AND why IS NOT NULL";
-        assert_eq!(count(w, gap), 1);
-        let full = format!("{t}/one/look/0");
-        w.execute("INSERT INTO run_steps(id,task,order_key,step,place,op,state) VALUES(?1,?2,'one','look',0,'scan','running')",params![full,t.to_string()]).map_err(not_written)?;
-        let mut batch = Batch {
-            task: t,
-            step: "look".into(),
-            work: WorkKind::Scan,
-            model: None,
-            version: VersionId::random(),
-            findings: vec![NewFinding {
-                category: FindingCategory::Typo,
-                seen: None,
-                near: None,
-                related: vec![],
-                reason: "合成".into(),
-                fix: None,
-                basis: None,
-                standard: None,
-                sureness: Sureness::Likely,
-                inferred: false,
-                mechanical: false,
-                loose: false,
-                replaces: None,
-            }],
-        };
-        let checked = [Covered {
-            stage: CoverageStage::CrossCheck,
-            unit,
-            state: CoverageState::Checked,
-            why: None,
-        }];
-        assert!(super::commit_window(w, manuscript, &batch, &checked, |_, _| Ok(())).is_err());
-        batch.step = full;
-        w.execute_batch("SAVEPOINT window_test")
-            .map_err(not_written)?;
-        let result = super::commit_window(w, manuscript, &batch, &checked, |w, ids| {
-            assert_eq!(ids.len(), 1);
-            assert_eq!(count(w, "SELECT count(*) FROM findings"), 1);
-            assert_eq!(count(w, gap), 0);
-            Err(ai7_manuscript::record::refused("存盘失败"))
-        });
-        assert!(result.is_err());
-        w.execute_batch("ROLLBACK TO window_test; RELEASE window_test")
-            .map_err(not_written)?;
-        assert_eq!(count(w, "SELECT count(*) FROM findings"), 0);
-        assert_eq!(count(w, gap), 1);
-        let ids = super::commit_window(w, manuscript, &batch, &checked, |w, _| {
+        let (manuscript, id) = writer.transaction(|w| {
+            let d=DocumentId::random();
+            let t=TaskId::random();
+            order(w, d, t, "one", 0, "running")?;
+            let manuscript = ManuscriptId::random();
             w.execute(
-                "UPDATE run_steps SET state='done' WHERE id=?1",
-                [&batch.step],
+                "INSERT INTO manuscripts(id,book) VALUES(?1,?2)",
+                params![manuscript.to_string(), b.to_string()],
             )
             .map_err(not_written)?;
-            Ok(())
-        })?;
-        super::dispose_finding(w, manuscript, ids[0], &Disposal::Withdrawn { reason: None })?;
-        assert_eq!(count(w, "SELECT count(*) FROM finding_fates"), 1);
-        assert_eq!(
-            count(
-                w,
-                "SELECT count(*) FROM partition_versions WHERE area='documents'"
-            ),
-            1
-        );
-        Ok((manuscript,ids[0]))
-    }).unwrap();
+            let unit = Unit::Volume {
+                first: None,
+                last: None,
+                texts: &[],
+            };
+            super::register_volumes(w, manuscript, t, &[unit], &GapWhy::NoModel {})?;
+            let count =
+                |w: &Write<'_>, sql: &str| w.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap();
+            let gap = "SELECT count(*) FROM coverage WHERE state='unchecked' AND why IS NOT NULL";
+            assert_eq!(count(w, gap), 1);
+            let full = format!("{t}/one/look/0");
+            w.execute("INSERT INTO run_steps(id,task,order_key,step,place,op,state) VALUES(?1,?2,'one','look',0,'scan','running')",params![full,t.to_string()]).map_err(not_written)?;
+            let mut batch = Batch {
+                task: t,
+                step: "look".into(),
+                work: WorkKind::Scan,
+                model: None,
+                version: VersionId::random(),
+                findings: vec![NewFinding {
+                    category: FindingCategory::Typo,
+                    seen: None,
+                    near: None,
+                    related: vec![],
+                    reason: "合成".into(),
+                    fix: None,
+                    basis: None,
+                    standard: None,
+                    sureness: Sureness::Likely,
+                    inferred: false,
+                    mechanical: false,
+                    loose: false,
+                    replaces: None,
+                }],
+            };
+            let checked = [Covered {
+                stage: CoverageStage::CrossCheck,
+                unit,
+                state: CoverageState::Checked,
+                why: None,
+            }];
+            assert!(super::commit_window(w, manuscript, &batch, &checked, |_, _| Ok(())).is_err());
+            batch.step = full;
+            w.execute_batch("SAVEPOINT window_test")
+                .map_err(not_written)?;
+            let result = super::commit_window(w, manuscript, &batch, &checked, |w, ids| {
+                assert_eq!(ids.len(), 1);
+                assert_eq!(count(w, "SELECT count(*) FROM findings"), 1);
+                assert_eq!(count(w, gap), 0);
+                Err(ai7_manuscript::record::refused("存盘失败"))
+            });
+            assert!(result.is_err());
+            w.execute_batch("ROLLBACK TO window_test; RELEASE window_test")
+                .map_err(not_written)?;
+            assert_eq!(count(w, "SELECT count(*) FROM findings"), 0);
+            assert_eq!(count(w, gap), 1);
+            let ids = super::commit_window(w, manuscript, &batch, &checked, |w, _| {
+                w.execute(
+                    "UPDATE run_steps SET state='done' WHERE id=?1",
+                    [&batch.step],
+                )
+                .map_err(not_written)?;
+                Ok(())
+            })?;
+            super::dispose_finding(w, manuscript, ids[0], &Disposal::Withdrawn { reason: None })?;
+            assert_eq!(count(w, "SELECT count(*) FROM finding_fates"), 1);
+            assert_eq!(
+                count(
+                    w,
+                    "SELECT count(*) FROM partition_versions WHERE area='documents'"
+                ),
+                1
+            );
+            Ok((manuscript,ids[0]))
+        }).unwrap();
         writer
             .transaction(|w| {
                 let version = |w: &Write<'_>| {
@@ -1090,6 +1090,42 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
         assert_eq!(saved.spoiler_reviews, 1);
         let n:i64=w.query_row("SELECT count(*) FROM checks c JOIN document_versions v ON c.digest=v.digest AND c.version=v.version WHERE v.id=?1",[id.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
         assert_eq!(n, 3);
+        // 同一份正文再查一遍，补齐了揭底章，不应改掉上次检查的说明。
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1 AND key='one'",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let two = order(w, d, t, "two", 1, "running")?;
+        let second = begin(w, b, t, &two, d, Goal::Revise(latest(w, d)?.unwrap().0), 22)?;
+        let second_result = super::publish(
+            w,
+            &second,
+            super::Delivery {
+                prepared: &old,
+                context: cx,
+                spoiler_answers: &answers,
+                made: &made,
+                rating: super::Rating::Keep,
+            },
+            23,
+        )?;
+        assert!(matches!(second_result, super::Published::Written { .. }));
+        let second_id = versions(w, d)?[1].id;
+        assert!(
+            super::read_checks(w, second_id)?
+                .unwrap()
+                .lines
+                .iter()
+                .all(|line| !line.contains("缺揭底章"))
+        );
+        assert!(
+            super::read_checks(w, id)?
+                .unwrap()
+                .lines
+                .iter()
+                .any(|line| line.contains("缺揭底章"))
+        );
         Ok(())
     });
 }
@@ -1528,6 +1564,20 @@ fn review_repeated_grouping_is_idempotent_and_survives_revision() {
         prepared(&[("a", "新稿")]),
     );
     assert_eq!(count(changed.prepared.draft()), 2);
+    let mut actual: Vec<_> = changed
+        .prepared
+        .draft()
+        .body
+        .sections
+        .iter()
+        .flat_map(|s| &s.entry)
+        .flat_map(|entry| &entry.findings)
+        .copied()
+        .collect();
+    actual.sort();
+    let mut expected = ids;
+    expected.sort();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -1681,11 +1731,14 @@ fn review_round_trip_dependencies_comments_conclusion_and_origins() {
         };
         let answer = || grade(&method, &samples[0], false);
         let draft = |name: &str, first: &str| {
-            super::prepare_draft(serde_json::from_value(serde_json::json!({
-            "title":"报告",
-            "sections":[{"key":"a","paragraphs":[first],"relies":{"items":[name]}},
-                        {"key":"b","paragraphs":["未改"],"relies":{"items":[method.items[1].name]}}]
-        })).unwrap(),&[],true)
+            let model = serde_json::json!({
+                "title": "报告",
+                "sections": [
+                    {"key":"a","paragraphs":[first],"relies":{"items":[name]}},
+                    {"key":"b","paragraphs":["未改"],"relies":{"items":[method.items[1].name]}}
+                ]
+            });
+            super::prepare_draft(serde_json::from_value(model).unwrap(), &[], true)
         };
         let name = &method.items[0].name;
         let mut doc = draft(name, "推荐本书出版。");
@@ -1823,4 +1876,25 @@ fn review_editor_section_with_different_conclusion_only_warns() {
         );
         Ok(())
     })
+}
+
+#[test]
+fn review_rewrite_clears_the_previous_title_marker() {
+    let mut old = prepared(&[("a", "原判断"), ("b", "编辑定稿")]).draft;
+    for s in &mut old.body.sections {
+        s.title = Some("沿用旧稿结论，未复核 结构".into());
+    }
+    old.body.sections[1].set_by = SetBy::Editor;
+    let result = super::revise(
+        &old,
+        &[],
+        &[
+            ("a".into(), calc::Update::Revise),
+            ("b".into(), calc::Update::Revise),
+        ],
+        prepared(&[("a", "新判断")]),
+    );
+    let sections = &result.prepared.draft().body.sections;
+    assert!(sections[0].title.as_deref() == Some("结构"));
+    assert!(sections[1] == old.body.sections[1]);
 }

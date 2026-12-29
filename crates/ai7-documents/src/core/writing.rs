@@ -504,7 +504,9 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
             details.push("缺揭底章，未查全");
         }
         if !details.is_empty() {
-            if let Some(check::State::Partly(s)) = report.items.get(&check::Check::Spoilers) {
+            if let Some(check::State::Partly(s) | check::State::Done(s)) =
+                report.items.get(&check::Check::Spoilers)
+            {
                 details.push(s);
             }
             report.items.insert(
