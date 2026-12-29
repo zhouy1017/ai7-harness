@@ -7,11 +7,14 @@
 //!
 //! 时间由调用方给，一律是从 Unix 纪元起的时长。失败计数由引擎保存到本社库。
 
+mod account;
 mod book;
 mod dispatch;
 pub use book::{Delivery, Restart, cancel, deliver, restart, withdraw};
 pub use dispatch::{Dispatch, Engine};
 mod limits;
+mod rotation;
+pub use rotation::{Rotation, Schedule, Trying};
 #[cfg(test)]
 mod tests;
 
@@ -58,6 +61,7 @@ pub enum Blocked {
     SameError,
     Storage,
     WrongRoute,
+    ConfirmAddress,
     /// 这家客户端没证明过工具全关，不给书稿。等不来，要换别的办法。
     ClientNotProven,
     /// 这一道停了，等编辑处理以后 [`Gate::resume`]。
@@ -86,6 +90,7 @@ pub enum Next {
     ScheduleAt(Duration),
     /// 换同一家同一个模型的下一个额度池，没有就停。
     NextPoolOrPause,
+    SwitchTo(ai7_protocol::ids::AccountId),
     /// 只能等编辑处理。
     WaitForEditor,
     /// 缩小这一段再发。

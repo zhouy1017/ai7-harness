@@ -13,6 +13,61 @@ fn same() -> Same {
     }
 }
 
+#[test]
+fn invalid_reset_is_unknown_and_another_pool_can_still_give_a_date() {
+    const LIMIT: u64 = 31 * 86400;
+    let pool = pool();
+    for bad in [NOW, NOW - 1, NOW + LIMIT + 1, u64::MAX] {
+        let mut cooling = Cooling::default();
+        let mut r = Recovery::new(&pool);
+        let window = |at| Refusal::WindowExhausted {
+            resets_at: Some(at),
+        };
+        r.after("a", &window(bad), &mut cooling, NOW);
+        assert!(cooling.is_cooling(&PoolId("1".into()), u64::MAX));
+        r.after("c", &window(NOW + LIMIT), &mut cooling, NOW);
+        assert_eq!(
+            r.after("d", &Refusal::BalanceExhausted, &mut cooling, NOW),
+            Step::Stop(StopReason::AllExhausted {
+                resets_at: Some(NOW + LIMIT)
+            })
+        );
+        assert_eq!(r.earliest_pool(), Some(&PoolId("2".into())));
+    }
+}
+
+#[test]
+fn blank_account_is_not_a_rotation_candidate() {
+    assert!(matches!(
+        RotationPool::new(vec![member(" ", "1"), member("c", "2")]),
+        Err(PoolError::Unknown { .. })
+    ));
+}
+#[test]
+fn minimax_is_plan_usage_only() {
+    assert_eq!(QuotaApi::named("minimax-balance"), None);
+    assert_eq!(
+        QuotaApi::named("minimax-plan-usage"),
+        Some(QuotaApi::MiniMax)
+    );
+}
+#[test]
+fn a_late_short_window_cannot_shorten_a_long_window() {
+    let pool = pool();
+    let mut cooling = Cooling::default();
+    for (user, at) in [("a", NOW + 20), ("b", NOW + 1)] {
+        Recovery::new(&pool).after(
+            user,
+            &Refusal::WindowExhausted {
+                resets_at: Some(at),
+            },
+            &mut cooling,
+            NOW,
+        );
+    }
+    assert_eq!(pool.pick("a", &cooling, NOW + 2), Some("c"));
+}
+
 fn member(account: &str, pool: &str) -> Member {
     Member {
         account: account.into(),
@@ -273,7 +328,7 @@ fn the_key_only_goes_to_the_vendors_own_domain() {
         "https://api.moonshot.ai/v1/users/me/balance"
     );
     assert_eq!(
-        url("minimax-balance", "https://api.minimax.cn/v1").unwrap(),
+        url("minimax-plan-usage", "https://api.minimax.cn/v1").unwrap(),
         "https://api.minimax.cn/backend/account/token_plan/remains_percent"
     );
     assert_eq!(

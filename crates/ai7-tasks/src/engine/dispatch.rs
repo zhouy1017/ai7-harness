@@ -42,9 +42,17 @@ pub enum Dispatch {
     },
 }
 
+struct Call {
+    p: Piece,
+    line: Through,
+    sending: Sending,
+    now: Now,
+    http: Prepared,
+}
+
 pub struct Engine<'a> {
     gate: Gate,
-    library: &'a Store,
+    pub(super) library: &'a Store,
     process: ServiceEpoch,
     state: Mutex<State>,
 }
@@ -275,11 +283,57 @@ impl<'a> Engine<'a> {
         now: Now,
         http: Prepared,
     ) -> Result<Dispatch, ServiceError> {
+        self.dispatch(
+            store,
+            Call {
+                p,
+                line,
+                sending,
+                now,
+                http,
+            },
+            None,
+        )
+        .await
+    }
+
+    pub async fn send_in_pool(
+        &self,
+        store: &Store,
+        p: Piece,
+        rotation: &mut super::Rotation<'_>,
+        sending: Sending,
+        now: Now,
+        http: Prepared,
+    ) -> Result<Dispatch, ServiceError> {
+        let Some(line) = rotation.line().cloned() else {
+            return Ok(Dispatch::Blocked(Blocked::Halted));
+        };
+        self.dispatch(
+            store,
+            Call {
+                p,
+                line,
+                sending,
+                now,
+                http,
+            },
+            Some(rotation),
+        )
+        .await
+    }
+
+    async fn dispatch(
+        &self,
+        store: &Store,
+        call: Call,
+        rotation: Option<&mut super::Rotation<'_>>,
+    ) -> Result<Dispatch, ServiceError> {
         let name = identity(&*store.read()?)?;
         if self.state.lock().expect("发送锁").stopped.contains(&name) {
             return Ok(Dispatch::Blocked(Blocked::Storage));
         }
-        let result = self.try_send(store, p, line, sending, now, http).await;
+        let result = self.try_send(store, call, rotation).await;
         if result.is_err() {
             self.state.lock().expect("发送锁").stopped.insert(name);
         }
@@ -289,12 +343,17 @@ impl<'a> Engine<'a> {
     async fn try_send(
         &self,
         store: &Store,
-        p: Piece,
-        line: Through,
-        sending: Sending,
-        now: Now,
-        http: Prepared,
+        call: Call,
+        rotation: Option<&mut super::Rotation<'_>>,
     ) -> Result<Dispatch, ServiceError> {
+        let Call {
+            p,
+            line,
+            sending,
+            now,
+            http,
+        } = call;
+        let grant = p.order.grant.clone();
         let step = step_id(&p);
         let pause = |why: GapWhy| {
             let step = step.clone();
@@ -314,6 +373,9 @@ impl<'a> Engine<'a> {
         }
         if !http.matches(&line) || sending.request != http.digest() || now.process != self.process {
             return pause(GapWhy::OutsideGrant {});
+        }
+        if !self.confirmed(&line, http.address())? {
+            return Ok(Dispatch::Blocked(Blocked::ConfirmAddress));
         }
         let at = Duration::from_secs(now.at.max(0) as u64);
         let open = store
@@ -374,6 +436,14 @@ impl<'a> Engine<'a> {
             at.saturating_add(start.elapsed()),
             noted.retry_after,
         );
+        if let Some(rotation) = rotation {
+            next = rotation.after(
+                answer.outcome(),
+                at.saturating_add(start.elapsed()).as_secs(),
+                &grant,
+                next,
+            );
+        }
         let counts = state.loaded.get_mut(&lane.key()).expect("取名额时已载入");
         if counts.remember(&self.gate, &lane, &answer, &noted) {
             next = Next::StopBranch;
@@ -430,7 +500,7 @@ fn apply(
     refusal: Option<Why>,
 ) -> Result<(), ServiceError> {
     match next {
-        Next::Done | Next::MissingPartOnly | Next::LessInput => Ok(()),
+        Next::SwitchTo(_) | Next::Done | Next::MissingPartOnly | Next::LessInput => Ok(()),
         Next::RetryAt(at) => {
             change(
                 w,

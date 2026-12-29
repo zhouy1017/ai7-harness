@@ -97,7 +97,7 @@ impl RotationPool {
                 .quota_pool_id
                 .as_ref()
                 .is_some_and(|pool| !pool.0.trim().is_empty());
-            if !(pool_known && member.same.known()) {
+            if member.account.trim().is_empty() || !(pool_known && member.same.known()) {
                 return Err(PoolError::Unknown { account: account() });
             }
             if member.same != members[0].same {
@@ -147,12 +147,12 @@ impl RotationPool {
     }
 
     /// 池里最早的重置时间。只有拒单回执给过时间的才算。
-    fn earliest_reset(&self, cooling: &Cooling, now: u64) -> Option<u64> {
+    fn earliest_reset(&self, cooling: &Cooling, now: u64) -> Option<(u64, PoolId)> {
         self.0
             .iter()
             .filter_map(
                 |member| match cooling.0.get(member.quota_pool_id.as_ref()?)? {
-                    Until::At(at) if *at > now => Some(*at),
+                    Until::At(at) if *at > now => Some((*at, member.quota_pool_id.clone()?)),
                     _ => None,
                 },
             )
@@ -235,6 +235,7 @@ pub enum StopReason {
 pub struct Recovery<'a> {
     pool: &'a RotationPool,
     tried: BTreeSet<PoolId>,
+    earliest: Option<PoolId>,
 }
 
 impl<'a> Recovery<'a> {
@@ -242,7 +243,13 @@ impl<'a> Recovery<'a> {
         Self {
             pool,
             tried: BTreeSet::new(),
+            earliest: None,
         }
+    }
+
+    /// 和上次 after 返回的最早恢复时间配对，下一次拒单会刷新。
+    pub fn earliest_pool(&self) -> Option<&PoolId> {
+        self.earliest.as_ref()
     }
 
     /// `account` 这一次被拒。只有明确未受理且本池用尽才冷却并换。
@@ -253,9 +260,15 @@ impl<'a> Recovery<'a> {
         cooling: &mut Cooling,
         now: u64,
     ) -> Step {
+        self.earliest = None;
         let until = match refusal {
             Refusal::BalanceExhausted => Until::Cleared,
-            Refusal::WindowExhausted { resets_at } => resets_at.map_or(Until::Cleared, Until::At),
+            Refusal::WindowExhausted { resets_at } => match Refusal::window(*resets_at, now) {
+                Refusal::WindowExhausted {
+                    resets_at: Some(at),
+                } => Until::At(at),
+                _ => Until::Cleared,
+            },
             Refusal::RateLimited { .. }
             | Refusal::ContextTooLong
             | Refusal::Truncated { .. }
@@ -276,9 +289,11 @@ impl<'a> Recovery<'a> {
                 self.tried.extend(member.quota_pool_id.clone());
                 Step::SwitchTo(member.account.clone())
             }
-            None => Step::Stop(StopReason::AllExhausted {
-                resets_at: self.pool.earliest_reset(cooling, now),
-            }),
+            None => {
+                let (resets_at, pool) = self.pool.earliest_reset(cooling, now).unzip();
+                self.earliest = pool;
+                Step::Stop(StopReason::AllExhausted { resets_at })
+            }
         }
     }
 }

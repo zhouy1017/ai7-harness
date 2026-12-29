@@ -15,6 +15,14 @@ use std::{
 };
 
 fn fake(status: u16, body: &str, counter: &Arc<AtomicUsize>) -> http::Prepared {
+    fake_with_header(status, body, "", counter)
+}
+fn fake_with_header(
+    status: u16,
+    body: &str,
+    header: &'static str,
+    counter: &Arc<AtomicUsize>,
+) -> http::Prepared {
     let listener = ai7_tests::local_listener();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let body = body.to_string();
@@ -29,12 +37,161 @@ fn fake(status: u16, body: &str, counter: &Arc<AtomicUsize>) -> http::Prepared {
         calls.fetch_add(1, Ordering::SeqCst);
         write!(
             s,
-            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status} X\r\n{header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
     });
     http::prepare(req).unwrap()
+}
+
+#[tokio::test]
+async fn rotation_asks_before_parking_and_freezes_the_first_pool_to_recover() {
+    use ai7_model::probe::{Cooling, Member, PoolId, RotationPool, Same};
+    use ai7_tasks::engine::Rotation;
+    let d = Desk::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let a = through("m-1");
+    let mut b = through("m-1");
+    b.pool = "other".into();
+    b.credential = 7;
+    let member = |l: &Through| Member {
+        account: l.route.account.to_string(),
+        same: Same {
+            provider: "test".into(),
+            site: "site".into(),
+            recipient: "org".into(),
+            deployment: "m-1".into(),
+            billing: "payg".into(),
+        },
+        quota_pool_id: Some(PoolId(l.pool.clone())),
+    };
+    let pool = RotationPool::new(vec![member(&a), member(&b)]).unwrap();
+    let mut cooling = Cooling::default();
+    let mut official = b.clone();
+    official.route.track = ai7_protocol::ops::settings::Track::OfficialClient;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        Rotation::start(
+            &pool,
+            &mut cooling,
+            vec![a.clone(), official],
+            a.route.account,
+            now
+        )
+        .is_err()
+    );
+    let mut rotation = Rotation::start(
+        &pool,
+        &mut cooling,
+        vec![a.clone(), b.clone()],
+        a.route.account,
+        now,
+    )
+    .unwrap();
+    let p = d.whole(&d.open(1));
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    for (i, (status, body)) in [
+        (
+            429,
+            r#"{"error":{"code":"organization_spend_limit_exceeded"}}"#,
+        ),
+        (402, "{}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let http = fake_with_header(status, body, "retry-after: 600\r\n", &calls);
+        confirm(&d, &e, rotation.line().unwrap(), &http);
+        let sending = Sending {
+            request: http.digest(),
+            sent: vec![],
+            used: vec![],
+        };
+        let mut tick = d.now();
+        tick.at = now as i64;
+        let result = e
+            .send_in_pool(&d.store(), p.clone(), &mut rotation, sending, tick, http)
+            .await
+            .unwrap();
+        if i == 0 {
+            assert!(
+                matches!(result, Dispatch::Sent{next:Next::SwitchTo(id),..} if id==b.route.account),
+                "{result:?}"
+            );
+            assert_eq!(rotation.line(), Some(&b));
+            assert_eq!(
+                d.count("SELECT count(*) FROM tasks WHERE state='running'"),
+                1
+            );
+        } else {
+            assert!(
+                matches!(result, Dispatch::Sent{next:Next::ScheduleAt(at),..} if at.as_secs()>=now+598),
+                "{result:?}"
+            );
+            let plan = rotation.scheduled().unwrap();
+            assert_eq!(
+                (&plan.frozen.route, plan.frozen.login, &plan.pool),
+                (&a.route, a.credential, &a.pool)
+            );
+            assert_eq!(
+                d.count("SELECT count(*) FROM tasks WHERE state='interrupted'"),
+                1
+            );
+            assert_eq!(rotation.line(), None);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), i + 1);
+        assert_eq!(
+            d.count("SELECT count(*) FROM attempts WHERE received_at IS NOT NULL"),
+            (i + 1) as i64
+        );
+    }
+}
+
+#[test]
+fn after_already_trying_busy_still_reaches_the_editor() {
+    use ai7_tasks::{
+        engine::Trying,
+        recovery::{self, By, Checked, Event, No, Plan, Standing, Then},
+    };
+    let mut out = Vec::new();
+    let plan = Plan {
+        pool: "a".into(),
+        resets_at: 100,
+        since: 1,
+        standing: Standing::Scheduled,
+        rescheduled: 0,
+        idle: 0,
+    };
+    let Then::Go(t) = recovery::step(
+        Some(&plan),
+        "p",
+        &Event::Knock {
+            by: By::Timer,
+            late: 0,
+            switch_on: true,
+        },
+    )
+    .then
+    else {
+        panic!()
+    };
+    let plan = Plan {
+        standing: Standing::Triggering {
+            process: "p".into(),
+        },
+        ..plan
+    };
+    {
+        let mut trying = Trying::new(t, |answer| out.push(answer));
+        trying.asked();
+        let turn = trying.checked(Some(&plan), "p", Checked::Busy, 0);
+        assert_eq!(turn.then, Then::Refuse(No::Busy));
+    }
+    assert_eq!(out, [No::AlreadyTrying, No::Busy]);
 }
 #[tokio::test]
 async fn receipt_failure_allows_only_another_local_write() {
@@ -45,6 +202,7 @@ async fn receipt_failure_allows_only_another_local_write() {
     let e = Engine::new(d.machine.shelf().library(), d.process);
     d.sql("CREATE TRIGGER lost BEFORE UPDATE ON attempts WHEN NEW.stage='received' BEGIN SELECT RAISE(ABORT,'合成丢写'); END");
     let http = fake(500, "{}", &calls);
+    confirm(&d, &e, &line, &http);
     let sending = Sending {
         request: http.digest(),
         sent: vec![],
@@ -80,6 +238,7 @@ async fn receipt_failure_allows_only_another_local_write() {
 }
 
 async fn run(e: &Engine<'_>, d: &Desk, p: Piece, line: &Through, http: http::Prepared) -> Dispatch {
+    confirm(d, e, line, &http);
     let sending = Sending {
         request: http.digest(),
         sent: vec![],
@@ -160,4 +319,56 @@ async fn unknown_rate_limit_stops_the_whole_lane_but_not_another_model() {
     );
     assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+fn confirm(d: &Desk, e: &Engine<'_>, line: &Through, http: &http::Prepared) {
+    let address = http.address().as_str().to_string();
+    let l = line.clone();
+    d.machine
+        .shelf()
+        .library()
+        .run(move |w| {
+            w.execute(
+                "INSERT OR REPLACE INTO model_accounts(id,name,provider,site,pool,address,epoch)
+            VALUES(?1,'假账号',?2,?3,?4,?5,?6)",
+                (
+                    l.route.account.to_string(),
+                    &l.route.provider,
+                    &l.site,
+                    &l.pool,
+                    &address,
+                    l.credential,
+                ),
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(e.confirm_address(line, http.address()).unwrap());
+}
+
+#[tokio::test]
+async fn restore_invalidates_local_confirmation_before_any_registration() {
+    let d = Desk::new();
+    let e = Engine::new(d.machine.shelf().library(), d.process);
+    let line = through("m-1");
+    let p = d.whole(&d.open(1));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let http = fake(402, "{}", &calls);
+    confirm(&d, &e, &line, &http);
+    d.machine.shelf().library().run(|w|{
+        w.execute("INSERT INTO partition_versions(area,version) VALUES('text',1) ON CONFLICT DO UPDATE SET version=version+1",[]).unwrap();Ok(())
+    }).unwrap();
+    let sending = Sending {
+        request: http.digest(),
+        sent: vec![],
+        used: vec![],
+    };
+    assert!(matches!(
+        e.send(&d.store(), p, line, sending, d.now(), http)
+            .await
+            .unwrap(),
+        Dispatch::Blocked(Blocked::ConfirmAddress)
+    ));
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

@@ -166,6 +166,7 @@ pub enum NotSendable {
 
 /// 准备好的请求。先准备，再登记和取放行条，最后发。
 pub struct Prepared {
+    address: ConfirmedAddress,
     client: Client,
     request: reqwest::Request,
     /// 应答照它认。
@@ -357,6 +358,7 @@ fn build(request: Request, url: Url, plan: &Plan) -> Result<Prepared, NotSendabl
         .build()
         .map_err(|_| NotSendable::BadAddress)?;
     Ok(Prepared {
+        address: request.endpoint,
         client,
         request: built,
         endpoint: plan.endpoint,
@@ -495,6 +497,10 @@ impl Prepared {
             .hash(bytes)
             .done()
             .into()
+    }
+
+    pub fn address(&self) -> &ConfirmedAddress {
+        &self.address
     }
 
     pub fn matches(&self, line: &ai7_runtime::guard::Through) -> bool {
