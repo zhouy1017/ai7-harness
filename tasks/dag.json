@@ -2088,7 +2088,7 @@
         "docs/0.9/verification.md#§性能验收",
         "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios && bash scripts/check_deps.sh",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios tests/library && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-209.md",
       "status": "pending"
     },
@@ -4952,7 +4952,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell tests/marks tests/data tests/library tests/import tests/delivery tests/versions tests/settings tests/keepalive tests/manuscript tests/tasks tests/documents tests/knowledge tests/review",
       "card_path": "tasks/cards/T-453.md",
-      "status": "in_progress"
+      "status": "done"
     }
   ]
 }
