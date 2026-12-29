@@ -401,6 +401,8 @@ reasons! {
         PlanMoved,
         /// 有结果不明的，编辑还没有看过说明。`sends` 是几次。
         ResendUnconfirmed { sends: u32 },
+        /// 有从备份恢复回来、当时没做完的，可能重复计费，编辑还没有看过说明。
+        RestoredUnconfirmed,
         /// 要用的那一档还没有配模型。
         NoModel { tier: ModelTier },
         /// 现在的线路没有这个能力，如提问要多轮查找，而没有配接口直连。
@@ -807,7 +809,8 @@ impl From<ErrorKind> for ServiceError {
                     T::NoSearch => N::SetUpSearch,
                     T::NoArchive => N::StartReview,
                     // 确认框还开着，就在那里选；没有要做的，知道就行。
-                    T::ChooseReread
+                    T::RestoredUnconfirmed
+                    | T::ChooseReread
                     | T::ChooseSkills { .. }
                     | T::NothingToDo
                     | T::DraftReplaced
