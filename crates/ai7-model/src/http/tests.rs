@@ -19,6 +19,54 @@ use crate::send::{
 
 mod providers;
 
+#[tokio::test]
+async fn malformed_envelopes_and_an_inconsistent_cutoff_are_unknown() {
+    let bad = responses("whole", "max_output_tokens")
+        .replace("\"text\":\"whole\"", "\"text\":\"different\"");
+    for (format, events) in [
+        (Format::Responses, bad),
+        (
+            Format::Gemini,
+            format!("data: []\n\n{}", gemini("x", "STOP")),
+        ),
+        (
+            Format::ChatCompletions,
+            format!(
+                "data: {{\"choices\":[{{\"delta\":42}}]}}\n\n{}",
+                chat("x", "stop")
+            ),
+        ),
+        (
+            Format::AnthropicMessages,
+            format!("data: null\n\n{}", anthropic("x", "end_turn")),
+        ),
+    ] {
+        assert_eq!(
+            why(&receive(format, stream(&events)).await),
+            UnknownReason::Malformed
+        );
+    }
+    let huge = error(429, "", &"x".repeat(ERROR_BODY_LIMIT + 1));
+    assert_eq!(
+        why(&receive(Format::ChatCompletions, huge).await),
+        UnknownReason::Malformed
+    );
+}
+
+#[test]
+fn opencode_reset_time_comes_from_the_refusal() {
+    let errors = &profile::find("opencode-go")
+        .unwrap()
+        .endpoint(Format::ChatCompletions)
+        .unwrap()
+        .errors;
+    let body=br#"{"error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded","resetsAt":"2026-09-01T00:00:00.000Z"}}"#;
+    assert_eq!(
+        refusal::classify(errors, 429, None, body, 1788220700),
+        window(Some(1788220800))
+    );
+}
+
 const KEY: &str = "sk-假的-不是真钥匙";
 const HEADER_KEY: &str = "sk-fake-for-test";
 const MANUSCRIPT: &str = "他把那封信压在镇纸底下，谁也没告诉。";
@@ -32,8 +80,15 @@ enum Then {
 }
 
 struct Server {
+    worker: tokio::task::JoinHandle<()>,
     address: String,
     requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
 }
 
 impl Server {
@@ -50,21 +105,29 @@ impl Server {
         let listener = TcpListener::from_std(listener).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
-        tokio::spawn(async move {
+        let worker = tokio::spawn(async move {
             let (mut replies, mut reply) = (replies.into_iter(), Vec::new());
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut stream).await;
                 seen.lock().unwrap().push(request);
                 reply = replies.next().unwrap_or(reply);
-                stream.write_all(&reply).await.unwrap();
+                if stream.write_all(&reply).await.is_err() {
+                    continue;
+                }
                 match then {
-                    Then::Close => stream.shutdown().await.unwrap(),
+                    Then::Close => {
+                        let _ = stream.shutdown().await;
+                    }
                     Then::Hang => std::future::pending().await,
                 }
             }
         });
-        Self { address, requests }
+        Self {
+            worker,
+            address,
+            requests,
+        }
     }
 
     fn requests(&self) -> Vec<String> {

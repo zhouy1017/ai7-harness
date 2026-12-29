@@ -253,11 +253,105 @@ pub fn cancel(w: &mut Write<'_>, task: TaskId) -> Result<Vec<AttemptId>, Service
 /// 只交给仍然在等的这一步。被撤销或已经收过的重复通知没有副作用。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Delivery {
+    AskAgain,
+    Paused,
     Inactive,
     Done,
     Missing(Vec<Span>),
 }
 
+/// 只从带可信终态的回执取条目。check 由算子核验格式、引文与位置，失败的条目不产生覆盖。
+pub fn deliver_list(
+    w: &mut Write<'_>,
+    p: &Piece,
+    line: &Through,
+    now: &Now,
+    id: AttemptId,
+    kind: ai7_protocol::work::terms::Artifact,
+    check: impl Fn(&serde_json::Value) -> Option<Span>,
+) -> Result<Delivery, ServiceError> {
+    use ai7_model::send::{Outcome, Refusal};
+    use ai7_protocol::work::status::SendOutcome;
+    if !matches!(guard::look(w,p,line,now)?,Answered::Collect{attempt} if attempt==id) {
+        return Ok(Delivery::Inactive);
+    }
+    let Some(receipt) = guard::answer(w, id)? else {
+        return Ok(Delivery::Inactive);
+    };
+    let (text, cut) = match (
+        receipt.outcome,
+        serde_json::from_str::<Outcome>(&receipt.text),
+    ) {
+        (SendOutcome::Completed, Ok(Outcome::Completed(answer))) => (answer.text.0, false),
+        (SendOutcome::Truncated, Ok(Outcome::Refused(Refusal::Truncated { partial }))) => {
+            (partial.text.0, true)
+        }
+        _ => return Ok(Delivery::Inactive),
+    };
+    let items = if cut {
+        prefix(&text)
+    } else {
+        serde_json::from_str::<Vec<serde_json::Value>>(&text).ok()
+    };
+    let mut valid = Vec::new();
+    let mut checked = Vec::new();
+    let mut asked = Checked::default();
+    asked
+        .add(&p.draft, &guard::asked(w, id, p)?.spans)
+        .map_err(|_| broken())?;
+    let mut malformed = items.is_none();
+    for item in items.into_iter().flatten() {
+        if let Some(span) = check(&item)
+            && asked
+                .left(&p.draft, &[span])
+                .is_ok_and(|missing| missing.is_empty())
+        {
+            valid.push(item);
+            checked.push(span);
+        } else {
+            malformed = true;
+        }
+    }
+    if !cut && malformed {
+        guard::unusable(w, id)?;
+        let next = guard::look(w, p, line, now)?;
+        if matches!(next, Answered::Go(_)) {
+            return Ok(Delivery::AskAgain);
+        }
+        park(w, &step_id(p), &GapWhy::BadAnswer {}, false)?;
+        return Ok(Delivery::Paused);
+    }
+    let body = json(&valid);
+    let made = Made {
+        kind,
+        seen: &[],
+        body: &body,
+        checked: cut.then_some(&checked),
+    };
+    deliver(w, p, line, now, id, made, None)
+}
+
+fn prefix(text: &str) -> Option<Vec<serde_json::Value>> {
+    let mut rest = text.trim_start().strip_prefix('[')?.trim_start();
+    let mut items = Vec::new();
+    while !rest.is_empty() {
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        let Some(Ok(item)) = stream.next() else { break };
+        let tail = rest[stream.byte_offset()..].trim_start();
+        if !tail.is_empty() && !tail.starts_with([',', ']']) {
+            break;
+        }
+        if !item.is_object() {
+            break;
+        }
+        items.push(item);
+        let Some(next) = tail.strip_prefix(',') else {
+            break;
+        };
+        rest = next.trim_start();
+    }
+    Some(items)
+}
 fn unchanged(db: &Connection, p: &Piece, spans: &[Span]) -> Result<bool, ServiceError> {
     let mut q = db
         .prepare_cached(

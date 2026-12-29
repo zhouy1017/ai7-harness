@@ -87,7 +87,7 @@ impl Desk {
             "UPDATE paragraphs SET text='{text}' WHERE id='段0-{i}'"
         ))
     }
-    pub fn open(&self, windows: u32) -> WorkOrder {
+    pub fn order(&self) -> WorkOrder {
         let mut order = sample("normal").order;
         order.task = TaskId::random();
         order.grant = self.grant.clone();
@@ -102,11 +102,26 @@ impl Desk {
                 offset: self.draft[9].len,
             },
         }];
+        order
+    }
+    pub fn open(&self, windows: u32) -> WorkOrder {
+        self.open_with(windows, &[])
+    }
+    pub fn open_with(&self, windows: u32, lines: &[&Through]) -> WorkOrder {
+        self.machine.shelf().library().run(|w|{
+            w.execute("INSERT OR IGNORE INTO settings(id,value,local) VALUES('engine.origin','test-machine',1)",[]).map_err(not_written)?;
+            Ok(())
+        }).unwrap();
+        let order = self.order();
+        let mut frozen = serde_json::to_value(&order.grant).unwrap();
+        frozen["origin"] = serde_json::json!("test-machine");
+        frozen["versions"] = serde_json::json!([text_digest("技能版本")]);
+        frozen["lines"]=serde_json::Value::Array(lines.iter().map(|l|serde_json::json!({"route":l.route,"site":l.site,"pool":l.pool,"credential":l.credential})).collect());
         let o = order.clone();
         self.write(move|w|{
             let task=o.task.to_string();
             w.execute("INSERT INTO tasks(id,kind,title,state,frozen) VALUES(?1,'review','全面审阅','running',?2)",
-                [&task,&serde_json::to_string(&o.grant).unwrap()]).map_err(not_written)?;
+                [&task,&serde_json::to_string(&frozen).unwrap()]).map_err(not_written)?;
             w.execute("INSERT INTO work_orders(task,key,kind,target,state,body,place) VALUES(?1,?2,?3,'章','running',?4,0)",
                [&task,&o.key.0,serde_json::to_value(o.work.kind()).unwrap().as_str().unwrap(),&serde_json::to_string(&o).unwrap()]).map_err(not_written)?;
             for place in 0..windows {

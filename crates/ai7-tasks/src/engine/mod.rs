@@ -5,13 +5,15 @@
 //! 1. 发之前 [`Gate::acquire`]。拿不到就按 [`Blocked`] 等或者停。
 //! 2. 有了结局 [`ThrottleSlot::settle`]，照 [`Next`] 办。没发成、取消了，丢掉 [`ThrottleSlot`] 就行。
 //!
-//! 时间由调用方给，一律是从 Unix 纪元起的时长。失败计数由引擎保存到本社库。
+//! 引擎统一取钟，闸门使用从 Unix 纪元起的时长。失败计数由引擎保存到本社库。
 
 mod account;
 mod book;
 mod dispatch;
-pub use book::{Delivery, Restart, cancel, deliver, restart, withdraw};
+mod tree;
+pub use book::{Delivery, Restart, cancel, deliver, deliver_list, restart, withdraw};
 pub use dispatch::{Dispatch, Engine};
+pub use tree::{Start, finish_batch, pick, reorder};
 mod limits;
 mod rotation;
 pub use rotation::{Rotation, Schedule, Trying};

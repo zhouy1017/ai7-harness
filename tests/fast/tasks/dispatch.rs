@@ -40,8 +40,8 @@ async fn second_departure_after_rate_limit_can_finish_or_restart() {
     use ai7_tasks::engine::{Delivery, restart};
     for point in 0..4 {
         let mut d = Desk::new();
-        let p = d.whole(&d.open(1));
         let l = through("m-1");
+        let p = d.whole(&d.open_with(1, &[&l]));
         let calls = Arc::new(AtomicUsize::new(0));
         let clock = std::sync::atomic::AtomicU64::new(1_000_000);
         let tick = || Duration::from_secs(clock.load(Ordering::SeqCst));
@@ -135,7 +135,7 @@ async fn second_departure_after_rate_limit_can_finish_or_restart() {
 async fn dropping_transport_records_unknown_instead_of_waiting_forever() {
     let d = Desk::new();
     let l = through("m-1");
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&l]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let listener = ai7_tests::local_listener();
     listener.set_nonblocking(true).unwrap();
@@ -169,8 +169,8 @@ async fn cancelled_sender_leaves_a_second_subscriber_able_to_retry() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut d = Desk::new();
     let l = through("m-1");
-    let p = d.whole(&d.open(1));
-    let q = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&l]));
+    let q = d.whole(&d.open_with(1, &[&l]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let listener = ai7_tests::local_listener();
     listener.set_nonblocking(true).unwrap();
@@ -224,7 +224,7 @@ async fn stored_receipt_can_be_collected_during_cooling() {
     use ai7_runtime::guard::Answered;
     let d = Desk::new();
     let l = through("m-1");
-    let mut p = d.whole(&d.open(2));
+    let mut p = d.whole(&d.open_with(2, &[&l]));
     p.spans[0].to.paragraph = p.draft[2].id;
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -272,7 +272,7 @@ async fn stored_receipt_can_be_collected_during_cooling() {
 async fn failure_count_write_error_identifies_the_receipt_to_rewrite() {
     let d = Desk::new();
     let l = through("m-1");
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&l]));
     let lib = d.machine.shelf().library();
     let e = Engine::new(lib, d.process);
     lib.run(|w|{w.execute_batch("CREATE TRIGGER full BEFORE INSERT ON failure_counts BEGIN SELECT RAISE(ABORT,'合成丢写'); END;").unwrap();Ok(())}).unwrap();
@@ -303,7 +303,7 @@ async fn failure_count_write_error_identifies_the_receipt_to_rewrite() {
 async fn a_different_gateway_cannot_borrow_this_account() {
     let d = Desk::new();
     let l = through("m-1");
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&l]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let first = http::prepare(request()).unwrap();
     confirm(&d, &e, &l, &first);
@@ -407,7 +407,7 @@ async fn rotation_asks_before_parking_and_freezes_the_first_pool_to_recover() {
         now,
     )
     .unwrap();
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&a, &b]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     for (i, (status, body)) in [
         (
@@ -513,7 +513,7 @@ async fn receipt_failure_allows_only_another_local_write() {
     let d = Desk::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let line = through("m-1");
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&line]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     d.sql("CREATE TRIGGER lost BEFORE UPDATE ON attempts WHEN NEW.stage='received' BEGIN SELECT RAISE(ABORT,'合成丢写'); END");
     let http = fake(500, "{}", &calls);
@@ -570,7 +570,7 @@ async fn two_matching_400s_stop_only_the_same_kind_across_restart() {
     let calls = Arc::new(AtomicUsize::new(0));
     let line = through("m-1");
     let body = r#"{"error":{"code":"bad_option","message":"合成保密片段"}}"#;
-    let mut p = d.whole(&d.open(3));
+    let mut p = d.whole(&d.open_with(3, &[&line]));
     for i in 0..2 {
         p.place = i;
         p.spans[0].from.paragraph = p.draft[i as usize].id;
@@ -602,7 +602,7 @@ async fn unknown_rate_limit_stops_the_whole_lane_but_not_another_model() {
     let d = Desk::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let line = through("m-1");
-    let p = d.whole(&d.open(2));
+    let p = d.whole(&d.open_with(2, &[&line]));
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let reply = run(&e, &d, p.clone(), &line, fake(429, "{}", &calls)).await;
     assert!(matches!(
@@ -659,7 +659,7 @@ async fn restore_invalidates_local_confirmation_before_any_registration() {
     let d = Desk::new();
     let e = Engine::new(d.machine.shelf().library(), d.process);
     let line = through("m-1");
-    let p = d.whole(&d.open(1));
+    let p = d.whole(&d.open_with(1, &[&line]));
     let calls = Arc::new(AtomicUsize::new(0));
     let http = fake(402, "{}", &calls);
     confirm(&d, &e, &line, &http);

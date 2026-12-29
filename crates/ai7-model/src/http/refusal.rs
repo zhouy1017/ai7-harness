@@ -34,7 +34,8 @@ pub(super) fn classify(
         Some(Class::Balance) => Refusal::BalanceExhausted,
         Some(Class::ContextTooLong) => Refusal::ContextTooLong,
         Some(Class::Window) => {
-            let told = regain_time(body["error"]["message"].as_str().unwrap_or(""));
+            let told = regain_time(body["error"]["message"].as_str().unwrap_or(""))
+                .or_else(|| opencode_reset(errors, &body));
             match Refusal::wait(retry_after, now) {
                 long @ Refusal::WindowExhausted { .. } if told.is_none() => long,
                 // 只说过几秒再来的不采信：额度没了，过几秒再发还是被拒。
@@ -125,6 +126,37 @@ fn regain_time(message: &str) -> Option<u64> {
         return None;
     }
     timestamp(year, month, day, hour, minute, 0)
+}
+
+fn opencode_reset(errors: &Errors, body: &Value) -> Option<u64> {
+    if !rules(errors, Class::Window).any(|r| r.equals.as_deref() == Some("GoUsageLimitError")) {
+        return None;
+    }
+    let reset = body
+        .pointer("/error/resetsAt")
+        .or_else(|| body.pointer("/error/resetAt"))
+        .or_else(|| body.get("resetsAt"))?;
+    if let Some(n) = reset.as_u64() {
+        return Some(if n > 1_000_000_000_000 {
+            n.div_ceil(1000)
+        } else {
+            n
+        });
+    }
+    let (date, time) = reset.as_str()?.strip_suffix('Z')?.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse().ok());
+    let mut t = time.split(':');
+    let h = t.next()?.parse().ok()?;
+    let m = t.next()?.parse().ok()?;
+    let (sec, frac) = t
+        .next()?
+        .split_once('.')
+        .unwrap_or_else(|| (time.rsplit(':').next().unwrap_or(""), ""));
+    let at = timestamp(d.next()??, d.next()??, d.next()??, h, m, sec.parse().ok()?)?;
+    if d.next().is_some() || t.next().is_some() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(at + u64::from(frac.bytes().any(|b| b != b'0')))
 }
 
 fn timestamp(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> Option<u64> {

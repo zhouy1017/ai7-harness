@@ -398,7 +398,11 @@ impl<'a> Engine<'a> {
         if line.route.track != Channel::Direct {
             return pause(GapWhy::ToolsNotProvenOff {});
         }
-        if !http.matches(&line) || sending.request != http.digest() || now.process != self.process {
+        if !self.bound(store, &p, &line)?
+            || !http.matches(&line)
+            || sending.request != http.digest()
+            || now.process != self.process
+        {
             return pause(GapWhy::OutsideGrant {});
         }
         if !self.confirmed(&line, http.address())? {

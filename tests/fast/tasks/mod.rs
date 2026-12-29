@@ -3,6 +3,7 @@
 pub(crate) mod desk;
 mod dispatch;
 mod restart;
+mod tree;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

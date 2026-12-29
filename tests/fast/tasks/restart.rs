@@ -2,6 +2,94 @@ use super::desk::{Desk, denied, go, receipt, request, through};
 use ai7_protocol::work::status::{Denial, SendOutcome};
 use ai7_runtime::guard::Answered;
 
+#[test]
+fn trusted_cutoff_keeps_only_complete_items_and_only_the_missing_spans_run_again() {
+    use ai7_model::send::{Answer, Outcome, Refusal, Text};
+    use ai7_protocol::work::order::Span;
+    use ai7_tasks::engine::{Delivery, deliver_list};
+    let d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    let mut part = p.spans[0];
+    part.to.paragraph = p.draft[3].id;
+    let answer = Outcome::Refused(Refusal::Truncated {
+        partial: Answer {
+            text: Text(format!(
+                "[{},{{\"bad\":",
+                serde_json::to_string(&part).unwrap()
+            )),
+            model: Some("m-1".into()),
+        },
+    });
+    let id = d.send(&p, &l).attempt();
+    let mut r = receipt(SendOutcome::Truncated);
+    r.text = serde_json::to_string(&answer).unwrap();
+    d.receive(id, r);
+    let copy = p.clone();
+    let line = l.clone();
+    let now = d.now();
+    let result = d.write(move |w| {
+        deliver_list(w, &copy, &line, &now, id, Artifact::FindingList, |item| {
+            serde_json::from_value::<Span>(item.clone()).ok()
+        })
+    });
+    let Delivery::Missing(left) = result else {
+        panic!("{result:?}")
+    };
+    assert!(!left.is_empty());
+    assert_ne!(left, p.spans);
+    assert_eq!(
+        d.count("SELECT count(*) FROM artifacts WHERE json_array_length(body)=1"),
+        1
+    );
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 1);
+    let mut next = p.clone();
+    next.spans = left;
+    let resumed = d.send(&next, &through("m-2")).attempt();
+    assert_ne!(id, resumed);
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+}
+
+#[test]
+fn malformed_success_gets_exactly_one_more_try() {
+    use ai7_model::send::{Answer, Outcome, Text};
+    use ai7_tasks::engine::{Delivery, deliver_list};
+    let d = Desk::new();
+    let l = through("m-1");
+    let p = d.whole(&d.open(1));
+    for i in 0..2 {
+        let id = d.send(&p, &l).attempt();
+        let mut r = receipt(SendOutcome::Completed);
+        r.text = serde_json::to_string(&Outcome::Completed(Answer {
+            text: Text("[".into()),
+            model: Some("m-1".into()),
+        }))
+        .unwrap();
+        d.receive(id, r);
+        let copy = p.clone();
+        let line = l.clone();
+        let now = d.now();
+        let got = d.write(move |w| {
+            deliver_list(w, &copy, &line, &now, id, Artifact::FindingList, |_| None)
+        });
+        assert_eq!(
+            got,
+            if i == 0 {
+                Delivery::AskAgain
+            } else {
+                Delivery::Paused
+            }
+        );
+    }
+    assert!(matches!(d.register(&p, &l), Answered::Refused { .. }));
+    assert_eq!(d.count("SELECT count(*) FROM attempts"), 2);
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 0);
+    assert_eq!(
+        d.count("SELECT count(*) FROM run_steps WHERE state='parked'"),
+        1
+    );
+}
+
 fn revision(desk: &Desk) -> i64 {
     desk.count("SELECT coalesce(max(version),0) FROM partition_versions WHERE area='tasks'")
 }

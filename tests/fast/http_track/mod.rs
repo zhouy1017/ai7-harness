@@ -126,6 +126,38 @@ fn serve(replies: Vec<String>) -> (ConfirmedAddress, Arc<Mutex<Vec<String>>>) {
     (ConfirmedAddress::confirm(&base).unwrap(), seen)
 }
 
+#[tokio::test]
+async fn empty_slow_and_oversized_lists_preserve_the_last_good_one() {
+    let last = ModelList {
+        models: vec!["old".into()],
+        fetched_at: 123,
+    };
+    for raw in [
+        r#"{"data":[]}"#.into(),
+        format!(
+            r#"{{"data":[{{"id":"a"}}],"x":"{}"}}"#,
+            "x".repeat(4 * 1024 * 1024)
+        ),
+    ] {
+        let (addr, seen) = serve(vec![reply(200, "", &raw)]);
+        let got = list(&addr, Format::ChatCompletions, Some(last.clone())).await;
+        assert_eq!(got.list.as_ref(), Some(&last));
+        assert_eq!(got.failed, Some(ListFailure::Unreadable));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+    let listener = ai7_tests::local_listener();
+    let got = refresh_models(ListRequest {
+        format: Format::ChatCompletions,
+        url: format!("http://{}/models", listener.local_addr().unwrap()),
+        key: Secret::new("fake-no-key".into()),
+        timeout: Duration::from_millis(200),
+        previous: Some(last.clone()),
+    })
+    .await;
+    assert_eq!(got.failed, Some(ListFailure::TimedOut));
+    assert_eq!(got.list, Some(last));
+}
+
 async fn list(address: &ConfirmedAddress, format: Format, previous: Option<ModelList>) -> Listing {
     refresh_models(ListRequest {
         format,
