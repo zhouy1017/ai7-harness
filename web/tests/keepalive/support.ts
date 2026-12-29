@@ -154,9 +154,13 @@ export const slowDisk = (page: Page, ms: number) =>
 
 /**
  * 往后本机每写一样，拖 `ms` 这么久；记的东西里带着 `fail` 这几个字的，拖完了写不进去。
- * 轮到写的时候看的是最近一次的吩咐；`fail` 是空串就什么都写不进去。
+ * 轮到写的时候看的是最近一次的吩咐；`fail` 是空串就什么都写不进去。`held` 是一直拖着，等到再吩咐一次
+ * 才写完：要看“写了 1 秒还没有结果”那一段时用它，不靠掐时间。
  */
-export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
+export const disk = (
+  page: Page,
+  how: { ms?: number; fail?: string; held?: boolean },
+) =>
   page.evaluate((how) => {
     type Patched = typeof IDBObjectStore.prototype & {
       real?: IDBObjectStore["put"];
@@ -167,7 +171,8 @@ export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
     if (store.real) return;
     const real = (store.real = store.put);
     store.put = function (...asked) {
-      const { ms = 0, fail } = store.how!;
+      const mine = store.how!;
+      const { ms = 0, fail, held } = mine;
       const failing =
         fail !== undefined && JSON.stringify(asked[0]).includes(fail);
       const until = performance.now() + ms;
@@ -175,13 +180,39 @@ export const disk = (page: Page, how: { ms?: number; fail?: string }) =>
       window.puts = (window.puts ?? 0) + 1;
       const done = real.apply(this, asked);
       const wait = (): void => {
-        if (performance.now() < until) this.count().onsuccess = wait;
-        else if (failing) this.transaction.abort();
+        if (held ? store.how === mine : performance.now() < until) {
+          this.count().onsuccess = wait;
+        } else if (failing) this.transaction.abort();
       };
       wait();
       return done;
     };
   }, how);
+
+/** 本机清的时候慢这么久，做成了才算完。 */
+export const slowClear = (page: Page, ms: number) =>
+  page.evaluate((ms) => {
+    const real = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      IDBObjectStore.prototype.delete = real;
+      const until = performance.now() + ms;
+      const wait = (): void => {
+        if (performance.now() < until) this.count().onsuccess = wait;
+      };
+      wait();
+      return real.call(this, key);
+    };
+  }, ms);
+/** 等到手头打的都收下了，这本书的字和批注在本机是这个样子。 */
+export const settledAs = (page: Page, kept: "stored" | "lost") =>
+  expect
+    .poll(() =>
+      page.evaluate(() => {
+        const { editor, kept } = window.app.current!;
+        return editor!.hasPending ? "pending" : kept;
+      }),
+    )
+    .toBe(kept);
 
 /** 装了 `disk` 以后，本机开始写过几样。 */
 export const puts = (page: Page) => page.evaluate(() => window.puts ?? 0);
@@ -226,6 +257,30 @@ export async function crash(page: Page): Promise<Page> {
   await next.goto("/tests/keepalive/page.html");
   return next;
 }
+
+/** 做完 `act` 等到答应关窗口，页面就停在那一刻没了，再打开一个。没有答应就等不到。 */
+export async function gone(
+  page: Page,
+  act: () => Promise<unknown>,
+): Promise<Page> {
+  await page.evaluate(() => (window.library.endsOnClose = true));
+  const ended = page.waitForEvent("console", {
+    predicate: (one) => one.text() === "窗口没了",
+    timeout: 15_000,
+  });
+  // 页面停住以后，点它的那一下也等不到回音。
+  void act().catch(() => {});
+  await ended;
+  // 停住的页面不理会 `crash` 的办法。直接关掉，它没来得及做的也都没有了。
+  const context = page.context();
+  await page.close();
+  const next = await context.newPage();
+  await next.goto("/tests/keepalive/page.html");
+  return next;
+}
+
+/** 另存出来的文件，最近的那一份在最后。 */
+export const files = (page: Page) => page.evaluate(() => window.library.saved);
 
 export const box = (page: Page) =>
   page.getByRole("textbox", { name: "批注内容" });
