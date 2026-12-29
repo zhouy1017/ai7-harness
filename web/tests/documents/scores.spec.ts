@@ -425,6 +425,62 @@ test("只重写评语没有回音，查了没有开始：编辑没说过话，�
   await started(page);
 });
 
+test("只重写评语开始了、回话没送到，自动查又断开：不说没有做，留着“查一下结果”，不能再点一次", async ({
+  page,
+}) => {
+  await report(page);
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start", { answered: true });
+    window.fake.hold("tasks.one");
+  });
+  await button(page, "只重写评语").click();
+  await page.getByRole("dialog").getByRole("button", { name: "开始" }).click();
+  await started(page);
+  await reconnect(page);
+  await expect
+    .poll(async () => (await calls(page, "tasks.one")).length)
+    .toBeGreaterThan(0);
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(notice(page)).toContainText(
+    "刚才查过，没有查出来：后台服务断开了。先别再做一次，过一会儿再查。",
+  );
+  for (const words of ["没有做", "没有改动", "再试一次"]) {
+    await expect(page.getByText(words)).toHaveCount(0);
+  }
+  await expect(
+    notice(page).getByRole("button", { name: "查一下结果" }),
+  ).toBeVisible();
+  await expect(button(page, "只重写评语")).toBeDisabled();
+  await started(page);
+});
+
+test("只重写评语以前要先把手改存成一版，回话在路上恢复过备份：不开始，说清楚", async ({
+  page,
+}) => {
+  await report(page);
+  await type(page, "手改的一句。");
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await page.evaluate(() =>
+    window.fake.hold("documents.save_version", { answered: true }),
+  );
+  await button(page, "只重写评语").click();
+  await page.getByRole("dialog").getByRole("button", { name: "开始" }).click();
+  await expect
+    .poll(() => calls(page, "documents.save_version"))
+    .toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.operation("r", {
+      kind: { name: "backup.restore" },
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    window.fake.release("documents.save_version");
+  });
+  await expect(notice(page)).toContainText("恢复或者合并过备份");
+  await expect(notice(page)).toContainText("再点一次“只重写评语”");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
 test("有填了没有定下的分：先不让重写评语，说清为什么；定下以后再重写，编辑定的分还在", async ({
   page,
 }) => {

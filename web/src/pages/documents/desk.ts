@@ -9,6 +9,7 @@ import type { TaskId } from "../../generated/TaskId";
 import type { App } from "../../shell/app";
 import { Held } from "../../shell/held";
 import { Store } from "../../shell/store";
+import { libraryOf } from "../tasks/swaps";
 import { HandEdits } from "./edits";
 import type { Doubt } from "./intent";
 
@@ -47,6 +48,10 @@ export interface Pending {
   task: TaskId;
   /** 叫它做的是什么，编辑提的要求也在里面。 */
   words: string;
+  /** 交出去时是第几个书库。 */
+  library: number;
+  /** 另写一篇的，写的是哪一种。 */
+  writes?: DocumentKind;
   /** 查一下。只看，不会再开始一次。 */
   check: () => Promise<void>;
 }
@@ -298,6 +303,16 @@ export class Desk {
 
   pending(book: BookId): readonly Pending[] {
     return this.#waiting(book).value ?? [];
+  }
+
+  /**
+   * 叫写过这一种、有没有开始还没查清：这时再叫写一篇，可能写两遍、花两份钱。换过书库的查不清了，不拦着。
+   */
+  unsure(book: BookId, what: DocumentKind): boolean {
+    const library = libraryOf(this.app);
+    return this.pending(book).some(
+      (one) => one.writes === what && one.library === library,
+    );
   }
 
   waitFor(book: BookId, one: Pending): void {

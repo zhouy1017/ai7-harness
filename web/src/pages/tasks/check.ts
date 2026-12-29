@@ -16,7 +16,9 @@ import type { TaskId } from "../../generated/TaskId";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { TierRoute } from "../../generated/TierRoute";
 import type { App } from "../../shell/app";
-import { errorNotice } from "../../shell/nextStep";
+import { errorText } from "../../shell/errorText";
+import type { Notice } from "../../shell/nextStep";
+import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
 import { libraryOf, swapping } from "./swaps";
 
@@ -28,19 +30,39 @@ const SWAPPED =
 const LOST =
   "有几次外发的记录读不出来，看不出重发了没有。先看看发送明细，不要急着再点。";
 
-/** 查了没有查出来的，说给编辑听。 */
-export const failCheck = (app: App, caught: unknown): void => {
-  if (caught instanceof CannotTell) app.tell(caught.message);
-  else app.fail(caught);
-};
+/**
+ * 查了一次、没有查出来的缘由，接在“还不知道”那句后面说。只说碰到了什么：失败的影响和怎么办说的是这次读，
+ * 接在这里会当成那次写没有做成，再做一遍就花两份钱。
+ */
+export function whyNot(caught: unknown): string {
+  const checked = "刚才查过，没有查出来";
+  if (caught instanceof CannotTell) return `${checked}：${caught.message}`;
+  const { error } = toFailure(caught);
+  // 这几种的说法本来是说写的，摆在这里像是在说那一步。
+  const { code, reason } = error;
+  const misleads =
+    code === "OUTCOME_UNKNOWN" ||
+    code === "CANCELLED" ||
+    (code === "STORAGE_FAILED" && reason.kind === "nothing_written");
+  const about = misleads ? "。" : `：${errorText(error).what}`;
+  return `${checked}${about}先别再做一次，过一会儿再查。`;
+}
 
-/** 查了一次、没有查出来的缘由，接在“还不知道”那句后面说。 */
-export const whyNot = (caught: unknown): string =>
-  `刚才查过，没有查出来：${
-    caught instanceof CannotTell
-      ? caught.message
-      : errorNotice(toFailure(caught).error, {}).text
-  }`;
+const UNKNOWN = new ServiceFailure({
+  code: "OUTCOME_UNKNOWN",
+  reason: { kind: "no_receipt" },
+  next: "check_result",
+  retryable: false,
+  scope: "window",
+});
+
+/** 不经过写入器查的，没有查出来：照旧说还不知道，带上缘由，留着“查一下结果”。返回说的那一条。 */
+export const failCheck = (
+  app: App,
+  caught: unknown,
+  doubt: string,
+  again: () => unknown,
+): Notice => app.fail(UNKNOWN, { check_result: again }, doubt + whyNot(caught));
 
 /** 交出去的那一件：哪本书、哪个任务、交的时候是第几个书库。 */
 export interface Handed {
@@ -90,13 +112,14 @@ async function anyUnsent(
   do {
     const params: ReadSends = { book, task, unknown_only: true, after };
     const read = await app.client.read({ name: "tasks.sends", params });
+    // 命中了也要先看还是不是那个书库：换过的，那里面的说的是早先。
+    sameLibrary(app, library);
     const { items, unreadable, next }: Page<SendRecord> = read!.value;
     if (items.some(({ attempt }) => attempts.includes(attempt))) return true;
     // 读不出来的里面可能就有它，看不出来。
     if (unreadable.length > 0) throw new CannotTell(LOST);
     after = next;
   } while (after !== null);
-  sameLibrary(app, library);
   return false;
 }
 

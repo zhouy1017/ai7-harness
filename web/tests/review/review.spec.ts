@@ -1767,6 +1767,60 @@ for (const [how, known, settleIt] of [
   });
 }
 
+for (const [why, words] of [
+  ["超时", "等的时间太长，这一步停下了。"],
+  ["服务又断开", "后台服务断开了。"],
+] as const) {
+  test(`审阅开始了、回话没送到，查的时候${why}：两处的“查一下”都不说没有做，只开始一次`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    await button(page, "开始审阅").click();
+    await page.evaluate(() =>
+      window.fake.hold("tasks.start", { answered: true }),
+    );
+    const start = dialog(page).getByRole("button", { name: "开始审阅" });
+    await start.click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate(() => {
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
+    for (const name of ["查一下结果", "查一下", "查一下结果"]) {
+      const before = (await sent(page, "tasks.one")).length;
+      await page.evaluate(() => window.fake.hold("tasks.one"));
+      await button(page, name).click();
+      await expect
+        .poll(async () => (await sent(page, "tasks.one")).length)
+        .toBeGreaterThan(before);
+      await page.evaluate((cut) => {
+        const { fake } = window;
+        if (cut) fake.disconnect();
+        else {
+          fake.on("tasks.one", () => {
+            throw window.failure({
+              code: "TIMED_OUT",
+              reason: { kind: "nothing_written", limit_ms: 30000 },
+            });
+          });
+        }
+        fake.release("tasks.one");
+      }, why === "服务又断开");
+      await expect(
+        page.getByRole("alert").filter({
+          hasText: `刚才查过，没有查出来：${words}先别再做一次，过一会儿再查。`,
+        }),
+      ).toBeVisible();
+      for (const wrong of ["没有做", "没有改动", "再试一次"]) {
+        await expect(page.getByText(wrong)).toHaveCount(0);
+      }
+      await expect(button(page, "查一下结果")).toHaveCount(1);
+    }
+    await expect(start).toBeDisabled();
+    expect(await sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
 for (const [what, kind, restored] of [
   ["书找不到", "book", false],
   ["中间恢复过书库", "task", true],
@@ -1806,11 +1860,16 @@ for (const [what, kind, restored] of [
     await settle(page);
     await expect(page.getByText("审阅没有开始")).toHaveCount(0);
     await button(page, "查一下").click();
-    if (restored) {
-      // 上面那条“还不知道”后面也跟着缘由，这里认的是点“查一下”以后另说的那一句。
-      await expect(page.getByText(/^中间恢复或者合并过备份/)).toBeVisible();
-    }
     await settle(page);
+    // 同一件事只摆一句，两处点的“查一下”说的一样，都还能再查。
+    await expect(button(page, "查一下结果")).toHaveCount(1);
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: restored
+          ? "没有查出来：中间恢复或者合并过备份"
+          : "没有查出来：这本书找不到了。先别再做一次，过一会儿再查。",
+      }),
+    ).toBeVisible();
     await expect(page.getByText("审阅没有开始")).toHaveCount(0);
     await expect(start).toBeDisabled();
     expect(await sent(page, "tasks.start")).toHaveLength(1);

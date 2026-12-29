@@ -166,7 +166,9 @@ test("右栏里那个任务读不出来：说一声，不一直写着正在开�
   await started(page);
   const card = page.locator(".ai7-doc-card");
   await expect(card).toContainText("这个任务现在怎么样，没有读出来。");
-  await expect(card.getByRole("button", { name: "再试一次" })).toBeVisible();
+  // 原来的钮叫“再试一次”，摆在任务旁边像是再叫 AI 写一次。
+  await expect(card.getByRole("button", { name: "再看一次" })).toBeVisible();
+  await expect(card).not.toContainText(/没有做|没有改动|再试一次/);
   await expect(card).not.toContainText("正在开始…");
 });
 

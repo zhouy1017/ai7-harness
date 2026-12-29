@@ -2,6 +2,7 @@
 //
 // 发到哪从不替编辑猜：一开始总是对外（要先筛掉内部意见，FR-DOC-024），别的要自己点。
 
+import type { DocumentKind } from "../../generated/DocumentKind";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { Wanted } from "./desk";
 import { CHANNELS, KINDS, WRITABLE } from "./words";
@@ -26,6 +27,10 @@ export function wantedWords(wanted: Wanted): string {
   const who = audience ? `给${audience}看，` : "";
   return `${KINDS[what]}，${who}${CHANNELS[channel]}用`;
 }
+
+/** 叫写过这一种，有没有开始还没查清，怎么跟编辑说。 */
+export const unsureWords = (what: DocumentKind): string =>
+  `刚才叫写的${KINDS[what]}有没有开始还没查清，先不能再写一篇${KINDS[what]}，免得写两遍、花两份钱。左边写着那一件，点“查一下”。`;
 
 export function WantedFields({
   name,

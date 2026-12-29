@@ -306,6 +306,8 @@ export class HandEdits {
     this.#overSaid(one);
     try {
       let { at, content } = await this.#latest(one);
+      // 等的时候编辑说了不要：那边的也不用替它存版了。
+      if (!this.#holds(one)) return;
       if (at.edits > 0 && !swapped()) {
         const params = { manuscript, document, base: at, name: null };
         const next = at.version + 1;
@@ -322,7 +324,7 @@ export class HandEdits {
           return;
         }
       }
-      // 等的时候编辑又说不要了。
+      // 替那边存版的时候也可能说。
       if (!this.#holds(one)) return;
       if (swapped()) return this.#overSaid(one, app.tell(SWAPPED));
       this.#on(one, at);

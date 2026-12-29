@@ -13,7 +13,7 @@ import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
 import type { Filling, Written } from "./desk";
-import { WantedFields } from "./wanted";
+import { unsureWords, WantedFields } from "./wanted";
 
 const TIERS = { low: "低", medium: "中", high: "高" } as const;
 
@@ -174,6 +174,7 @@ export function ConfirmRevise({
 export function NewDocument({
   manuscript,
   filling,
+  unsure,
   onChange,
   onClose,
   onLeave,
@@ -181,6 +182,8 @@ export function NewDocument({
 }: {
   manuscript: ManuscriptId;
   filling: Filling;
+  /** 叫写过这一种，有没有开始还没查清。 */
+  unsure: boolean;
   onChange: (filling: Filling) => void;
   onClose: () => void;
   onLeave: () => void;
@@ -218,6 +221,7 @@ export function NewDocument({
         />
       </label>
       {check.node}
+      {unsure && <p role="status">{unsureWords(wanted.what)}</p>}
       <footer>
         <button type="button" onClick={onClose}>
           取消
@@ -225,7 +229,7 @@ export function NewDocument({
         <button
           type="button"
           class="primary"
-          disabled={!check.ready}
+          disabled={!check.ready || unsure}
           onClick={() => onStart({ wanted, asked: asked.trim() }, check.resend)}
         >
           开始写

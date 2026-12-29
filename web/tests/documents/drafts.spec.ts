@@ -540,6 +540,27 @@ for (const landed of [true, false]) {
   });
 }
 
+test("点了用我写的又说不要：不替那边存版，也不盖，两种写都没有", async ({
+  page,
+}) => {
+  await clash(page);
+  await hold(page, "documents.one" as never, true);
+  const before = (await calls(page, "documents.one")).length;
+  await button(page, "用我写的这一份").click();
+  await expect
+    .poll(async () => (await calls(page, "documents.one")).length)
+    .toBeGreaterThan(before);
+  await button(page, "不要我写的，看现在的").click();
+  await page.evaluate(() => window.fake.release("documents.one"));
+  await expect(button(page, "用我写的这一份")).toHaveCount(0);
+  await expect(para(page)).toHaveValue("新闻稿第二版。");
+  await page.waitForTimeout(300);
+  expect(await calls(page, SAVE_VERSION)).toEqual([]);
+  // 只有冲突以前交过的那一次。
+  expect(await calls(page, "documents.save")).toHaveLength(1);
+  expect(JSON.stringify((await press(page)).working)).toContain("那边手改甲。");
+});
+
 test("用我写的：没有回音以后不查、直接再点，盖上了，旧提示一样收走", async ({
   page,
 }) => {
@@ -1045,3 +1066,209 @@ for (const [what, landed, also, words, not] of [
     await expect(chat(page)).toHaveValue("短一点");
   });
 }
+
+for (const [when, held] of [
+  ["头一次读的回话在路上", "first"],
+  ["存版的回话在路上", "save"],
+  ["存了版、第二次读的回话在路上", "second"],
+] as const) {
+  test(`叫它改，${when}恢复过备份，那边同一篇同一版是别的字：不开始，说清楚，话还在`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    if (held !== "first") {
+      await type(page, "手改的一句。");
+      await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+    }
+    const reads = async () => (await calls(page, "documents.one")).length;
+    /** 扣住下一次读这一篇的回话。 */
+    const holdRead = () =>
+      page.evaluate(() =>
+        window.fake.hold("documents.one", { answered: true }),
+      );
+    let before = await reads();
+    if (held === "first") await holdRead();
+    else await hold(page, SAVE_VERSION, true);
+    await say(page, "短一点");
+    if (held !== "first") {
+      await expect.poll(() => calls(page, SAVE_VERSION)).toHaveLength(1);
+    }
+    if (held === "second") {
+      before = await reads();
+      await holdRead();
+      await page.evaluate(() => window.fake.release("documents.save_version"));
+    }
+    if (held !== "save") await expect.poll(reads).toBeGreaterThan(before);
+    await page.evaluate(restoredOnce);
+    await page.evaluate(() => {
+      // 恢复回来的库里，也正好是这一版、没有手改，字不一样。
+      window.server.doc("press").versions.at(-1)!.title = "另一个库里的";
+      window.fake.release("documents.save_version");
+      window.fake.release("documents.one");
+    });
+    await expect(notice(page)).toContainText("恢复或者合并过备份");
+    await expect(talk(page)).toContainText("AI 没有开始改");
+    await expect(chat(page)).toHaveValue("短一点");
+    await page.waitForTimeout(300);
+    expect(await calls(page, "tasks.start")).toEqual([]);
+  });
+}
+
+test("叫它改，存版的回话来的时候正在恢复备份：不开始，说清楚，话还在", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await type(page, "手改的一句。");
+  await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await hold(page, SAVE_VERSION, true);
+  await say(page, "短一点");
+  await expect.poll(() => calls(page, SAVE_VERSION)).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.operation("r", {
+      kind: { name: "backup.restore" },
+      status: { state: "running" },
+    });
+    window.fake.release("documents.save_version");
+  });
+  await expect(notice(page)).toContainText("正在恢复备份");
+  await expect(chat(page)).toHaveValue("短一点");
+  await page.waitForTimeout(300);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+// ---- 查结果的时候这次读也没有成
+
+/** 失败的影响和怎么办说的是这次读，不能摆出来：编辑会当成那次写没有做，再做一遍就花两份钱。 */
+async function neverUrges(page: Page): Promise<void> {
+  for (const words of ["没有做", "没有改动", "再试一次"]) {
+    await expect(page.getByText(words)).toHaveCount(0);
+  }
+}
+/** 查的时候超时。 */
+const slowRead = (page: Page, name: "tasks.one" | "documents.one") =>
+  page.evaluate((name) => {
+    window.fake.on(name, () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  }, name);
+
+test("“新建”开始了、回话没送到，接上以后自动查又断开：留着“查一下结果”，没查清不能再写一篇同样的", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  const startNew = async (what: string) => {
+    await button(page, "新建").click();
+    await created(page).getByLabel(what, { exact: true }).check();
+  };
+  await page.evaluate(() => window.fake.hold("tasks.one"));
+  await cutOff(
+    page,
+    "tasks.start",
+    async () => {
+      await startNew("新闻稿");
+      await created(page).getByRole("button", { name: "开始写" }).click();
+    },
+    { landed: true },
+  );
+  // 清单里看得出已经在写了，自己去查，这时服务又断了。
+  await expect
+    .poll(async () => (await calls(page, "tasks.one")).length)
+    .toBeGreaterThan(0);
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(notice(page)).toContainText(
+    "还不知道 AI 开始了没有。点“查一下结果”，只去看，不会再开始一次",
+  );
+  await expect(notice(page)).toContainText(
+    "刚才查过，没有查出来：后台服务断开了。先别再做一次，过一会儿再查。",
+  );
+  await neverUrges(page);
+  await expect(button(page, "查一下结果")).toHaveCount(1);
+  await expect(list(page)).toContainText("有没有开始还说不准：另写一篇新闻稿");
+
+  // 同一种的不能再写一篇，别的照常。
+  await startNew("新闻稿");
+  const go = created(page).getByRole("button", { name: "开始写" });
+  await expect(created(page)).toContainText("有没有开始还没查清");
+  await expect(go).toBeDisabled();
+  await created(page).getByLabel("书讯", { exact: true }).check();
+  await expect(go).toBeEnabled();
+  await created(page).getByRole("button", { name: "取消" }).click();
+  // 从右栏里叫另写一篇，也一样。
+  await swap(page);
+  await target(page, "另写一篇").click();
+  await say(page, "要突出校注");
+  await expect(talk(page)).toContainText("有没有开始还没查清");
+  await expect(chat(page)).toHaveValue("要突出校注");
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+
+  // 查清了：开始了，也就能再写。
+  await page.evaluate(() => window.fake.release("tasks.one"));
+  await expect(list(page)).not.toContainText("有没有开始还说不准");
+  await expect(button(page, "查一下结果")).toHaveCount(0);
+  await startNew("新闻稿");
+  await expect(go).toBeEnabled();
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+});
+
+test("叫它改没有回音，在左栏查也没有查成：不说没有做，提示和左栏都还能再查，查清了两处都收走", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await slowRead(page, "tasks.one");
+  await cutOff(page, "tasks.start", () => say(page, "短一点"), {
+    landed: false,
+  });
+  for (let turn = 0; turn < 2; turn += 1) {
+    await lookFirst(page);
+    await list(page).getByRole("button", { name: "查一下" }).click();
+    await expect(notice(page)).toContainText(
+      "刚才查过，没有查出来：等的时间太长",
+    );
+    await neverUrges(page);
+    await expect(button(page, "查一下结果")).toHaveCount(1);
+  }
+  await lookFirst(page);
+  await button(page, "查一下结果").click();
+  await expect(notice(page)).toContainText("刚才查过，没有查出来");
+  await page.evaluate(() =>
+    window.fake.on("tasks.one", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+    }),
+  );
+  await lookFirst(page);
+  await button(page, "查一下结果").click();
+  await expect(notice(page)).toContainText("查过了，没有开始");
+  await expect(button(page, "查一下结果")).toHaveCount(0);
+  await expect(list(page)).not.toContainText("有没有开始还说不准");
+  await expect(chat(page)).toHaveValue("短一点");
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+});
+
+test("用我写的：替那边存版写下了、没有回音，查的时候没读成：不说没有改动", async ({
+  page,
+}) => {
+  await clash(page);
+  await cutOff(
+    page,
+    SAVE_VERSION,
+    () => button(page, "用我写的这一份").click(),
+    { landed: true },
+  );
+  await expect(notice(page)).toContainText("还不知道那边的手改");
+  await slowRead(page, "documents.one");
+  await check(page);
+  await expect(notice(page)).toContainText(
+    "刚才查过，没有查出来：等的时间太长，这一步停下了。先别再做一次，过一会儿再查。",
+  );
+  await expect(notice(page)).not.toContainText(/没有做|没有改动|再试一次/);
+  await expect(button(page, "查一下结果")).toBeVisible();
+  expect(await calls(page, SAVE_VERSION)).toHaveLength(1);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});

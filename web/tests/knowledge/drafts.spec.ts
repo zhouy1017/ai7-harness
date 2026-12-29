@@ -652,6 +652,40 @@ for (const [how, landed, typed] of [
   });
 }
 
+for (const [how, steps] of [
+  ["删空又填回去", ["", "那末"]],
+  ["改了又改回来", ["那末儿", "那末"]],
+] as const) {
+  for (const lost of [false, true]) {
+    test(`“不用我定的”交出去以后把填着的${how}（${lost ? "回话丢了、查到办成了" : "回话到得晚"}）：算又动过，不清掉，关窗口要问`, async ({
+      page,
+    }) => {
+      await open(page, "standard_by_editor");
+      const word = page.getByLabel("再容许一种写法").first();
+      await word.fill("那末");
+      await button(page, "不用我定的，下次审阅让 AI7 重新判断").click();
+      const go = async () => {
+        await button(page, "不用我定的").click();
+        await expect.poll(() => count(page, "brief.set_standard")).toBe(1);
+        for (const text of steps) await word.fill(text);
+      };
+      if (lost) {
+        await cutOff(page, "brief.set_standard", go, { landed: true });
+        await check(page);
+      } else {
+        await hold(page, "brief.set_standard", true);
+        await go();
+        await release(page, "brief.set_standard");
+      }
+      await expect(region(page, "审阅标准")).toContainText("还没有定");
+      const stray = page.getByRole("alert").filter({ hasText: "“那末”" });
+      await expect(stray).toContainText("没有加上");
+      await asksAbout(page, "要容许的写法“那末”", "还没有存好");
+      expect(await count(page, "brief.set_standard")).toBe(1);
+    });
+  }
+}
+
 test("要容许的写法填到一半，那一部分在别处去掉了：填的说出来，说了不要才不问", async ({
   page,
 }) => {

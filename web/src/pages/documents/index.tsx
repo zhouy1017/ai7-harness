@@ -647,6 +647,7 @@ export function Page({ session }: { session: Session }) {
         <NewDocument
           manuscript={manuscript}
           filling={creating}
+          unsure={desk.unsure(book, creating.wanted.what)}
           onChange={(next) => desk.creating(book).set(next)}
           onClose={() => desk.closeNew(book)}
           onLeave={() => desk.leaveNew(book)}

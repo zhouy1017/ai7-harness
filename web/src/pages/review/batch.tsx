@@ -1,6 +1,12 @@
 // 一章里机械类的建议，看过以后一次接受；不满意，一步整批退回。
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
 import type { Finding } from "../../generated/Finding";
 import type { IntentId } from "../../generated/IntentId";
 import type { Mark } from "../../generated/Mark";
@@ -119,17 +125,19 @@ export function BatchBox({
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLElement>(null);
-  const key = wanted.map(({ id }) => id).join();
+  const key = JSON.stringify(
+    wanted.map(({ id, mark, seen }) => [id, mark, seen?.at]),
+  );
   const shown = useShown();
-  // 要接受的换了、重读了、切走又回来，就换一个。对不上现在这一次的，看过的也不算。
+  // 要接受的换了、换了标记或者位置、重读了、切走又回来，就换一个。对不上现在这一次的，看过的也不算。
   const turn = useMemo(() => ({}), [key, round, lacking, shown]);
   const [read, setRead] = useState<{ turn: object; plan?: Plan }>();
   const now = read?.turn === turn ? read : undefined;
   const found = now?.plan;
   const failed = !!now && !found;
   useEffect(() => box.current!.focus(), []);
-  useEffect(() => {
-    // 切走了不发请求，回来再读一遍。
+  useLayoutEffect(() => {
+    // 切走了不发请求，回来再读一遍。要赶在画出来以前停：等画完才收，刚到的答复还会追问下一页。
     if (lacking || !shown) return;
     let current = true;
     let unreadable: readonly string[] = [];
@@ -170,8 +178,8 @@ export function BatchBox({
           applied: null,
         })),
       take,
-      // 重交过的，以最后一次的号为准。
-      { verb: "accepted", sent: (now) => (intent = now) },
+      // 照列出来的做，换了地方的不写。重交过的，以最后一次的号为准。
+      { verb: "accepted", listed: true, sent: (now) => (intent = now) },
     );
     if (!done) {
       setBusy(false);

@@ -496,29 +496,24 @@ for (const last of [false, true]) {
     );
     await openBatch(page);
     await expect.poll(() => listings(page)).toBe(1);
-    /** 别处拒绝了一条，扣着的答复这才送到。 */
-    const elsewhere = (mark: string, again = false) =>
-      page.evaluate(
-        ([mark, again]) => {
-          const { fake } = window;
-          window.marks.find(({ id }) => id === mark)!.state = "rejected";
-          fake.change("marks", "first", false);
-          fake.release("marks.page");
-          if (again) fake.hold("marks.page", { answered: true });
-        },
-        [mark, again] as const,
-      );
+    /** 扣着的头一页送到以前，别处拒绝了一条：后面答的都是另一版。 */
+    const elsewhere = (again: boolean) =>
+      page.evaluate((again) => {
+        const { fake } = window;
+        window.marks.find(({ id }) => id === "changed")!.state = "rejected";
+        fake.change("marks", "first", false);
+        fake.release("marks.page");
+        if (again) fake.hold("marks.page", { answered: true });
+      }, again);
     if (last) {
       // 末页答的已经是另一版：没切走就要从头再读。
-      await page.evaluate(() => {
-        window.fake.release("marks.page");
-        window.fake.hold("marks.page", { answered: true });
-      });
+      await elsewhere(true);
       await expect.poll(() => listings(page)).toBe(2);
     }
     await button(page, "书库").click();
     await expect(batch(page)).toBeHidden();
-    await elsewhere("changed");
+    if (last) await page.evaluate(() => window.fake.release("marks.page"));
+    else await elsewhere(false);
     // 答复隔几毫秒就到，真要接着问早就问了。
     await page.waitForTimeout(300);
     expect(await listings(page)).toBe(last ? 2 : 1);
@@ -536,6 +531,82 @@ for (const last of [false, true]) {
     await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
     expect((await sent(page, "marks.change"))[0]!.params.changes).toMatchObject(
       [{ kind: "decide", mark: "ok1" }],
+    );
+  });
+}
+
+test("“全部接受”列出来以后，有一条定到了同一段里另一处同样的字：不照旧清单写，列出现在的再由编辑点", async ({
+  page,
+}) => {
+  await mechanicals(page);
+  await page.evaluate(() => {
+    // “一”在这一段里有两处，“ok2”先定在头一处。抢着那一处的拿掉。
+    const one = window.marks.find(({ id }) => id === "ok2")!;
+    one.quote = "一";
+    one.position = { ...one.position, start: 8, end: 9 };
+    const taken = ["clash", "other"];
+    window.marks = window.marks.filter(({ id }) => !taken.includes(id));
+  });
+  await openBatch(page);
+  await expect(accept(page)).toHaveText("接受这 2 条");
+  await page.evaluate(() => {
+    const one = window.marks.find(({ id }) => id === "ok2")!;
+    one.position = { ...one.position, start: 12, end: 13 };
+  });
+  await accept(page).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "刚才在别处改过了" }),
+  ).toBeVisible();
+  await expect(accept(page)).toHaveText("接受这 2 条");
+  expect(await sent(page, "marks.change")).toHaveLength(0);
+  await accept(page).click();
+  await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+});
+
+for (const [what, takes] of [
+  ["换了一条标记", "new"],
+  ["定到了别处", "ok1"],
+] as const) {
+  test(`“全部接受”列出来以后，同一条发现${what}：重读回来以前旧按钮不在，读回来只交现在的`, async ({
+    page,
+  }) => {
+    await mechanicals(page);
+    await openBatch(page);
+    await expect(accept(page)).toHaveText("接受这 2 条");
+    await page.evaluate((takes) => {
+      const { fake, served } = window;
+      const old = window.marks.find(({ id }) => id === "ok1")!;
+      const moved = { ...old.position, start: 1, end: 2 };
+      if (takes === "new") {
+        // 原来那条标记还在、还等着处置，位置和字都一样：光比位置挡不住。
+        window.marks.push({ ...old, id: takes as never });
+        for (const one of served.findings) {
+          if (one.mark === "ok1") one.mark = takes as never;
+        }
+      } else {
+        Object.assign(old, { quote: "子", position: moved });
+        for (const one of served.findings) {
+          if (one.mark === "ok1") one.seen = { at: moved, quote: "子" };
+        }
+      }
+      fake.hold("marks.page");
+      fake.change("findings", "first");
+    }, takes);
+    await expect(batch(page)).toContainText("正在看这几条能不能接受");
+    await expect(accept(page)).toHaveCount(0);
+    if (takes === "new") {
+      await page.evaluate(() => {
+        window.marks = window.marks.filter(({ id }) => id !== "ok1");
+      });
+    }
+    await page.evaluate(() => window.fake.release("marks.page"));
+    await expect(accept(page)).toHaveText("接受这 2 条");
+    await accept(page).click();
+    await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+    expect((await sent(page, "marks.change"))[0]!.params.changes).toMatchObject(
+      [{ mark: "ok2" }, { mark: takes }].sort((one) =>
+        one.mark === "ok1" ? -1 : 1,
+      ),
     );
   });
 }

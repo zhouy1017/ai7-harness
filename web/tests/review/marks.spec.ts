@@ -553,3 +553,152 @@ test("五千条散开：头一屏只摆一批，读几次只看有几页，换�
   await settle(page);
   expect(await reads()).toBe(3);
 });
+
+/** 数组一共被走过多少个：展开、筛、摆，都算。翻一页就把前面的重抄一遍，条数翻倍它就翻两番。 */
+const countWork = () => {
+  const counter = window as unknown as { work: number };
+  counter.work = 0;
+  const proto = Array.prototype as unknown as Record<
+    string | symbol,
+    (...all: unknown[]) => unknown
+  >;
+  const names = [
+    Symbol.iterator,
+    ...["map", "filter", "flatMap", "forEach", "some", "every", "find"],
+    ...["flat", "concat", "slice", "reduce", "join"],
+  ];
+  for (const name of names) {
+    const real = proto[name]!;
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      writable: true,
+      value(this: unknown[], ...all: unknown[]) {
+        counter.work += this.length;
+        return real.apply(this, all);
+      },
+    });
+  }
+};
+
+/** `which` 有 `count` 条，五十条一页，后面的先扣着。放出来以后，摆出来一共走过多少个。 */
+async function workFor(
+  page: Page,
+  which: "findings.page" | "marks.page",
+  count: number,
+): Promise<number> {
+  await mount(page, { findings: [], marks: [] }, () =>
+    page
+      .evaluate(
+        ([which, count, mark, finding]) => {
+          const all = Array.from({ length: count }, (_, nth) => {
+            const id = `n${nth}`;
+            return which === "marks.page"
+              ? { ...mark, id }
+              : { ...finding, id, reason: `理由${id}` };
+          });
+          const pages: unknown[][] = [];
+          for (let from = 0; from < count; from += 50) {
+            pages.push(all.slice(from, from + 50));
+          }
+          window.fake.on(which, (params) => {
+            const by = "which" in params ? params.which.by : "matching";
+            const nth = Number(params.after ?? 0);
+            return {
+              items: (by === "matching" ? pages[nth] : []) as never[],
+              unreadable: [],
+              next: pages[nth + 1] ? String(nth + 1) : null,
+            };
+          });
+        },
+        [
+          which,
+          count,
+          mark("m"),
+          finding("f", {
+            views: ["by_chapter"],
+            chapter: "c1" as never,
+            seen: null,
+          }),
+        ] as const,
+      )
+      .then(() => page.evaluate(countWork)),
+  );
+  await byChapter(page);
+  // 标记都在同一句，收成一组；发现没有位置，一条一条摆。
+  await expect(
+    button(
+      page,
+      which === "marks.page"
+        ? new RegExp(`这一句 ${count} 条`)
+        : new RegExp(`^再看 200 条（还有 ${count - 200} 条`),
+    ),
+  ).toBeVisible({ timeout: 15000 });
+  await settle(page);
+  return page.evaluate(() => (window as unknown as { work: number }).work);
+}
+
+for (const which of ["findings.page", "marks.page"] as const) {
+  test(`${which} 五十条一页，从两千五百条到五千条：处理的量跟着条数走，不是翻两番`, async ({
+    page,
+  }) => {
+    test.setTimeout(60000);
+    const half = await workFor(page, which, 2500);
+    const full = await workFor(page, which, 5000);
+    expect(full / half).toBeLessThan(2.5);
+  });
+}
+
+test("分页的清单：头一页先摆；读到一半没读成的摆出读到的；再试接着读，不重读、不重、不漏；中途切走回来也接着读", async ({
+  page,
+}) => {
+  const ids = Array.from({ length: 9 }, (_, nth) => `n${nth}`);
+  await mount(page, {
+    findings: ids.map((id, nth) =>
+      finding(id, {
+        views: ["by_chapter"],
+        seen: { at: at("first-p2", nth, nth + 1), quote: "明" },
+      }),
+    ),
+    trouble: { paged: ["findings.page"], stuck: ["findings.page+"] },
+  });
+  await byChapter(page);
+  const reads = async () =>
+    (await sent(page, "findings.page")).map(({ params }) => params.after);
+  /** 同一句的收在一起，都点开再数。 */
+  const listed = async () => {
+    const more = page.getByRole("button", { name: /这一句 \d+ 条/ });
+    for (const one of await more.all()) {
+      if ((await one.getAttribute("aria-expanded")) !== "true") {
+        await one.click();
+      }
+    }
+    return (await rows(page).allInnerTexts()).map(
+      (text) => /理由(n\d)/.exec(text)![1],
+    );
+  };
+  await expect.poll(listed).toEqual(ids.slice(0, 3));
+  // 第二页读到了，第三页还没有，这时切走。
+  await page.evaluate(() => {
+    window.unstick();
+    window.trouble.stuck = ["findings.page++"];
+  });
+  await settle(page);
+  expect(await reads()).toEqual([null, "2"]);
+  await button(page, "书库").click();
+  await expect(page.locator(".ai7-review")).toBeHidden();
+  await page.evaluate(() => window.unstick());
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    window.trouble.broken = ["findings.page++"];
+  });
+  await button(page, "桂花巷").click();
+  await expect.poll(reads).toEqual([null, "2", "3", "3"]);
+  await expect(page.getByText("再试一次").first()).toBeVisible();
+  await expect.poll(listed).toEqual(ids.slice(0, 6));
+  await page.evaluate(() => {
+    window.trouble.broken = [];
+  });
+  await page.getByRole("button", { name: "再试一次" }).first().click();
+  await expect.poll(listed).toEqual(ids);
+  expect(await reads()).toEqual([null, "2", "3", "3", "3"]);
+});

@@ -1520,3 +1520,87 @@ test("重发没回话，发送明细里有读不出来的：把缘由说出来�
   ).toBeVisible();
   await onlyOnce(page);
 });
+
+for (const cut of [false, true]) {
+  test(`补查开始了、回话没送到，查的时候${cut ? "服务又断开" : "超时"}：不说没有做、没有改动，不叫人再试，补查只有一次`, async ({
+    page,
+  }) => {
+    await page.evaluate(() =>
+      window.fake.hold("tasks.start", { answered: true }),
+    );
+    await card(page, "审到一半的审阅")
+      .getByRole("button", { name: "补查没查到的" })
+      .click();
+    await dialog(page).getByRole("button", { name: "开始补查" }).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate(() => {
+      window.fake.hold("tasks.one");
+      window.fake.disconnect();
+      window.fake.release("tasks.start");
+    });
+    const notice = page.getByRole("alert");
+    const look = notice.getByRole("button", { name: "查一下结果" });
+    await expect(look).toBeVisible();
+    await page.mouse.move(0, 0);
+    await look.click();
+    await expect.poll(() => calls(page, "tasks.one")).not.toHaveLength(0);
+    await page.evaluate((cut) => {
+      const { fake } = window;
+      if (cut) return fake.disconnect();
+      fake.on("tasks.one", () => {
+        throw window.failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      });
+      fake.release("tasks.one");
+    }, cut);
+    await expect(notice).toContainText(
+      `刚才查过，没有查出来：${
+        cut ? "后台服务断开了。" : "等的时间太长，这一步停下了。"
+      }先别再做一次，过一会儿再查。`,
+    );
+    for (const wrong of ["没有做", "没有改动", "再试一次"]) {
+      await expect(page.getByText(wrong)).toHaveCount(0);
+    }
+    await expect(look).toBeVisible();
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+for (const [when, state] of [
+  ["恢复过备份", "ended"],
+  ["正在恢复备份", "running"],
+] as const) {
+  test(`重发没回话，查的时候外发明细在路上，${when}：里面有那一次也不当成查清，提示留着，不再重发`, async ({
+    page,
+  }) => {
+    const act = async () => {
+      await resend(page)();
+      await page.evaluate(() =>
+        window.fake.hold("tasks.sends", { answered: true }),
+      );
+    };
+    const before = (await calls(page, "tasks.sends")).length;
+    const notice = await loseThenLook(page, "不知道结果的审阅", act, WORKING);
+    await expect
+      .poll(async () => (await calls(page, "tasks.sends")).length)
+      .toBeGreaterThan(before + 1);
+    await page.evaluate((state) => {
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status:
+          state === "running"
+            ? { state }
+            : { state, end: { result: "succeeded" } },
+      });
+      window.fake.release("tasks.sends");
+    }, state);
+    await expect(notice).toContainText("中间恢复或者合并过备份");
+    await expect(notice).not.toContainText("再决定要不要重发");
+    await expect(
+      notice.getByRole("button", { name: "查一下结果" }),
+    ).toBeVisible();
+    await onlyOnce(page);
+  });
+}

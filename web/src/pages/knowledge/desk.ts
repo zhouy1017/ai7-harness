@@ -134,6 +134,8 @@ export class BookDesk {
   readonly pages = new Store(1);
   readonly #afters = new Set<Cursor | null>();
   readonly #words = new Map<string, Held<string>>();
+  /** 各处的写法动过几回。填回了同样的字也算又动过。 */
+  readonly #touched = new Map<Held<string>, number>();
   readonly #briefOp;
 
   constructor(
@@ -396,10 +398,8 @@ export class BookDesk {
     const { app, manuscript } = this;
     const same = (one: ReviewStandard | null, other: ReviewStandard | null) =>
       sorted(one) === sorted(other);
-    // 点的时候填着的，编辑看得见，说了都不要就一起不要。以后才填的、又改过的不算。
-    const filled = [...this.#words.values()].map(
-      (word) => [word, word.value] as const,
-    );
+    // 点的时候填着的，编辑看得见，说了都不要就一起不要。以后又动过的不算，哪怕填回了同样的字。
+    const filled = new Map(this.#touched);
     return this.#alone(() =>
       doIt<ReviewStandard | null>(app, this.#sure, {
         of: "standard",
@@ -422,8 +422,8 @@ export class BookDesk {
           app.cache.changed("rules");
           // 都不要了，加写法的框跟着没有了：交的时候填着的也不用再问。交出去以后填的留着，摆出来由编辑清。
           if (!next) {
-            for (const [word, value] of filled) {
-              if (word.value === value) word.set(undefined);
+            for (const [word, turn] of filled) {
+              if (this.#touched.get(word) === turn) word.set(undefined);
             }
           }
           done?.();
@@ -460,6 +460,11 @@ export class BookDesk {
         word.trim()
           ? [`《${this.title}》要容许的写法“${word.trim()}”`, word]
           : undefined,
+      );
+      const mine = held;
+      this.#touched.set(mine, 0);
+      mine.subscribe(() =>
+        this.#touched.set(mine, this.#touched.get(mine)! + 1),
       );
       this.#words.set(key, held);
     }

@@ -5,6 +5,7 @@ import type { WriteOp } from "../../generated/WriteOp";
 import type { BookId } from "../../generated/BookId";
 import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
+import type { Notice } from "../../shell/nextStep";
 import { sorted } from "../knowledge/desk";
 import { useSureWrite } from "../library/sureWrite";
 import {
@@ -52,6 +53,9 @@ function thingOf(book: BookId, op: WriteOp): string {
       return `${op.name} ${book}`;
   }
 }
+
+const DOUBT =
+  "刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。";
 
 const told = (done: boolean, not: string): Went =>
   done ? { done } : { done, says: not };
@@ -109,10 +113,33 @@ export function useAct(book: BookId): Act {
   const asked = useRef<{ of: string; check: () => Promise<() => void> }>(
     undefined,
   );
+  /** 页里点“查一下”没有查出来时说的那一条。 */
+  const doubted = useRef<Notice>(undefined);
   const release = () => {
+    app.withdraw(doubted.current);
     if (turn.current?.sent) setSettled((now) => now + 1);
     turn.current = undefined;
     setState("idle");
+  };
+  const checkNow = (): void => {
+    const mine = turn.current;
+    const { of, check } = asked.current!;
+    // 查的这会儿说了不查，或者从别处已经查到了的，不算。
+    const still = () => !!mine && turn.current === mine;
+    void check().then(
+      (then) => {
+        if (!still()) return;
+        sure.forget(of);
+        then();
+      },
+      (caught) => {
+        if (!still()) return;
+        // 同一件事只留一句，换成带缘由的。
+        sure.forget(of);
+        app.withdraw(doubted.current);
+        doubted.current = failCheck(app, caught, DOUBT, checkNow);
+      },
+    );
   };
   return {
     state,
@@ -159,7 +186,7 @@ export function useAct(book: BookId): Act {
               }
             },
             get doubt() {
-              return `刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。${why}`;
+              return DOUBT + why;
             },
             unsure: "刚才那一步还不知道办成没有。看一看任务现在的样子再决定。",
           })
@@ -185,19 +212,7 @@ export function useAct(book: BookId): Act {
     abandon() {
       if (turn.current && !turn.current.sent) release();
     },
-    check() {
-      const mine = turn.current;
-      const { of, check } = asked.current!;
-      void check().then(
-        (then) => {
-          // 查的这会儿说了不查，或者从上面的提示里已经查到了。
-          if (!mine || turn.current !== mine) return;
-          sure.forget(of);
-          then();
-        },
-        (caught) => failCheck(app, caught),
-      );
-    },
+    check: checkNow,
     drop() {
       if (asked.current) sure.forget(asked.current.of);
       release();

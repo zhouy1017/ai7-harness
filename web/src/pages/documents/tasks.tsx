@@ -7,7 +7,7 @@ import type { TaskId } from "../../generated/TaskId";
 import type { TaskState } from "../../generated/TaskState";
 import { gapWords, TASK_ACTIONS, TASK_STATES } from "../../features/why/words";
 import { useApp, useRead } from "../../shell/context";
-import { ReadFailed } from "../../shell/pieces";
+import { errorText } from "../../shell/errorText";
 import { useLatest } from "../../shell/tasks";
 
 const STOPPED: readonly TaskState[] = [
@@ -25,14 +25,18 @@ export function TaskCard(props: {
 }) {
   const { book, task } = props;
   const op = { name: "tasks.one", params: { book, task } } as const;
+  const { cache } = useApp();
   const { value, error } = useRead(op);
   if (!value) {
     return (
       <div class="ai7-doc-card">
         {error ? (
           <>
-            <p>这个任务现在怎么样，没有读出来。</p>
-            <ReadFailed op={op} error={error} />
+            {/* 读失败的影响和怎么办说的是这次读，摆在任务旁边会当成任务没有做，再叫一遍。 */}
+            <p>这个任务现在怎么样，没有读出来。{errorText(error).what}</p>
+            <button type="button" onClick={() => cache.check(op)}>
+              再看一次
+            </button>
           </>
         ) : (
           "正在开始…"
