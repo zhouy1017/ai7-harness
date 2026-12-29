@@ -756,6 +756,8 @@ export class Session {
     const step = this.begin(which === "undo" ? "撤销" : "重做", {
       rewrites: true,
     });
+    /** 问过了，没有可做的。没轮到就不做了的不是。 */
+    let none = false;
     try {
       const receipt = await this.perform(
         async () => {
@@ -765,6 +767,7 @@ export class Session {
           });
           const { value, version: base } = read!;
           const step = value[which];
+          none = !step;
           if (!step) return undefined;
           return {
             name: "manuscript.undo",
@@ -782,7 +785,8 @@ export class Session {
         const word = which === "undo" ? "撤销" : "重做";
         this.status.set(`没有可以${word}的了`);
       }
-      this.end(step);
+      if (none) this.app.gaveUp();
+      this.end(step, { refused: !receipt && !none });
     } catch (caught) {
       this.end(step, { refused: true });
       this.fail(caught);
@@ -900,6 +904,7 @@ export class Session {
     const wanted = waiting.filter((one) => !gone.has(one.write_id));
     const done = mergeAll(wanted.map(unsavedOf), saved.all, own);
     if (done.conflicts.length > 0 && !ask) return false;
+    if (wanted.length < waiting.length) this.app.gaveUp();
     editor.load(done.all);
     const left = remaining(wanted, done.conflicts);
     const merged = done.merged.values();
@@ -1147,8 +1152,13 @@ export class Session {
       },
       this.#local,
     );
+    /** 手头打的这一批，交出去了没有。 */
+    let handed = true;
     const pending = (has: boolean): void => {
       if (has) this.app.edited();
+      // 没有交就没了的，是改回去了、组着的字不要了，不是存成了。
+      else if (!handed) this.app.gaveUp();
+      handed = !has;
       this.#showSaveState(drafts.state);
       this.tellKept();
       this.#checkAgain();
@@ -1160,6 +1170,7 @@ export class Session {
     const events: EditorEvents = {
       onEdit: (edit, goesOn) => {
         this.app.edited();
+        handed = true;
         drafts.add(edit, goesOn, this.#swap);
         this.#swap = undefined;
       },
@@ -1243,15 +1254,18 @@ export class Session {
     const open = this.#open!;
     const step = this.begin("找上次没存的字");
     open.editor.flush();
+    let found = false;
     try {
       await open.drafts.perform(
         async () => {
           await this.#takeBack(open);
+          found = true;
           return undefined;
         },
         () => Promise.resolve(),
       );
-      this.end(step);
+      // 轮到它以前稿件换过，就没有去找。
+      this.end(step, { refused: !found });
     } catch (caught) {
       this.end(step, { refused: true });
       this.#unread = true;

@@ -2,9 +2,11 @@ import { expect, type Page, test } from "@playwright/test";
 import {
   away,
   begin,
+  beginReply,
   box,
   button,
   caret,
+  composing,
   disk,
   gone,
   line,
@@ -12,6 +14,8 @@ import {
   notice,
   open,
   order,
+  rail,
+  reply,
   settledAs,
   status,
   written,
@@ -546,5 +550,263 @@ test.describe("等编辑选留哪一份的那几份，写进本机很慢", () =>
     await settledAs(page, "stored");
     await close(page);
     await expect.poll(() => answers(page)).toEqual([true]);
+  });
+});
+
+test.describe("问着的时候没存的没有了：存成了才说都存好了，不要了的不说", () => {
+  const DONE = "现在都存好了";
+  const NONE = "现在没有要存的了";
+  const hold = (page: Page, op: string) =>
+    page.evaluate((op) => window.library.hold(op as never), op);
+  const release = (page: Page, op: string) =>
+    page.evaluate((op) => window.library.release(op as never), op);
+  const asking = async (page: Page, words: string) => {
+    await close(page);
+    await expect(notice(page)).toContainText(ASKED, { timeout: 8000 });
+    await expect(notice(page)).toContainText(words);
+  };
+  /** 问话改口说了 `words`，没有说 `not`，这时点“关闭窗口”就关。 */
+  const ends = async (page: Page, words: string, not: string) => {
+    await expect(notice(page)).toContainText(words, { timeout: 8000 });
+    await expect(notice(page)).not.toContainText(not);
+    await button(page, "关闭窗口").click();
+    await expect.poll(() => answers(page)).toEqual([false, true]);
+  };
+  /** 第 1 段打了字，服务还没有收下。 */
+  const typing = async (page: Page) => {
+    await hold(page, "manuscript.commit_edit");
+    await caret(page, 1);
+    await page.keyboard.insertText("等着存的字");
+  };
+
+  test("新批注，点“取消”", async ({ page }) => {
+    await begin(page, "写到一半");
+    await asking(page, "写到一半");
+    await button(page, "取消").click();
+    await ends(page, NONE, DONE);
+  });
+
+  test("新批注，字都删掉", async ({ page }) => {
+    await begin(page, "写到一半");
+    await asking(page, "写到一半");
+    await box(page).fill("");
+    await ends(page, NONE, DONE);
+  });
+
+  test("回复，点“取消”", async ({ page }) => {
+    await beginReply(page, "回到一半");
+    await asking(page, "回到一半");
+    await button(page, "取消").click();
+    await ends(page, NONE, DONE);
+  });
+
+  test("回复，字都删掉", async ({ page }) => {
+    await beginReply(page, "回到一半");
+    await asking(page, "回到一半");
+    await reply(page).fill("");
+    await ends(page, NONE, DONE);
+  });
+
+  test("新批注，记下了：说都存好了", async ({ page }) => {
+    await begin(page, "写到一半");
+    await asking(page, "写到一半");
+    await button(page, "记下").click();
+    await ends(page, DONE, NONE);
+  });
+
+  test("回复，记下了：说都存好了", async ({ page }) => {
+    await beginReply(page, "回到一半");
+    await asking(page, "回到一半");
+    await reply(page).press("Enter");
+    await ends(page, DONE, NONE);
+  });
+
+  test("改过再整组接受，写成了：说都存好了", async ({ page }) => {
+    await page.evaluate(() => {
+      const { library } = window;
+      library.suggest(0, 1, "改成这样");
+      library.suggest(0, 100, "远处的");
+      const [marks] = Object.values(library.kept.marks);
+      for (const one of marks!) {
+        one.bundle = { id: "一组" as never, place: null, size: 2, written: 0 };
+      }
+      library.change("marks", library.books[0]!.summary.id);
+    });
+    await rail(page);
+    await button(page, "改一改再接受").first().click();
+    const written = page.getByRole("textbox", { name: "改后的文字" });
+    await written.fill("我改过的");
+    await written.press("Enter");
+    await asking(page, "我改过的");
+    await button(page, "接受整组 2 条").click();
+    await ends(page, DONE, NONE);
+  });
+
+  for (const first of ["批注先不要，正文后存好", "正文先存好，批注后不要"]) {
+    test(`两样都有，${first}`, async ({ page }) => {
+      await begin(page, "写到一半");
+      await typing(page);
+      await asking(page, "还有文字没有保存");
+      const save = () => release(page, "manuscript.commit_edit");
+      const drop = () => button(page, "取消").click();
+      if (first.startsWith("批注")) {
+        await drop();
+        await expect(notice(page)).not.toContainText("写到一半");
+        await save();
+      } else {
+        await save();
+        await expect(notice(page)).not.toContainText("还有文字没有保存");
+        await drop();
+      }
+      await ends(page, NONE, DONE);
+    });
+  }
+
+  test("只是点开批注框又收起来，没有写字：正文存好了照样说都存好了", async ({
+    page,
+  }) => {
+    await typing(page);
+    await asking(page, "还有文字没有保存");
+    await rail(page);
+    await button(page, "加批注").click();
+    await button(page, "取消").click();
+    await release(page, "manuscript.commit_edit");
+    await ends(page, DONE, NONE);
+  });
+
+  test("正文：问着的时候又打的也存好了：说都存好了", async ({ page }) => {
+    await typing(page);
+    await asking(page, "有 1 段还没保存");
+    await caret(page, 5);
+    await page.keyboard.insertText("又打的字");
+    await expect(notice(page)).toContainText("有 2 段还没保存");
+    await expect
+      .poll(() => page.evaluate(() => window.app.current!.editor!.hasPending))
+      .toBe(false);
+    await release(page, "manuscript.commit_edit");
+    await ends(page, DONE, NONE);
+  });
+
+  test("正文：又打了几个字，没交出去就删掉了", async ({ page }) => {
+    await typing(page);
+    await asking(page, "有 1 段还没保存");
+    await caret(page, 5);
+    await page.evaluate(async () => {
+      const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      document.execCommand("insertText", false, "不");
+      await wait(50);
+      document.execCommand("delete");
+    });
+    await expect(line(page, 5)).toHaveText(/^甲书第5段/);
+    await expect
+      .poll(() => page.evaluate(() => window.app.current!.editor!.hasPending))
+      .toBe(false);
+    await release(page, "manuscript.commit_edit");
+    await ends(page, NONE, DONE);
+  });
+
+  test("正文：组着的拼音不要了", async ({ page }) => {
+    await typing(page);
+    await asking(page, "有 1 段还没保存");
+    await caret(page, 5);
+    const input = await composing(page);
+    await input.write("bu yao");
+    await expect(notice(page)).toContainText("有 2 段还没保存");
+    await input.write("");
+    await expect(line(page, 5)).toHaveText(/^甲书第5段/);
+    await expect
+      .poll(() => page.evaluate(() => window.app.current!.editor!.hasPending))
+      .toBe(false);
+    await release(page, "manuscript.commit_edit");
+    await ends(page, NONE, DONE);
+  });
+
+  test("正文：正丢着草稿就点关闭", async ({ page }) => {
+    await page.evaluate(() =>
+      window.library.elsewhere(0, 3, "别处整个换掉了。"),
+    );
+    await caret(page, 3);
+    await page.keyboard.type("我写的");
+    await expect(status(page)).toHaveText("没有存进去，草稿还在");
+    await hold(page, "manuscript.paragraphs");
+    await button(page, "丢掉草稿，用已保存的").click();
+    await asking(page, "我写的");
+    await release(page, "manuscript.paragraphs");
+    await ends(page, NONE, DONE);
+    await expect(line(page, 3)).toHaveText("别处整个换掉了。");
+  });
+
+  test("撤销：轮到它时没有可以撤销的", async ({ page }) => {
+    await page.evaluate(() =>
+      window.library.on("manuscript.history", () => ({
+        undo: null,
+        redo: null,
+      })),
+    );
+    await hold(page, "manuscript.history");
+    await caret(page, 5);
+    await button(page, "撤销").click();
+    await asking(page, "“撤销”那一步还没有做完");
+    await release(page, "manuscript.history");
+    await ends(page, NONE, DONE);
+  });
+
+  test("撤销：排着队换了库，不做了：还说它没有做完，不说存好了", async ({
+    page,
+  }) => {
+    await caret(page, 5);
+    await away(page);
+    await button(page, "撤销").click();
+    await asking(page, "“撤销”那一步还没有做完");
+    const said = await listen(page);
+    await page.evaluate(() =>
+      window.library.restored(0, { 3: "恢复回来的一段。" }),
+    );
+    await order(page, "comeBack");
+    await expect(line(page, 3)).toHaveText("恢复回来的一段。");
+    await expect(status(page)).toHaveText("已保存");
+    await page.waitForTimeout(500);
+    await expect(notice(page)).toContainText("“撤销”那一步还没有做完");
+    expect((await said()).join()).not.toContain(DONE);
+    // 先不关，就告诉他那一步没有做。
+    await button(page, "先不关").click();
+    await expect(notice(page)).toContainText("刚才点的那一步没有做");
+    expect(await answers(page)).toEqual([false]);
+  });
+
+  test("再找上次没存的字：没轮到就换了库，没有去找：不说存好了", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const real = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = () => {
+        throw new Error("这时读不出来");
+      };
+      setTimeout(() => (IDBFactory.prototype.open = real), 3000);
+    });
+    await page.reload();
+    await expect(button(page, "再试一次")).toBeVisible();
+    await away(page);
+    await button(page, "再试一次").click();
+    await asking(page, "“找上次没存的字”那一步还没有做完");
+    await page.evaluate(() =>
+      window.library.restored(0, { 3: "恢复回来的一段。" }),
+    );
+    await order(page, "comeBack");
+    await expect(line(page, 3)).toHaveText("恢复回来的一段。");
+    await page.waitForTimeout(500);
+    await expect(notice(page)).toContainText(
+      "“找上次没存的字”那一步还没有做完",
+    );
+    await expect(notice(page)).not.toContainText(DONE);
+  });
+
+  test("书放掉了，写到一半的批注跟着不要了", async ({ page }) => {
+    await begin(page, "写到一半");
+    await asking(page, "写到一半");
+    await page.evaluate(() =>
+      window.app.discard(window.app.current!.book.value.id),
+    );
+    await ends(page, NONE, DONE);
   });
 });

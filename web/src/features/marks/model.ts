@@ -403,23 +403,36 @@ export class Model {
     const place = { position, text: "", whole: "", cell: false };
     if (!goesOn) this.#setAside(old, [place], id);
     const { value } = draft;
-    if (!value.trim() || value === start) return this.#forget([id]);
+    if (!isWritten({ value, start })) {
+      if (goesOn) this.#gaveUp(old);
+      return this.#forget([id]);
+    }
     this.#store(id, { ...draft, id: this.drafts.get(id)!.id! }, [place]);
   }
 
-  /** 卡片上写了一半的不要了。 */
-  drop(id: MarkId): void {
+  /** 卡片上写了一半的不要了。`stored` 是写的已经存成了，用不着了。 */
+  drop(id: MarkId, stored = false): void {
     const old = this.drafts.get(id);
+    if (!stored) this.#gaveUp(old);
     if (old?.sent) this.#withdrawn.add(old.id!);
     this.drafts.delete(id);
     this.#forget([id]);
     this.set({});
   }
 
-  /** 新加的那条写到了这里；空着是不要了。 */
-  write(adding: Pick<Adding, "kind" | "value"> | undefined): void {
+  /** 写着字的不要了，关窗口的问话不能把它说成存好的。交出去了的另记着一份，还算在手里。 */
+  #gaveUp(old: { value: string; start?: string } | undefined): void {
+    if (old && isWritten(old)) this.session.app.gaveUp();
+  }
+
+  /** 新加的那条写到了这里；空着是不要了，`stored` 是存成了。 */
+  write(
+    adding: Pick<Adding, "kind" | "value"> | undefined,
+    stored = false,
+  ): void {
     const old = this.adding.value;
     if (!adding) {
+      if (!stored) this.#gaveUp(old);
       if (old?.sent) this.#withdrawn.add(old.id);
       this.adding.set(undefined);
       return this.#forget([NEW]);
@@ -437,7 +450,10 @@ export class Model {
     if (old && !goesOn) {
       this.#setAside({ ...old, form: old.kind }, old.places, NEW);
     }
-    if (!value.trim()) return this.#forget([NEW]);
+    if (!value.trim()) {
+      if (goesOn) this.#gaveUp(old);
+      return this.#forget([NEW]);
+    }
     this.#store(NEW, { id, form: kind, value }, places);
   }
 
@@ -540,7 +556,7 @@ export class Model {
   heardNew(handed: Adding, done: boolean): void {
     const now = this.adding.value;
     const same = now?.value === handed.value && now.kind === handed.kind;
-    if (now && done && same) this.write(undefined);
+    if (now && done && same) this.write(undefined, true);
     else if (now && now.id === handed.id) {
       const id = this.#unusedOr(now.id);
       this.adding.set({ ...now, id, sent: false });

@@ -76,7 +76,7 @@ interface Asked {
   notice: Notice;
   /** 点了“另存后关闭”，正做着。 */
   closing: boolean;
-  /** 问着的时候，有登记着没存的给编辑放弃了、改回去了。这时不能说都存好了。 */
+  /** 问着的时候，有一样没存的不是存成的，见 `App.gaveUp`。这时不能说都存好了。 */
   dropped: boolean;
 }
 
@@ -392,7 +392,11 @@ export class App {
     if (this.current === session) this.go({ page: "library" });
     // 里面的东西换过了，再来时先看稿件。
     remember(session.book.value.id, { page: undefined });
+    const held = this.#left.includes(session) || this.#half.includes(session);
     this.#drop(session);
+    if (!held) return;
+    this.gaveUp();
+    this.tellLeft();
   }
 
   #drop(session: Session): void {
@@ -691,8 +695,16 @@ export class App {
       this.#unstored.set(at, one);
       this.edited();
     } else if (!this.#unstored.delete(at)) return;
-    else if (this.#asked && !stored) this.#asked.dropped = true;
+    else if (!stored) this.gaveUp();
     this.tellLeft();
+  }
+
+  /**
+   * 有一样没存的就这么没了，不是存成的：编辑不要了、改回去了，点了的一步没有可做的。各页登记的、
+   * 稿件的字、写到一半的批注都算。正问着关不关窗口的，往后不说都存好了。要在 `tellLeft` 以前叫。
+   */
+  gaveUp(): void {
+    if (this.#asked) this.#asked.dropped = true;
   }
 
   /**
