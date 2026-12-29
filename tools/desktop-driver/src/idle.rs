@@ -284,6 +284,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_missing_counter_is_not_an_idle_disk() {
+        let _alone = crate::desk::tests::alone();
         let fake = |disk: &str| {
             format!(
                 "$a = [pscustomobject]@{{{disk}Timestamp_Sys100NS=0}}, [pscustomobject]@{{PercentProcessorTime=0;Timestamp_Sys100NS=0}}
@@ -311,6 +312,7 @@ $b = [pscustomobject]@{{{disk}Timestamp_Sys100NS=100}}, [pscustomobject]@{{Perce
     #[cfg(windows)]
     #[test]
     fn this_machine_can_be_read() {
+        let _alone = crate::desk::tests::alone();
         let found = measure().unwrap();
         assert!(found.queue.is_some_and(|queue| queue >= 0.0), "{found:?}");
         assert!((-1.0..=101.0).contains(&found.cpu), "{found:?}");

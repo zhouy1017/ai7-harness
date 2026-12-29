@@ -761,6 +761,8 @@ mod tests {
 
     #[test]
     fn processes_are_told_apart() {
+        let _alone = crate::desk::tests::alone();
+        let _held = crate::desk::tests::some_memory();
         let one = process("  501     1 Thu Dec 24 21:00:00 2026     /Applications/A B.app/C D");
         let one = one.unwrap();
         assert_eq!((one.pid, one.parent, one.name.as_str()), (501, 1, "C D"));
@@ -771,6 +773,7 @@ mod tests {
 
     #[test]
     fn listing_processes_does_not_list_the_lister() {
+        let _alone = crate::desk::tests::alone();
         let own = std::process::id();
         let list = || {
             let all = processes().unwrap();

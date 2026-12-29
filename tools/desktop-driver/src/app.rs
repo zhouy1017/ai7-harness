@@ -340,6 +340,7 @@ pub mod tests {
 
     #[test]
     fn closing_software_that_already_left_is_a_failure() {
+        let _alone = desk::tests::alone();
         let why = gone_app().close().unwrap_err();
         assert!(why.contains("软件自己没了"), "{why}");
     }

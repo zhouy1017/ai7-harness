@@ -529,6 +529,8 @@ mod tests {
 
     #[test]
     fn memory_that_could_not_be_read_is_not_a_fall() {
+        let _alone = desk::tests::alone();
+        let _held = desk::tests::some_memory();
         // 夹在中间的作废，接着量。
         let mut some = [Some(900), None, Some(700)].into_iter();
         let read = settled(800, || some.next().unwrap());

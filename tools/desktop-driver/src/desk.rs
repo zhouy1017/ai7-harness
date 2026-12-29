@@ -154,8 +154,24 @@ pub fn wait<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
+
+    /// 会拉起子进程的、要量测试自己一家子的，先拿这把锁，一条一条跑。
+    ///
+    /// 测试都在同一个进程里，别的用例拉起来的小程序也算这一家子：列的时候还在，去读内存时已经退了，
+    /// 就读不到。别的用例红了锁会中毒，照样拿，不跟着红。
+    pub fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 量自己以前先占住几兆。测试进程本来只占一兆上下，不到一兆取整成 0，也算没读到。
+    pub fn some_memory() -> Vec<u8> {
+        std::hint::black_box(vec![1; 8 * 1024 * 1024])
+    }
 
     /// 照平台的写法跑一句命令行。
     fn shell(windows: &str, unix: &str) -> Command {
@@ -171,6 +187,7 @@ mod tests {
 
     #[test]
     fn half_a_listing_is_no_listing() {
+        let _alone = alone();
         let long = Duration::from_secs(20);
         let (_, whole) = printed(&mut shell("echo all", "echo all"), long).unwrap();
         assert_eq!(String::from_utf8(whole).unwrap().trim(), "all");
@@ -190,6 +207,7 @@ mod tests {
 
     #[test]
     fn an_empty_family_is_not_one_that_left() {
+        let _alone = alone();
         assert!(listed(Vec::new()).unwrap_err().starts_with(UNVERIFIED));
         let own = std::process::id();
         let all = whole_family(own).unwrap();

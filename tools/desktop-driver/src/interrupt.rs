@@ -440,6 +440,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn software_that_crashed_was_not_closed_by_the_button() {
+        let _alone = crate::desk::tests::alone();
         let why = shut(crate::app::tests::gone_app()).unwrap_err();
         assert!(why.contains("软件自己没了"), "{why}");
     }
