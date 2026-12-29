@@ -128,6 +128,10 @@ export class HandEdits {
       }
       this.#changed();
     });
+    // 问关不关窗口的时候，手里还有只记在本机、书库没收下的：别的都存好了，也不能说都存好了。
+    app.notice.subscribe(() => {
+      if (this.left.value.some(({ stored }) => stored)) app.gaveUp();
+    });
     this.#loading = this.#load();
   }
 
@@ -187,6 +191,21 @@ export class HandEdits {
     const one = this.entry(manuscript, document);
     if (one && (unsaved(one) || this.ahead(one, read))) return one.now;
     return read.content;
+  }
+
+  /**
+   * 编辑看着的是 `at` 这一份，后来他自己接着改、存上了的也算他看着的。别处改的不算：手里的几次是一次接一次
+   * 存上的，别处插进来一次，这里就接不上。
+   */
+  mine(
+    manuscript: ManuscriptId,
+    document: DocumentId,
+    at: DocumentAt,
+  ): DocumentAt {
+    const one = this.entry(manuscript, document);
+    return one && one.epoch === this.#epoch && older(at, one.base)
+      ? one.base
+      : at;
   }
 
   /** 编辑动了字。`read` 是画面读到的那一份。 */
@@ -521,14 +540,16 @@ export class HandEdits {
     for (const one of this.#all.values()) this.#tell(one);
     // 换掉了、重新装过的，留着的是另外一份。
     for (const one of [...this.#told.keys()])
-      if (!this.#holds(one)) this.#untell(one, true);
+      if (!this.#holds(one)) this.#untell(one, !unsaved(one));
   }
 
-  /** 还没存上、这台电脑上也没有记下的，登记给外壳：关窗口以前要问。记下了、存上了就收走。 */
+  /**
+   * 还没存上、这台电脑上也没有记下的，登记给外壳：关窗口以前要问。记下了、存上了就收走。
+   * 书库收下了才算存好；只是本机记下的，正问着关不关窗口也不能说都存好了。
+   */
   #tell(one: Entry): void {
-    if (!unsaved(one) || one.recorded === one.now) {
-      return this.#untell(one, true);
-    }
+    if (!unsaved(one)) return this.#untell(one, true);
+    if (one.recorded === one.now) return this.#untell(one, false);
     if (this.#told.get(one) === one.now) return;
     this.#told.set(one, one.now);
     const what = `文档“${titleOf(one.now)}”的手改`;

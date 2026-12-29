@@ -1,4 +1,4 @@
-// 批注总览：同一份数据的三种看法，切换只是在手里这份上挑。
+// 批注总览：同一份数据的三种看法，切换只是在手里这份上挑。列什么、怎么合见 `entries.ts`。
 
 import { useMemo, useState } from "preact/hooks";
 import type { Finding } from "../../generated/Finding";
@@ -9,26 +9,41 @@ import type { Page } from "../../generated/Page";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Quoted } from "../../generated/Quoted";
 import { acceptable, decide } from "../../features/marks/actions";
+import { KINDS, Words } from "../../features/marks/card";
 import { modelOf } from "../../features/marks/model";
 import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
+import type { Shown } from "../manuscript/document";
 import type { Session } from "../manuscript/session";
 import { batchable, BatchBox, type Taken, TakenLine } from "./batch";
 import { type Chapters, titlesOf } from "./data";
 import {
-  ALL,
-  chapterOf,
-  type Filter,
-  FilterBar,
-  filtering,
-  passes,
-} from "./filter";
-import { type Got, inHand, type List, useGot } from "./reads";
-import { Say } from "./say";
+  type Entry,
+  extraOf,
+  firstFew,
+  grouped,
+  inView,
+  isGone,
+  type Same,
+  useEntries,
+} from "./entries";
+import { ALL, type Filter, FilterBar, filtering, passes } from "./filter";
+import {
+  doubted,
+  type Got,
+  inHand,
+  type List,
+  useGot,
+  useList,
+  whole,
+} from "./reads";
+import { Lasting, Say } from "./say";
 import {
   CATEGORIES,
   FATES,
   MARK_STATES,
+  NOT_COMPARED,
+  SOURCES,
   STANDINGS,
   SURENESS,
   VIEWS,
@@ -37,6 +52,7 @@ import {
 /** 一次摆这么多条，点一次多摆这么多。条目一条不少，只是分批画。 */
 const FEW = 200;
 const NONE: readonly Finding[] = [];
+const NOTHING: readonly Shown[] = [];
 
 /** 看到哪里了。放在页面上：到“覆盖与缺口”去一趟再回来，还是离开时的样子。 */
 export interface Looking {
@@ -61,6 +77,8 @@ export const FRESH: Looking = {
 interface Props {
   session: Session;
   findings: Got<List<Finding>>;
+  /** 全书的标记，没经过复审的不在里面。 */
+  marks: Got<List<Mark>>;
   chapters: Chapters;
   looking: Looking;
   onLook: (part: Partial<Looking>) => void;
@@ -69,11 +87,13 @@ interface Props {
 export function Overview({
   session,
   findings,
+  marks,
   chapters,
   looking,
   onLook,
 }: Props) {
-  const { manuscript } = useStore(session.book);
+  const app = useApp();
+  const { id: book, manuscript } = useStore(session.book);
   const status = useStore(session.status);
   const { view, shown, open, filter, batch, taken } = looking;
   const counts = useGot({
@@ -81,50 +101,98 @@ export function Overview({
     params: { manuscript, task: null },
   });
   const counted = inHand(counts);
+  const count = useGot({ name: "marks.counts", params: { manuscript } });
+  const unreviewed = inHand(count)?.value.unreviewed ?? 0;
   const items = inHand(findings)?.value.items ?? NONE;
+  const held = inHand(marks)?.value.items;
+  // 正文还没装好的时候没有段落；清单换了一份，字也可能跟着变过。
+  const paragraphs = useMemo(
+    () => session.editor?.paragraphs() ?? NOTHING,
+    [items, held, status === "正在打开…"],
+  );
   const texts = useMemo(
-    () =>
-      new Map<string, string>(
-        session.editor?.paragraphs().map((one) => [one.id, one.text]) ?? [],
-      ),
-    [items, status === "正在打开…"],
+    () => new Map<string, string>(paragraphs.map((one) => [one.id, one.text])),
+    [paragraphs],
+  );
+  // 只有没有对应发现的标记，才要自己算在哪一章。
+  const own = useMemo(() => extraOf(findings, marks), [findings, marks]);
+  const outline = useList(
+    own.length
+      ? { name: "manuscript.outline", params: { manuscript, after: null } }
+      : undefined,
+  );
+  const { all, extra, marked } = useEntries(
+    findings,
+    marks,
+    own,
+    outline,
+    paragraphs,
   );
   const titles = titlesOf(chapters);
-  /** 没有章号的：定住了位置的在第一章以前，没定住的说不上在哪里。 */
-  const where = (chapter: Finding["chapter"], [one]: readonly Finding[]) =>
-    chapter === null && !one!.seen ? "没能定位的" : titles.of(chapter);
-  const inView = items.filter((one) => one.views.includes(view));
-  const seen = inView.filter((one) => passes(filter, one));
+  const where = (chapter: string) =>
+    chapter === "front"
+      ? titles.of(null)
+      : chapter === "lost"
+        ? "没能定位的"
+        : titles.of(chapter as Finding["chapter"]);
+  // 并掉、舍弃的三种看法里都没有，在“逐章要改的”里挑了状态才摆。
+  const listing = view === "by_chapter";
+  const gone = listing ? items.filter(isGone).length : 0;
+  const here = all.filter((one) =>
+    listing && filter.state === "gone"
+      ? !!one.finding && isGone(one.finding)
+      : inView(view, one),
+  );
+  const seen = here.filter((one) => passes(filter, one));
   const narrowed = filtering(filter);
-  const groups = chaptersIn(items);
-  const names = groups.map(
-    ([chapter, all]) => [chapterOf(all[0]!), where(chapter, all)] as const,
+  const names = [...new Set(all.map(({ chapter }) => chapter))].map(
+    (chapter) => [chapter, where(chapter)] as const,
   );
   // 选着的那一章现在一条也没有了，选单里照样写着它。
   if (filter.chapter && !names.some(([key]) => key === filter.chapter)) {
-    names.push([
-      filter.chapter,
-      filter.chapter === "front"
-        ? titles.of(null)
-        : filter.chapter === "lost"
-          ? "没能定位的"
-          : titles.of(filter.chapter as Finding["chapter"]),
-    ]);
+    names.push([filter.chapter, where(filter.chapter)]);
   }
-  const tally = counted?.value.views.find((one) => one.view === view);
+  /** 这种看法里几条、几条还等着处置：服务数的是发现，没有对应发现的标记另加上。 */
+  const tallyOf = (key: FindingView) => {
+    const found = counted?.value.views.find((one) => one.view === key);
+    if (!found || key !== "by_chapter") return found;
+    if (!marked) return undefined;
+    const open = extra.filter(({ state }) => state === "open").length;
+    return {
+      ...found,
+      total: found.total + extra.length,
+      open: found.open + open,
+    };
+  };
+  const tally = tallyOf(view);
+  const { shown: groups, count: laid } = firstFew(grouped(seen, texts), shown);
+  const lacking = whole(findings)
+    ? ""
+    : doubted(findings, "stale")
+      ? "这一章的清单没有核对成，先不能一次全部接受。点上面的“再试一次”。"
+      : doubted(findings, "broken")
+        ? "批注没有读全，说不准这一章一共几条，先不能一次全部接受。点上面的“再试一次”。"
+        : "批注还没有读全，读全了才能一次全部接受。";
   return (
     <div>
       <div class="ai7-row">
         <div class="ai7-tabs" role="group" aria-label="看法">
           {VIEWS.map(([key, word]) => {
-            const count = counted?.value.views.find((one) => one.view === key);
+            const count = tallyOf(key);
             return (
               <button
                 key={key}
                 type="button"
                 aria-pressed={view === key}
                 onClick={() =>
-                  onLook({ view: key, shown: FEW, batch: undefined })
+                  onLook({
+                    view: key,
+                    shown: FEW,
+                    batch: undefined,
+                    ...(filter.state === "gone" && {
+                      filter: { ...filter, state: "" },
+                    }),
+                  })
                 }
               >
                 {word}
@@ -147,12 +215,45 @@ export function Overview({
       <FilterBar
         filter={filter}
         chapters={names}
+        gone={listing}
         onFilter={(filter) => onLook({ filter, shown: FEW, batch: undefined })}
       />
       {narrowed && (
         <p>
           {findings.state === "sure" ? "" : "读到的里面，"}筛出 {seen.length}{" "}
-          条，另外 {inView.length - seen.length} 条没有摆出来。
+          条，另外 {here.length - seen.length} 条没有摆出来。
+        </p>
+      )}
+      {gone > 0 && filter.state !== "gone" && (
+        <p>
+          另有 {gone} 条并掉、舍弃或者不成立的，没有摆在这里，也不算你拒绝的。
+          <button
+            type="button"
+            onClick={() =>
+              onLook({
+                filter: { ...ALL, state: "gone" },
+                shown: FEW,
+                batch: undefined,
+              })
+            }
+          >
+            看这 {gone} 条
+          </button>
+        </p>
+      )}
+      {listing && unreviewed > 0 && (
+        <p>
+          另有 {unreviewed} 条旧版带来的检查结果，没有经过复审，没有摆在这里。
+          <button
+            type="button"
+            onClick={async () => {
+              await app.visit({ page: "manuscript", book });
+              session.side.set("marks");
+              modelOf(session).look("unreviewed");
+            }}
+          >
+            到稿件的批注栏里看
+          </button>
         </p>
       )}
       {taken && (
@@ -163,76 +264,105 @@ export function Overview({
         />
       )}
       <Say got={findings} of="findings" />
-      {findings.state === "sure" && seen.length === 0 && (
-        <p class="ai7-soon">
-          {narrowed ? "照这样筛，一条也没有。" : "这一类没有了。"}
-        </p>
-      )}
-      {chaptersIn(seen.slice(0, shown)).map(([chapter, all]) => (
+      {listing && <Say got={marks} of="marks" />}
+      {listing && own.length > 0 && <Say got={outline} of="outline" />}
+      {findings.state === "sure" &&
+        (!listing || (marked && marks.state === "sure")) &&
+        seen.length === 0 && (
+          <p class="ai7-soon">
+            {narrowed ? "照这样筛，一条也没有。" : "这一类没有了。"}
+          </p>
+        )}
+      {groups.map(({ chapter, groups }) => (
         <section
-          key={chapterOf(all[0]!)}
+          key={chapter}
           class="ai7-panel ai7-group"
-          aria-label={where(chapter, all)}
+          aria-label={where(chapter)}
         >
           <Whole
             session={session}
-            title={where(chapter, all)}
+            title={where(chapter)}
             wanted={
               view === "batch"
                 ? // 照这一章全部的算，不只算摆出来的。
-                  seen.filter(
-                    (one) =>
-                      chapterOf(one) === chapterOf(all[0]!) && batchable(one),
+                  seen.flatMap((one) =>
+                    one.chapter === chapter &&
+                    one.finding &&
+                    batchable(one.finding)
+                      ? [one.finding]
+                      : [],
                   )
                 : NONE
             }
-            narrowed={narrowed}
+            says={`${narrowed ? "这一章筛出来的" : "这一章"}${
+              doubted(findings, "lost") ? "读得出来的" : narrowed ? "" : "的"
+            }`}
+            lacking={lacking}
+            passing={doubted(findings, "changed")}
             ready={texts.size > 0}
-            open={batch === chapterOf(all[0]!)}
-            onOpen={(on) =>
-              onLook({ batch: on ? chapterOf(all[0]!) : undefined })
-            }
+            open={batch === chapter}
+            onOpen={(on) => onLook({ batch: on ? chapter : undefined })}
             onTaken={(taken) => onLook({ taken, batch: undefined })}
           />
           <ul>
-            {sentences(all, texts).map(({ key, sentence, list }) =>
-              list.length < 2 ? (
-                <Row key={list[0]!.id} session={session} finding={list[0]!} />
-              ) : (
-                <li key={key}>
-                  <button
-                    type="button"
-                    class="ai7-sentence"
-                    aria-expanded={open.has(key)}
-                    onClick={() => {
-                      const next = new Set(open);
-                      if (!next.delete(key)) next.add(key);
-                      onLook({ open: next });
-                    }}
-                  >
-                    <span class="ai7-quote">{sentence}</span>
-                    <span>这一句 {list.length} 条</span>
-                  </button>
-                  {open.has(key) && (
-                    <ul>
-                      {list.map((one) => (
-                        <Row key={one.id} session={session} finding={one} />
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              ),
-            )}
+            {groups.map((one) => (
+              <Sentence
+                key={one.key}
+                session={session}
+                same={one}
+                open={open.has(one.key)}
+                onOpen={() => {
+                  const next = new Set(open);
+                  if (!next.delete(one.key)) next.add(one.key);
+                  onLook({ open: next });
+                }}
+              />
+            ))}
           </ul>
         </section>
       ))}
-      {seen.length > shown && (
-        <button type="button" onClick={() => onLook({ shown: shown + FEW })}>
-          再看 {Math.min(FEW, seen.length - shown)} 条（还有{" "}
-          {seen.length - shown} 条没摆出来）
+      {seen.length > laid && (
+        <button type="button" onClick={() => onLook({ shown: laid + FEW })}>
+          再看 {Math.min(FEW, seen.length - laid)} 条（还有 {seen.length - laid}{" "}
+          条没摆出来）
         </button>
       )}
     </div>
+  );
+}
+
+/** 一句话上的各条。不止一条的，那一句只引一次，点开看各条。 */
+function Sentence({
+  session,
+  same: { sentence, list },
+  open,
+  onOpen,
+}: {
+  session: Session;
+  same: Same;
+  open: boolean;
+  onOpen: () => void;
+}) {
+  const row = (one: Entry) =>
+    one.finding ? (
+      <Row key={one.key} session={session} finding={one.finding} />
+    ) : (
+      <MarkRow key={one.key} session={session} mark={one.mark} />
+    );
+  if (list.length < 2) return <>{list.map(row)}</>;
+  return (
+    <li>
+      <button
+        type="button"
+        class="ai7-sentence"
+        aria-expanded={open}
+        onClick={onOpen}
+      >
+        <span class="ai7-quote">{sentence}</span>
+        <span>这一句 {list.length} 条</span>
+      </button>
+      {open && <ul>{list.map(row)}</ul>}
+    </li>
   );
 }
 
@@ -241,7 +371,9 @@ function Whole({
   session,
   title,
   wanted,
-  narrowed,
+  says,
+  lacking,
+  passing,
   ready,
   open,
   onOpen,
@@ -250,7 +382,12 @@ function Whole({
   session: Session;
   title: string;
   wanted: readonly Finding[];
-  narrowed: boolean;
+  /** 按钮上“几条全部接受”前面的话。 */
+  says: string;
+  /** 清单没读全、没核对过的，为什么不能一次接受。 */
+  lacking: string;
+  /** 只是变了、正在重读：按钮留在原处，先不能点。 */
+  passing: boolean;
   ready: boolean;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -260,11 +397,19 @@ function Whole({
     <>
       <div class="ai7-row">
         <h3>{title}</h3>
-        {wanted.length > 0 && !open && (
-          <button type="button" disabled={!ready} onClick={() => onOpen(true)}>
-            {narrowed ? "这一章筛出来的" : "这一章的"} {wanted.length}{" "}
-            条全部接受
+        {wanted.length > 0 && !open && (!lacking || passing) && (
+          <button
+            type="button"
+            disabled={!ready || !!lacking}
+            onClick={() => onOpen(true)}
+          >
+            {says} {wanted.length} 条全部接受
           </button>
+        )}
+        {wanted.length > 0 && !open && lacking && (
+          <Lasting>
+            <span class="ai7-faint">{lacking}</span>
+          </Lasting>
         )}
       </div>
       {open && (
@@ -272,6 +417,7 @@ function Whole({
           session={session}
           title={title}
           wanted={wanted}
+          lacking={lacking}
           onTaken={onTaken}
           onClose={() => onOpen(false)}
         />
@@ -280,66 +426,38 @@ function Whole({
   );
 }
 
-/** 按章分组，章和条都照服务给的稿件先后。 */
-function chaptersIn(all: readonly Finding[]) {
-  const groups = new Map<string, [Finding["chapter"], Finding[]]>();
-  for (const one of all) {
-    const key = chapterOf(one);
-    const group = groups.get(key);
-    if (group) group[1].push(one);
-    else groups.set(key, [one.chapter, [one]]);
-  }
-  return [...groups.values()];
-}
-
-const ENDS = /[。！？]/;
-
-/** 挨着的、落在同一句里的合成一组，那一句只引一次。正文还没装好的，各是各的。 */
-function sentences(
-  all: readonly Finding[],
-  texts: ReadonlyMap<string, string>,
+/** 处置和在稿件页里是同一件事：读出那条批注，走批注那一套。 */
+function useDispose(
+  session: Session,
+  mark: Mark["id"] | null,
+  paragraph: ParagraphId | undefined,
 ) {
-  const groups: { key: string; sentence: string; list: Finding[] }[] = [];
-  for (const one of all) {
-    let key: string = one.id;
-    let sentence = "";
-    const text = one.seen && texts.get(one.seen.at.paragraph);
-    if (one.seen && text) {
-      const { paragraph, start } = one.seen.at;
-      let from = Math.min(start, text.length);
-      while (from > 0 && !ENDS.test(text[from - 1]!)) from -= 1;
-      let to = start;
-      while (to < text.length && !ENDS.test(text[to]!)) to += 1;
-      key = `${paragraph}:${from}`;
-      sentence = text.slice(from, to + 1);
-    }
-    const last = groups.at(-1);
-    if (last?.key === key) last.list.push(one);
-    else groups.push({ key, sentence, list: [one] });
-  }
-  return groups;
-}
-
-export function Row({
-  session,
-  finding,
-}: {
-  session: Session;
-  finding: Finding;
-}) {
   const app = useApp();
   const { id: book, manuscript } = useStore(session.book);
   const [busy, setBusy] = useState(false);
-  const { seen, mark, mark_state: state } = finding;
-  const standing = finding.standing && STANDINGS[finding.standing];
-  const jump = (to: Quoted) => void app.showPlace(book, to.at, to.quote);
-
-  /** 处置和在稿件页里是同一件事：读出那条批注，走批注那一套。 */
+  const markAt = async (paragraph: ParagraphId) => {
+    let after: string | null = null;
+    do {
+      const read: { value: Page<Mark> } | undefined = await app.client.read({
+        name: "marks.page",
+        params: {
+          manuscript,
+          which: { by: "paragraphs", paragraphs: [paragraph] },
+          after,
+        },
+      });
+      const page: Page<Mark> = read!.value;
+      const one = page.items.find(({ id }) => id === mark);
+      if (one) return one;
+      after = page.next;
+    } while (after);
+    return undefined;
+  };
   const dispose = async (to: MarkState) => {
-    if (busy || !mark || !seen) return;
+    if (busy || !mark || !paragraph) return;
     setBusy(true);
     try {
-      const found = await markAt(seen.at.paragraph);
+      const found = await markAt(paragraph);
       const model = modelOf(session);
       if (!found) {
         session.say("这一条换了地方或者读不到了，到稿件里看一下再处置。");
@@ -363,24 +481,125 @@ export function Row({
       setBusy(false);
     }
   };
-  const markAt = async (paragraph: ParagraphId) => {
-    let after: string | null = null;
-    do {
-      const read: { value: Page<Mark> } | undefined = await app.client.read({
-        name: "marks.page",
-        params: {
-          manuscript,
-          which: { by: "paragraphs", paragraphs: [paragraph] },
-          after,
-        },
-      });
-      const page: Page<Mark> = read!.value;
-      const one = page.items.find(({ id }) => id === mark);
-      if (one) return one;
-      after = page.next;
-    } while (after);
-    return undefined;
-  };
+  return { busy, dispose };
+}
+
+/** 一条能怎么处置。`fixes` 是写明了改成什么的；高亮没有可处置的。 */
+function Actions({
+  state,
+  fixes,
+  plain = false,
+  busy,
+  dispose,
+}: {
+  state: MarkState;
+  fixes: boolean;
+  /** 备注：只有办完了，没有不处理。 */
+  plain?: boolean;
+  busy: boolean;
+  dispose: (to: MarkState) => Promise<void>;
+}) {
+  const button = (to: MarkState, words: string) => (
+    <button type="button" disabled={busy} onClick={() => void dispose(to)}>
+      {words}
+    </button>
+  );
+  return (
+    <div class="ai7-row ai7-actions">
+      {state === "open" ? (
+        <>
+          {button("accepted", fixes ? "接受" : plain ? "办完了" : "已处理")}
+          {!plain && button("rejected", fixes ? "拒绝" : "不处理")}
+        </>
+      ) : state === "accepted" && fixes ? (
+        <span class="ai7-faint">已经写进稿件，要改回去请到稿件里撤销。</span>
+      ) : (
+        button("open", "重新打开")
+      )}
+    </div>
+  );
+}
+
+/** 没有对应发现的一条标记：作者的，编辑自己的，改这段留下的。 */
+function MarkRow({ session, mark }: { session: Session; mark: Mark }) {
+  const app = useApp();
+  const { id: book } = useStore(session.book);
+  const { kind, state, source, position, quote, bundle } = mark;
+  const { busy, dispose } = useDispose(session, mark.id, position.paragraph);
+  return (
+    <li class="ai7-finding" data-mark={mark.id}>
+      <div>
+        <span class="ai7-pill">{KINDS[kind]}</span>
+        {kind !== "highlight" && (
+          <span class="ai7-pill" data-state={state}>
+            {MARK_STATES[state]}
+          </span>
+        )}
+        <span class="ai7-faint">
+          {source.from === "editor"
+            ? "编辑加的"
+            : `${SOURCES[source.from]}：${source.name}`}
+          {bundle ? ` · 一组 ${bundle.size} 条` : ""}
+          {mark.replies > 0 ? ` · ${mark.replies} 条回复` : ""}
+        </span>
+        {mark.conflict ? (
+          <strong> 这里的字已经照另一条改过了</strong>
+        ) : (
+          !mark.placed && <strong> 位置待确认</strong>
+        )}
+      </div>
+      <button
+        type="button"
+        class="ai7-quote"
+        title="到稿件里的这一句"
+        onClick={() => void app.showPlace(book, position, quote)}
+      >
+        {quote || "（在这里添字）"}
+      </button>
+      {kind === "suggestion" && (
+        <p>
+          {mark.replacement ? (
+            <>
+              建议改为“
+              <Words text={mark.replacement} hidden={mark.hidden} />
+              ”。
+            </>
+          ) : (
+            "建议删去。"
+          )}
+        </p>
+      )}
+      {mark.body && <p>{mark.body}</p>}
+      {kind !== "highlight" && (
+        <Actions
+          state={state}
+          fixes={kind === "suggestion"}
+          plain={kind === "note"}
+          busy={busy}
+          dispose={dispose}
+        />
+      )}
+    </li>
+  );
+}
+
+export function Row({
+  session,
+  finding,
+}: {
+  session: Session;
+  finding: Finding;
+}) {
+  const app = useApp();
+  const { id: book } = useStore(session.book);
+  const { seen, mark, mark_state: state } = finding;
+  const { busy, dispose } = useDispose(session, mark, seen?.at.paragraph);
+  const standing = finding.standing
+    ? STANDINGS[finding.standing]
+    : isGone(finding)
+      ? ""
+      : NOT_COMPARED;
+  const jump = (to: Quoted) => void app.showPlace(book, to.at, to.quote);
 
   return (
     <li class="ai7-finding" data-finding={finding.id}>
@@ -431,38 +650,12 @@ export function Row({
         </div>
       )}
       {mark && state && seen && (
-        <div class="ai7-row ai7-actions">
-          {state === "open" ? (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void dispose("accepted")}
-              >
-                {finding.fix !== null ? "接受" : "已处理"}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void dispose("rejected")}
-              >
-                {finding.fix !== null ? "拒绝" : "不处理"}
-              </button>
-            </>
-          ) : state === "accepted" && finding.fix !== null ? (
-            <span class="ai7-faint">
-              已经写进稿件，要改回去请到稿件里撤销。
-            </span>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void dispose("open")}
-            >
-              重新打开
-            </button>
-          )}
-        </div>
+        <Actions
+          state={state}
+          fixes={finding.fix !== null}
+          busy={busy}
+          dispose={dispose}
+        />
       )}
     </li>
   );

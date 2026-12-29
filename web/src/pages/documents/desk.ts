@@ -59,6 +59,17 @@ export type Choice =
   /** 只是打开旧版看。 */
   | { do: "open"; document: DocumentId; version: number };
 
+/** 报告里填了、还没有定下的分。`name` 是那一项的名字：换了一版没有这一项了，也说得出是哪一项。 */
+export type TypedScores = Readonly<
+  Record<string, { name: string; text: string }>
+>;
+
+export interface Place {
+  book: BookId;
+  document: DocumentId;
+  rail?: "ai" | "versions";
+}
+
 export interface Message {
   from: "me" | "ai";
   text: string;
@@ -78,10 +89,12 @@ export class Desk {
   readonly #typed = new Map<DocumentId, Held<string>>();
   readonly #pending = new Map<BookId, Held<readonly Pending[]>>();
   /** 正填着的版本名字。 */
-  readonly #names = new Map<DocumentId, string>();
+  readonly #names = new Map<DocumentId, Held<string>>();
+  /** 报告里填了、还没有定下的分，照项目的代号。 */
+  readonly #scores = new Map<DocumentId, Held<TypedScores>>();
   readonly #creating = new Map<BookId, Held<Filling>>();
   /** 框里要做的是另写一篇。没有的就是改开着的这一篇。 */
-  readonly #drafts = new Map<DocumentId, Wanted>();
+  readonly #drafts = new Map<DocumentId, Held<Wanted>>();
   /** “新建”里填好了、没有开始写的，各书各记。不放进哪一篇的框里：那里可能有别的话，也可能没有框。 */
   readonly #unstarted = new Map<BookId, Held<readonly Written[]>>();
   readonly #messages = new Map<DocumentId, Message[]>();
@@ -92,6 +105,8 @@ export class Desk {
   readonly #stead = new Map<BookId, DocumentId>();
   /** 点过了的追问。 */
   readonly #answered = new WeakSet<Message>();
+  /** 外壳要编辑回来接着填的那一处：哪一篇，右边开哪一栏。这一页摆好了就清掉。 */
+  readonly place = new Store<Place | undefined>(undefined);
 
   constructor(private readonly app: App) {
     this.edits = new HandEdits(app);
@@ -141,12 +156,22 @@ export class Desk {
     this.#changed();
   }
 
+  #at(place: Place) {
+    const { book, document } = place;
+    return {
+      route: { page: "documents", book, document } as const,
+      open: () => this.place.set(place),
+    };
+  }
+
   #box(book: BookId, document: DocumentId): Held<string> {
     let box = this.#typed.get(document);
     if (!box) {
-      const route = { page: "documents", book, document } as const;
-      box = new Held<string>(this.app, { route }, (text) =>
-        text.trim() ? ["写给 AI、没有发出去的那句话", text] : undefined,
+      box = new Held<string>(
+        this.app,
+        this.#at({ book, document, rail: "ai" }),
+        (text) =>
+          text.trim() ? ["写给 AI、没有发出去的那句话", text] : undefined,
       );
       this.#typed.set(document, box);
     }
@@ -154,13 +179,30 @@ export class Desk {
   }
 
   draft(document: DocumentId): Wanted | undefined {
-    return this.#drafts.get(document);
+    return this.#drafts.get(document)?.value;
   }
 
   /** 框旁边改成写这样一篇；空着是改回开着的这一篇。 */
-  aim(document: DocumentId, draft?: Wanted): void {
-    if (draft) this.#drafts.set(document, draft);
-    else this.#drafts.delete(document);
+  aim(book: BookId, document: DocumentId, draft?: Wanted): void {
+    let one = this.#drafts.get(document);
+    if (!one) {
+      one = new Held<Wanted>(
+        this.app,
+        this.#at({ book, document, rail: "ai" }),
+        (wanted) =>
+          wanted.audience?.trim()
+            ? ["“另写一篇”里填的给谁看", wanted]
+            : undefined,
+      );
+      this.#drafts.set(document, one);
+    }
+    one.set(draft);
+    this.#changed();
+  }
+
+  /** 照选的那样去写了，不是不要了。 */
+  aimed(document: DocumentId): void {
+    this.#drafts.get(document)?.stored();
     this.#changed();
   }
 
@@ -168,7 +210,7 @@ export class Desk {
   back(book: BookId, document: DocumentId, text: string, draft?: Wanted): void {
     if (this.typed(document) || this.draft(document)) return;
     this.#box(book, document).set(text || undefined);
-    this.aim(document, draft);
+    this.aim(book, document, draft);
   }
 
   /** “新建”那个框里正填着的。空着是没有开着。 */
@@ -272,19 +314,69 @@ export class Desk {
   }
 
   versionName(document: DocumentId): string {
-    return this.#names.get(document) ?? "";
+    return this.#names.get(document)?.value ?? "";
   }
 
-  nameVersion(document: DocumentId, name: string): void {
-    this.#names.set(document, name);
+  nameVersion(book: BookId, document: DocumentId, name: string): void {
+    let one = this.#names.get(document);
+    if (!one) {
+      one = new Held<string>(
+        this.app,
+        this.#at({ book, document, rail: "versions" }),
+        (name) => (name.trim() ? ["给这一版起的名字", name] : undefined),
+      );
+      this.#names.set(document, one);
+    }
+    one.set(name || undefined);
     this.#changed();
   }
 
   /** 存成版了：名字还是交的那个就清掉，途中又改过的留着。 */
   versionNamed(document: DocumentId, name: string): void {
-    if (this.versionName(document).trim() === name) {
-      this.nameVersion(document, "");
+    if (this.versionName(document).trim() !== name) return;
+    this.#names.get(document)?.stored();
+    this.#changed();
+  }
+
+  typedScores(document: DocumentId): TypedScores {
+    return this.#scores.get(document)?.value ?? {};
+  }
+
+  /** 编辑在“定几分”里打的字。清空了就是不填了。 */
+  typeScore(
+    book: BookId,
+    document: DocumentId,
+    { key, name }: { key: string; name: string },
+    text: string,
+  ): void {
+    let one = this.#scores.get(document);
+    if (!one) {
+      one = new Held<TypedScores>(
+        this.app,
+        this.#at({ book, document }),
+        (all) => [
+          `报告里“${Object.values(all)
+            .map(({ name }) => name)
+            .join("”“")}”填的分`,
+          all,
+        ],
+      );
+      this.#scores.set(document, one);
     }
+    const { [key]: _, ...rest } = this.typedScores(document);
+    const all = text ? { ...rest, [key]: { name, text } } : rest;
+    one.set(Object.keys(all).length > 0 ? all : undefined);
+    this.#changed();
+  }
+
+  /** 分定下了：框里还是交的那个就清掉，途中又改过的留着。 */
+  scored(document: DocumentId, key: string, text: string): void {
+    const { [key]: typed, ...rest } = this.typedScores(document);
+    if (typed?.text !== text) return;
+    const one = this.#scores.get(document)!;
+    if (Object.keys(rest).length > 0) one.set(rest);
+    else one.stored();
+    this.#changed();
   }
 
   messages(document: DocumentId): readonly Message[] {

@@ -11,6 +11,8 @@ import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { Revision } from "../../generated/Revision";
+import type { ScoreChange } from "../../generated/ScoreChange";
+import type { ScoreSheet } from "../../generated/ScoreSheet";
 import type { TaskId } from "../../generated/TaskId";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import { useApp } from "../../shell/context";
@@ -19,7 +21,8 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, taskNow } from "../tasks/check";
+import { failCheck, howItWent, taskNow } from "../tasks/check";
+import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
 import { atOf } from "./model";
 import { wantedWords } from "./wanted";
@@ -223,8 +226,9 @@ export function useActions() {
     };
     // 一次一个号：连着说了两遍的，后一遍开始了，前一遍有没有开始还得查。
     const of = `start ${task}`;
+    const handed = { book, task, library: libraryOf(app) };
     const check = async (): Promise<true | string> =>
-      !!(await taskNow(app, book, task)) ||
+      !!(await taskNow(app, handed)) ||
       "查过了，没有开始。你说的还在，要做就再来一次。";
     const later = () => {
       desk.settled(book, task);
@@ -263,7 +267,7 @@ export function useActions() {
           if (found === true) later();
           else missed(found);
         } catch (caught) {
-          app.fail(caught);
+          failCheck(app, caught);
         }
       },
     });
@@ -277,7 +281,8 @@ export function useActions() {
   };
 
   /**
-   * 让 AI 接着改，只改编辑看见的那一版 `version`：已经不是它了就不动。
+   * 让 AI 接着改，只改编辑看见的那一份 `at`：别处出了新的一版、在同一版上又改过，都不动。编辑自己接着
+   * 改、刚存上的，算他看见的。
    * 有没存成版的手改，先存成一版（FR-DOC-068），再照那一版开始；写完另出一版，原来的都不动。
    * 返回开始了没有；说不准的返回 `"unsure"`，后来查到没有开始再叫 `lost`；
    * 以前发过、要编辑同意重发的，返回这时那一篇到了哪一版：手改可能刚存成一版，再问、再开始都照它。
@@ -285,7 +290,7 @@ export function useActions() {
   const revise = async (
     where: Where,
     title: string,
-    version: number,
+    at: DocumentAt,
     how: Revision,
     what: string,
     resend: AttemptId[],
@@ -303,14 +308,20 @@ export function useActions() {
         );
         return false;
       }
-      const moved = (at: DocumentAt): false => {
+      /** 读到的还是不是编辑看着的 `seen`。不是的说清楚，不往下做。 */
+      const still = (now: DocumentDetail, seen: DocumentAt): boolean => {
+        const { version, edits } = atOf(now);
+        const mine = desk.edits.mine(manuscript, document, seen);
+        if (version === mine.version && edits === mine.edits) return true;
         refuse(
-          `“${title}”刚刚到了第 ${at.version} 版，不是你看着的第 ${version} 版了，AI 没有开始改。看看现在的样子，再发一次。`,
+          version === seen.version
+            ? `“${title}”第 ${version} 版在别处又改过，和你看着的不一样了，AI 没有开始改。看看现在的样子，再发一次。`
+            : `“${title}”刚刚到了第 ${version} 版，不是你看着的第 ${seen.version} 版了，AI 没有开始改。看看现在的样子，再发一次。`,
           document,
         );
         return false;
       };
-      if (now.version.number !== version) return moved(atOf(now));
+      if (!still(now, at)) return false;
       let kept = "";
       if (now.edits > 0) {
         const from = atOf(now);
@@ -339,8 +350,9 @@ export function useActions() {
         if (saved !== true) return false;
         now = await latest(where, document);
         if (!now) return false;
-        if (now.version.number !== version + 1) return moved(atOf(now));
-        kept = `你的手改先存成了第 ${version + 1} 版。`;
+        const next = from.version + 1;
+        if (!still(now, { version: next, edits: 0 })) return false;
+        kept = `你的手改先存成了第 ${next} 版。`;
       }
       const base = atOf(now);
       const request = { kind: "revise", document, base, how } as const;
@@ -401,14 +413,50 @@ export function useActions() {
     return done === true ? document : done;
   };
 
+  /**
+   * 编辑改评分里的一样。`at` 是他看着的那一份：别处已经换了，服务不收，由他看过再定。总分、结论许不许这样选，
+   * 都由服务算。`what` 是怎么跟编辑说这一样，前面接“没有把”。`later` 是查到已经改了。
+   */
+  const score = (
+    where: Where,
+    at: DocumentAt,
+    change: ScoreChange,
+    what: string,
+    later: () => void,
+  ): Promise<boolean> =>
+    alone(where.document, undefined, async () => {
+      const { manuscript, document } = where;
+      if (!(await desk.edits.settle(manuscript, document))) {
+        refuse(NOT_SAVED);
+        return false;
+      }
+      const base = desk.edits.mine(manuscript, document, at);
+      const params = { manuscript, document, base, changes: [change] };
+      const done = await written(
+        { name: "documents.score", params },
+        {
+          of: `score ${document} ${partOf(change)}`,
+          check: async () =>
+            has((await read(where)).score, change) ||
+            `查过了，没有把${what}。要改就再点一次。`,
+          later,
+          doubt: `还不知道有没有把${what}。点“查一下结果”，只去看，不会再改。`,
+          unsure: UNSURE,
+        },
+      );
+      if (done === true) later();
+      return done === true;
+    });
+
   const stop = (where: Where, task: TaskId): Promise<boolean> => {
     const { book, manuscript, document } = where;
     const change = { kind: "cancel" } as const;
     const params = { manuscript, task, change };
     const op = { name: "tasks.change", params } as const;
+    const handed = { book, task, library: libraryOf(app) };
     return written(op, {
       of: `stop ${task}`,
-      check: async () => howItWent(change, await taskNow(app, book, task)),
+      check: () => howItWent(app, change, handed),
       doubt: "还不知道取消了没有。点“查一下结果”，只去看，不会再取消一次。",
       unsure: UNSURE,
     }).then(
@@ -420,5 +468,46 @@ export function useActions() {
     );
   };
 
-  return { saveVersion, restore, revise, create, stop };
+  return { saveVersion, restore, revise, create, score, stop };
+}
+
+/** 改的是评分里的哪一样。同一样后来又改过的，早先没有回话的那次就不用再查。 */
+function partOf(change: ScoreChange): string {
+  switch (change.kind) {
+    case "score":
+      return `item ${change.item}`;
+    case "evidence":
+      return `evidence ${change.item} ${change.number}`;
+    case "risk":
+      return `risk ${change.risk}`;
+    case "conclude":
+      return "conclusion";
+  }
+}
+
+/** 读到的评分里，这一样是不是已经改成了。 */
+function has(sheet: ScoreSheet | null, change: ScoreChange): boolean {
+  if (!sheet) return false;
+  const itemOf = (key: string) => sheet.items.find((one) => one.key === key);
+  switch (change.kind) {
+    case "score": {
+      const item = itemOf(change.item);
+      return !!item && item.edited === change.score;
+    }
+    case "evidence":
+      return !!itemOf(change.item)?.evidence.some(
+        ({ number, overruled }) =>
+          number === change.number && overruled === change.overruled,
+      );
+    case "risk":
+      return sheet.risks.some(
+        ({ key, reviewed }) =>
+          key === change.risk && reviewed === change.reviewed,
+      );
+    case "conclude":
+      return (
+        sheet.conclusion === change.conclusion &&
+        sheet.concluded_by === "editor"
+      );
+  }
 }

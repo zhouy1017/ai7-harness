@@ -162,6 +162,106 @@ test("移除账号断开，提示点掉了：看出账号不在了，删密钥�
   expect(await count(page, "credential.delete")).toBe(0);
 });
 
+const RELAY = "00000000-0000-4000-8000-000000000051";
+const drop = (page: Page) => button(page, "再删一次密钥");
+
+/** 移除写下了、回话没到，页面留着“再删一次密钥”。返回移除以前的设置。 */
+async function removedOffline(page: Page): Promise<Settings> {
+  await openSettings(page);
+  const before = await now(page);
+  await row(page, "社里的中转").getByRole("button", { name: "移除" }).click();
+  await cutOff(page, () => button(page, "确认移除").click(), true);
+  await expect(drop(page)).toBeVisible();
+  return before;
+}
+/** 恢复备份，把以前的设置带回来。`tell` 是页面知道设置变了。 */
+const restored = (page: Page, before: Settings, tell: boolean) =>
+  page.evaluate(
+    ({ before, tell }) => {
+      window.fake.on("settings.read", () => before);
+      window.fake.change("settings", null, tell);
+    },
+    { before, tell },
+  );
+
+test("移除以后恢复备份，同一个号又回来了：删密钥的入口马上收走", async ({
+  page,
+}) => {
+  const before = await removedOffline(page);
+  await restored(page, before, true);
+  await expect(row(page, "社里的中转")).toBeVisible();
+  await expect(drop(page)).toHaveCount(0);
+  expect(await count(page, "credential.delete")).toBe(0);
+});
+
+test("恢复回来了、页面还没重读就点了删密钥：先读一遍，在用的不删，说清楚", async ({
+  page,
+}) => {
+  const before = await removedOffline(page);
+  await restored(page, before, false);
+  await drop(page).click();
+  await expect(notice(page)).toContainText(
+    "账号“社里的中转”又在用了，它的密钥没有删",
+  );
+  await expect(drop(page)).toHaveCount(0);
+  await settle(page);
+  expect(await count(page, "credential.delete")).toBe(0);
+});
+
+test("点删密钥时账号没读成：不删，说清楚；读成了再点才删", async ({ page }) => {
+  await removedOffline(page);
+  const after = await now(page);
+  await page.evaluate(() =>
+    window.fake.on("settings.read", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "unreadable" },
+      });
+    }),
+  );
+  await drop(page).click();
+  await expect(page.getByText("没有读到现在有哪些账号")).toBeVisible();
+  expect(await count(page, "credential.delete")).toBe(0);
+  await page.evaluate(
+    (after) => window.fake.on("settings.read", () => after),
+    after,
+  );
+  await drop(page).click();
+  await expect(drop(page)).toHaveCount(0);
+  expect(await sent(page, "credential.delete")).toEqual([{ account: RELAY }]);
+});
+
+for (const when of ["点以前", "读的途中"] as const) {
+  test(`${when}正在恢复备份：不删密钥，说清楚`, async ({ page }) => {
+    await removedOffline(page);
+    const swap = () =>
+      page.evaluate(() =>
+        window.fake.operation("r", { kind: { name: "backup.restore" } }),
+      );
+    if (when === "点以前") {
+      await swap();
+      await expect(page.getByText("正在从备份恢复").first()).toBeVisible();
+      await drop(page).click();
+    } else {
+      const before = await count(page, "settings.read");
+      await page.evaluate(() => window.fake.hold("settings.read"));
+      await drop(page).click();
+      await expect
+        .poll(() => count(page, "settings.read"))
+        .toBeGreaterThan(before);
+      await swap();
+      await expect(page.getByText("正在从备份恢复").first()).toBeVisible();
+      await page.evaluate(() => window.fake.release("settings.read"));
+    }
+    await expect(
+      page.getByText("正在恢复或者合并备份，或者后台服务还没有接好"),
+    ).toBeVisible();
+    await settle(page);
+    expect(await count(page, "credential.delete")).toBe(0);
+    await expect(drop(page)).toBeVisible();
+  });
+}
+
 test("代理：没等到回话就点“不改了”，再填别的，早先的不写、后填的不替他交", async ({
   page,
 }) => {

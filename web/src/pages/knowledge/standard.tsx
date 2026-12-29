@@ -26,6 +26,7 @@ export function StandardPanel({
   const ready = useStore(app.link).state === "ready";
   const busy = useStore(desk.busy) || !ready;
   const [asking, setAsking] = useState(false);
+  const [, redraw] = useState({});
   const { value: standard } = seen;
   const set = (next: ReviewStandard | null, done?: () => void) =>
     desk.setStandard(seen, next, done);
@@ -44,6 +45,9 @@ export function StandardPanel({
   return (
     <section class="ai7-set" aria-label="审阅标准">
       <h2>审阅标准</h2>
+      {desk.strayWords(standard).map((word, nth) => (
+        <Stray key={nth} word={word} onDrop={() => redraw({})} />
+      ))}
       {!standard && (
         <>
           <p>还没有定。开始审阅时 AI7 会自己判断并直接用上，不用你确认。</p>
@@ -132,6 +136,24 @@ export function StandardPanel({
         </>
       )}
     </section>
+  );
+}
+
+/** 填到一半，要加的那一处在别处去掉了。 */
+function Stray({ word, onDrop }: { word: Held<string>; onDrop: () => void }) {
+  return (
+    <p role="alert">
+      审阅标准在别处变过，要容许“{word.value?.trim()}”的那一处没有了，没有加上。
+      <button
+        type="button"
+        onClick={() => {
+          word.set(undefined);
+          onDrop();
+        }}
+      >
+        不要了
+      </button>
+    </p>
   );
 }
 

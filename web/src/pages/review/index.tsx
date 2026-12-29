@@ -4,6 +4,7 @@ import { useStore } from "../../shell/store";
 import type { Session } from "../manuscript/session";
 import { useAct } from "./act";
 import { CoverageTab } from "./coverage";
+import { EVERY_MARK } from "./entries";
 import { Head } from "./head";
 import { FRESH, type Looking, Overview } from "./overview";
 import { useGot, useList, useReviews } from "./reads";
@@ -48,6 +49,15 @@ export function Page({ session }: { session: Session }) {
   const findings = useList({
     name: "findings.page",
     params: { manuscript, view: null, filter: EVERYTHING, after: null },
+  });
+
+  const marks = useList({
+    name: "marks.page",
+    params: {
+      manuscript,
+      which: { by: "matching", filter: EVERY_MARK },
+      after: null,
+    },
   });
 
   return (
@@ -103,6 +113,7 @@ export function Page({ session }: { session: Session }) {
         <Overview
           session={session}
           findings={findings}
+          marks={marks}
           chapters={chapters}
           looking={looking}
           onLook={(part) => setLooking((now) => ({ ...now, ...part }))}

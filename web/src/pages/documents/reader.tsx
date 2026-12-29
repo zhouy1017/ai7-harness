@@ -1,22 +1,26 @@
 // 开着的那一篇：标题一行、稿件改过的提醒、手改存得怎么样、正文。旧版盖在原处只读地看。
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { BookId } from "../../generated/BookId";
 import type { DocumentDetail } from "../../generated/DocumentDetail";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
+import type { DocumentAt } from "../../generated/DocumentAt";
 import type { Revision } from "../../generated/Revision";
+import type { ScoreChange } from "../../generated/ScoreChange";
 import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead } from "../../shell/context";
 import { errorNotice } from "../../shell/nextStep";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { useWhole } from "../versions/reading";
-import { Body, type Jump, Scores } from "./body";
+import { Body, type Jump } from "./body";
 import type { Desk } from "./desk";
 import { MISSED, unsaved } from "./edits";
 import { Field } from "./field";
 import { useFresh } from "./fresh";
 import { atOf, compare, type Content, contentOf, lines } from "./model";
+import { Scores, type Scoring, StrayScores } from "./scores";
 import { roundsOf } from "./versions";
 import {
   AFFECTED,
@@ -29,6 +33,7 @@ import {
 
 export interface ReaderProps {
   manuscript: ManuscriptId;
+  book: BookId;
   desk: Desk;
   doc: DocumentSummary;
   /** 只读地看着的那一版。没有的是现在的样子。 */
@@ -37,6 +42,13 @@ export interface ReaderProps {
   onRail: (rail: "ai" | "versions" | undefined) => void;
   onLook: (version: number | undefined) => void;
   onRevise: (name: string, how: Revision) => void;
+  /** 改评分里的一样。`at` 是编辑看着的那一份，`later` 是改成了。 */
+  onScore: (
+    at: DocumentAt,
+    change: ScoreChange,
+    what: string,
+    later: () => void,
+  ) => void;
   onRestore: (version: number) => void;
   onStop: () => void;
   onJump: Jump;
@@ -172,6 +184,9 @@ function Loaded(
   const revisable = !doc.read_only && !writing && !desk.busy(doc.id);
   const changed = doc.standing === "changed" || doc.standing === "needs_update";
   const flag = standingFlag(doc);
+  const typedScores = desk.typedScores(doc.id);
+  const typeScore: Scoring["onType"] = (item, text) =>
+    desk.typeScore(props.book, doc.id, item, text);
 
   return (
     <>
@@ -315,7 +330,34 @@ function Loaded(
               }
             />
             {detail.score && (
-              <Scores sheet={detail.score} onJump={props.onJump} />
+              <Scores
+                sheet={detail.score}
+                onJump={props.onJump}
+                scoring={
+                  old || doc.read_only
+                    ? undefined
+                    : {
+                        typed: typedScores,
+                        ready: revisable && read.fresh,
+                        onType: typeScore,
+                        onChange: (change, what, text) =>
+                          props.onScore(read.at, change, what, () => {
+                            if (change.kind === "score" && text !== undefined) {
+                              desk.scored(doc.id, change.item, text);
+                            }
+                          }),
+                        onComments: () =>
+                          props.onRevise("只重写评语", { kind: "comments" }),
+                      }
+                }
+              />
+            )}
+            {!old && (
+              <StrayScores
+                sheet={detail.score}
+                typed={typedScores}
+                onType={typeScore}
+              />
             )}
           </>
         )}

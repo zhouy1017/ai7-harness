@@ -87,6 +87,16 @@ const check = async (page: Page) => {
   await lookFirst(page);
   await button(page, "查一下结果").click();
 };
+/** 打开版本那一栏，填名字的框。 */
+const versionName = (page: Page) => {
+  const name = page.getByRole("textbox", { name: "版本的名字" });
+  return {
+    fill: async (text: string) => {
+      await button(page, "第 2 版 · 版本").click();
+      await name.fill(text);
+    },
+  };
+};
 /** 这台电脑的盘写不进了。 */
 const noDisk = (page: Page) =>
   page.addInitScript(() => {
@@ -122,6 +132,134 @@ test("手改没存上、本机也没记下：关窗口要问；存上了、改�
   await button(page, "先不关").click();
   await page.evaluate(() => window.fake.release("documents.save"));
   await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+  await closes(page);
+});
+
+/** 本机那一处写得慢：先占住记手改的库，`unblock` 才放。 */
+const slowDisk = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((ready) => {
+        const asked = indexedDB.open("ai7-document-drafts", 1);
+        asked.onsuccess = () => {
+          const store = asked.result
+            .transaction("drafts", "readwrite")
+            .objectStore("drafts");
+          let go = true;
+          const all = window as unknown as { unblock(): void };
+          all.unblock = () => (go = false);
+          const spin = (): void => {
+            if (go) store.get("x").onsuccess = spin;
+          };
+          spin();
+          ready();
+        };
+      }),
+  );
+const unblock = (page: Page) =>
+  page.evaluate(() => (window as unknown as { unblock(): void }).unblock());
+
+test("问着关不关窗口时手改才在本机记下、书库还没有收：不说都存好了", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await hold(page, "documents.save");
+  await slowDisk(page);
+  await type(page, "只在本机");
+  await asksAbout(page, "文档“新闻稿”的手改");
+  await unblock(page);
+  await expect.poll(() => left(page)).toMatchObject([{ stored: true }]);
+  await expect(notice(page)).not.toContainText("文档“新闻稿”的手改");
+  await expect(notice(page)).toContainText("窗口先没有关");
+  await expect(notice(page)).not.toContainText("都存好了");
+  expect((await press(page)).working).toBeUndefined();
+});
+
+test("手改只记在本机，问的是别的一样：那一样没有了，也不说都存好了", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await hold(page, "documents.save");
+  await type(page, "只在本机");
+  await expect.poll(() => left(page)).toMatchObject([{ stored: true }]);
+  await versionName(page).fill("送审");
+  await asksAbout(page, "给这一版起的名字");
+  await page.evaluate(async () => {
+    const path = "/src/pages/documents/desk.ts";
+    const { deskOf } = (await import(
+      /* @vite-ignore */ path
+    )) as typeof import("../../src/pages/documents/desk");
+    deskOf(window.app).versionNamed("press" as never, "送审");
+  });
+  await expect(notice(page)).toContainText("窗口先没有关");
+  await expect(notice(page)).not.toContainText("都存好了");
+});
+
+test("书库收下了，问着的那一句才说都存好了", async ({ page }) => {
+  await noDisk(page);
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await hold(page, "documents.save");
+  await type(page, "又");
+  await asksAbout(page, "文档“新闻稿”的手改");
+  await page.evaluate(() => window.fake.release("documents.save"));
+  await expect(notice(page)).toContainText("都存好了");
+});
+
+// ---- 填到一半的
+
+test("版本的名字填到一半：关窗口要问，说回去就摆出那一栏；清空了、存成了就不问", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await versionName(page).fill("送审");
+  await openDoc(page, "内容简介");
+  await page
+    .getByRole("complementary", { name: "全部版本" })
+    .or(page.locator("section[aria-label='全部版本']"))
+    .getByRole("button", { name: "收起" })
+    .click();
+  await toManuscript(page);
+  await asksAbout(page, "给这一版起的名字", "还没有存好");
+  await button(page, "回去接着填").click();
+  const name = page.getByRole("textbox", { name: "版本的名字" });
+  await expect(name).toHaveValue("送审");
+  await name.fill("");
+  await closes(page);
+  await name.fill("送审");
+  await button(page, "存为版本").click();
+  await expect(name).toHaveValue("");
+  await closes(page);
+});
+
+test("“另写一篇”里给谁看填到一半：关窗口要问，说回去就摆出来；不另写了就不问", async ({
+  page,
+}) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await swap(page);
+  await target(page, "另写一篇").click();
+  const who = aim(page).getByLabel("给谁看");
+  await who.fill("书店");
+  await toManuscript(page);
+  await asksAbout(page, "“另写一篇”里填的给谁看", "还没有存好");
+  await button(page, "回去接着填").click();
+  await expect(who).toHaveValue("书店");
+  await button(page, "不另写了，改开着的这篇").click();
+  await closes(page);
+});
+
+test("“另写一篇”照填的开始了：不再问给谁看", async ({ page }) => {
+  await open(page);
+  await openDoc(page, "新闻稿");
+  await swap(page);
+  await target(page, "另写一篇").click();
+  await aim(page).getByLabel("给谁看").fill("书店");
+  await button(page, "开始写").click();
+  expect(await started(page)).toMatchObject({ audience: "书店" });
   await closes(page);
 });
 
@@ -376,6 +514,48 @@ test("另写一篇没有回音：提示收走、切走再回来，左栏都写�
   await expect(asked).toHaveCount(0);
   expect(await calls(page, "tasks.start")).toHaveLength(1);
 });
+
+for (const [what, kind, restored] of [
+  ["书找不到", "book", false],
+  ["中间恢复过书库、任务找不到", "task", true],
+] as const) {
+  test(`叫它改没有回音，查的时候${what}：还是不知道，不说没有开始，话不还给编辑再发`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    await page.evaluate((kind) => {
+      window.fake.on("tasks.one", () => {
+        throw window.failure({ code: "NOT_FOUND", reason: { kind } });
+      });
+    }, kind);
+    await cutOff(page, "tasks.start", () => say(page, "短一点"), {
+      landed: false,
+      ...(restored && {
+        also: () =>
+          window.fake.operation("r", {
+            kind: { name: "backup.restore" },
+            status: { state: "ended", end: { result: "succeeded" } },
+          }),
+      }),
+    });
+    const waiting = list(page).getByText("有没有开始还说不准");
+    await expect(waiting).toBeVisible();
+    for (let turn = 0; turn < 2; turn += 1) {
+      const before = (await calls(page, "tasks.one")).length;
+      await lookFirst(page);
+      await list(page).getByRole("button", { name: "查一下" }).click();
+      await expect
+        .poll(async () => (await calls(page, "tasks.one")).length)
+        .toBeGreaterThan(before);
+      await page.waitForTimeout(200);
+      await expect(waiting).toBeVisible();
+    }
+    await expect(page.getByText("查过了，没有开始")).toHaveCount(0);
+    await expect(chat(page)).toHaveValue("");
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
 
 test("改这一篇没有回音，清单里看得出已经在写了：不用编辑去查，也不再发一遍", async ({
   page,

@@ -465,6 +465,7 @@ function Accounts(loaded: Loaded) {
             {one.error ? "还没有删掉。" : "可能还留在系统的保险箱里。"}
           </p>
           {one.error && <KeyProblem account={one.account} error={one.error} />}
+          {one.why && <p role="alert">{one.why}</p>}
           <button type="button" onClick={() => void desk.dropKey(one)}>
             再删一次密钥
           </button>

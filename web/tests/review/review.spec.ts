@@ -1700,3 +1700,113 @@ test("说不准办成没有，上面的提示收走了：页里照样能查，�
   await expect(button(page, "查一下")).toHaveCount(0);
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
+
+for (const [how, known, settleIt] of [
+  ["点了“知道了”，再查一下", true, "查一下"],
+  ["点了“知道了”，说不查了", true, "不查了"],
+  ["上面的提示还摆着，在这里查一下", false, "查一下"],
+  ["上面的提示还摆着，在这里说不查了", false, "不查了"],
+] as const) {
+  test(`改标准断开，${how}，又改成另一个值存成了：旧提示不在，别的任务的还在`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    // 别的任务也有一件说不准的。
+    await page.evaluate(() => {
+      window.app.fail(
+        window.failure(
+          { code: "OUTCOME_UNKNOWN", reason: { kind: "no_receipt" } },
+          { next: "check_result", retryable: true },
+        ),
+        { check_result: () => {} },
+        "别的任务还不知道重发了没有。",
+      );
+      window.fake.on("brief.set_standard", ({ standard }) => {
+        window.served.brief.brief.standard = standard;
+      });
+      window.fake.touches("brief.set_standard", () => [["rules", "first"]]);
+      window.fake.hold("brief.set_standard");
+    });
+    await page.getByRole("button", { name: /^审阅标准/ }).click();
+    const form = page.getByRole("form", { name: "改审阅标准" });
+    await form.getByRole("combobox").selectOption("contemporary");
+    await form.getByRole("button", { name: "存下" }).click();
+    await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);
+    await page.evaluate(() => {
+      // 没有写下。
+      window.fake.on("brief.set_standard", () => {});
+      window.fake.disconnect();
+      window.fake.release("brief.set_standard");
+    });
+    const doubt = page.getByText("刚才那一步还不知道办成没有。点");
+    await expect(doubt).toBeVisible();
+    if (known) {
+      await page
+        .getByRole("alert")
+        .filter({ hasText: "刚才那一步还不知道办成没有。点" })
+        .getByRole("button", { name: "知道了" })
+        .first()
+        .click();
+    }
+    await button(page, settleIt).click();
+    await expect(button(page, "不查了")).toHaveCount(0);
+    if (settleIt === "查一下") {
+      await expect(page.getByText("审阅标准没有存下")).toBeVisible();
+    }
+    await page.evaluate(() =>
+      window.fake.on("brief.set_standard", ({ standard }) => {
+        window.served.brief.brief.standard = standard;
+      }),
+    );
+    await form.getByRole("combobox").selectOption("original");
+    await form.getByRole("button", { name: "存下" }).click();
+    await expect(form).toHaveCount(0);
+    await expect(page.getByText("刚才那一步还不知道办成没有")).toHaveCount(0);
+    await expect(page.getByText("别的任务还不知道重发了没有。")).toBeVisible();
+    expect(await sent(page, "brief.set_standard")).toHaveLength(2);
+  });
+}
+
+for (const [what, kind, restored] of [
+  ["书找不到", "book", false],
+  ["中间恢复过书库", "task", true],
+] as const) {
+  test(`开始审阅没回话，${what}：不说没有开始，不能再开始一次，能再查`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [] });
+    await button(page, "开始审阅").click();
+    await page.evaluate((kind) => {
+      window.fake.hold("tasks.start");
+      window.fake.on("tasks.one", () => {
+        throw window.failure({ code: "NOT_FOUND", reason: { kind } });
+      });
+    }, kind);
+    const start = dialog(page).getByRole("button", { name: "开始审阅" });
+    await start.click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate((restored) => {
+      const { fake } = window;
+      if (restored) {
+        fake.operation("r", {
+          kind: { name: "backup.restore" },
+          status: { state: "ended", end: { result: "succeeded" } },
+        });
+      }
+      fake.disconnect();
+      fake.release("tasks.start");
+    }, restored);
+    await button(page, "查一下结果").click();
+    await expect.poll(() => sent(page, "tasks.one")).not.toHaveLength(0);
+    await settle(page);
+    await expect(page.getByText("审阅没有开始")).toHaveCount(0);
+    await button(page, "查一下").click();
+    if (restored) {
+      await expect(page.getByText("中间恢复或者合并过备份")).toBeVisible();
+    }
+    await settle(page);
+    await expect(page.getByText("审阅没有开始")).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    expect(await sent(page, "tasks.start")).toHaveLength(1);
+  });
+}

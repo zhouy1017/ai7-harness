@@ -416,6 +416,9 @@ export class BookDesk {
             brief: { ...read.brief, standard: next },
           }));
           app.cache.changed("rules");
+          // 都不要了，加写法的框跟着没有了：正填着的也不用再问。
+          if (!next)
+            for (const word of this.#words.values()) word.set(undefined);
           done?.();
         },
         recheck: () => app.cache.check(this.#briefOp),
@@ -424,6 +427,20 @@ export class BookDesk {
         not: "审阅标准没有改成，还是现在这个样子。要改就再点一次。",
         doubt: "还不知道审阅标准改成了没有。点“查一下结果”，只去看，不会再改。",
       }),
+    );
+  }
+
+  /** 填着写法、标准里却没有了的那几处：框摆不出来，由编辑来清。 */
+  strayWords(standard: ReviewStandard | null): Held<string>[] {
+    const shown = [
+      undefined,
+      ...(standard?.parts ?? []).map((one) => one.part),
+    ];
+    const keys = standard
+      ? shown.map((part) => JSON.stringify(part ?? null))
+      : [];
+    return [...this.#words].flatMap(([key, word]) =>
+      word.unstored && !keys.includes(key) ? word : [],
     );
   }
 

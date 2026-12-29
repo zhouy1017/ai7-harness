@@ -7,7 +7,8 @@ import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import { sorted } from "../knowledge/desk";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, taskNow } from "../tasks/check";
+import { failCheck, howItWent, taskNow } from "../tasks/check";
+import { libraryOf } from "../tasks/swaps";
 
 export interface Act {
   /**
@@ -33,21 +34,34 @@ export interface Act {
   drop(): void;
 }
 
+/** 写的是哪一样，见 `SureWriter` 的 `of`：同一样又写成了，早先那句“还不知道”就收走，别的不动。 */
+function thingOf(book: BookId, op: WriteOp): string {
+  switch (op.name) {
+    case "tasks.start":
+      return `start ${op.params.task}`;
+    case "tasks.change":
+      return `task ${op.params.task}`;
+    default:
+      return `${op.name} ${book}`;
+  }
+}
+
 /** 没有等到回话的，读一下办成没有：办成了返回真，没有的返回怎么说。只读，不再交一次。 */
 async function look(
   app: App,
   book: BookId,
   op: WriteOp,
+  library: number,
 ): Promise<true | string> {
   switch (op.name) {
     case "tasks.start":
       return (
-        !!(await taskNow(app, book, op.params.task)) ||
+        !!(await taskNow(app, { book, task: op.params.task, library })) ||
         "查过了，审阅没有开始。要开始就再点一次。"
       );
     case "tasks.change": {
       const { task, change } = op.params;
-      return howItWent(change, await taskNow(app, book, task));
+      return howItWent(app, change, { book, task, library });
     }
     case "brief.set_standard": {
       const { manuscript, standard } = op.params;
@@ -79,7 +93,10 @@ export function useAct(book: BookId): Act {
   const [settled, setSettled] = useState(0);
   // 占没占着看这个，不看 `state`：连着点的第二下，来的时候页面还没有重画。
   const turn = useRef<{ sent: boolean } | undefined>(undefined);
-  const checking = useRef<() => Promise<() => void>>(undefined);
+  /** 交出去的那一次：怎么查，写的是哪一样。 */
+  const asked = useRef<{ of: string; check: () => Promise<() => void> }>(
+    undefined,
+  );
   const release = () => {
     if (turn.current?.sent) setSettled((now) => now + 1);
     turn.current = undefined;
@@ -96,17 +113,20 @@ export function useAct(book: BookId): Act {
         mine.sent = true;
         setState("sending");
         let answered = false;
+        const of = thingOf(book, made);
+        const library = libraryOf(app);
         const check = async () => {
-          const found = await look(app, book, made);
+          const found = await look(app, book, made, library);
           return () => {
             release();
             if (found === true) done?.();
             else app.tell(found);
           };
         };
-        checking.current = check;
+        asked.current = { of, check };
         void sure
           .write(made, {
+            of,
             done: () => {
               answered = true;
               release();
@@ -146,18 +166,19 @@ export function useAct(book: BookId): Act {
     },
     check() {
       const mine = turn.current;
-      void checking.current?.().then(
+      const { of, check } = asked.current!;
+      void check().then(
         (then) => {
           // 查的这会儿说了不查，或者从上面的提示里已经查到了。
           if (!mine || turn.current !== mine) return;
-          sure.forget();
+          sure.forget(of);
           then();
         },
-        (caught) => app.fail(caught),
+        (caught) => failCheck(app, caught),
       );
     },
     drop() {
-      sure.forget();
+      if (asked.current) sure.forget(asked.current.of);
       release();
     },
   };

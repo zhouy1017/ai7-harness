@@ -17,6 +17,7 @@ import {
   preview,
   sent,
   settle,
+  type Trouble,
 } from "./page";
 
 declare global {
@@ -24,6 +25,8 @@ declare global {
     marks: Mark[];
     /** 稿件里最近能撤的那一步。 */
     last: { intent: string; kind: "decide" | "type" } | null;
+    /** 标记读不成。 */
+    broken?: boolean;
   }
 }
 
@@ -161,7 +164,7 @@ const mechanical = (
   });
 
 /** 第一章机械类五条：两条能接受，一条原句变了，一条和别的抢同一处，一条的同组没有列全。第二章一条。 */
-async function mechanicals(page: Page) {
+async function mechanicals(page: Page, trouble: Partial<Trouble> = {}) {
   const p0 = (start: number, end: number) => at("first-p0", start, end);
   const marks = [
     suggestion("ok1", { position: p0(0, 2), quote: "院子" }),
@@ -191,7 +194,7 @@ async function mechanicals(page: Page) {
       seen: { at: at("first-p1", 0, 2), quote: "他把" },
     }),
   ];
-  await mount(page, { findings }, () =>
+  await mount(page, { findings, trouble }, () =>
     page.evaluate((marks) => {
       const { fake } = window;
       window.marks = marks;
@@ -203,18 +206,26 @@ async function mechanicals(page: Page) {
         }
         setTimeout(() => fake.change("findings", "first"));
       };
-      fake.on("marks.page", ({ which }) => ({
-        items: window.marks.filter(
-          (one) => which.by !== "matching" || one.state === "open",
-        ),
-        unreadable: [],
-        next: null,
-      }));
-      fake.on("marks.change", ({ changes }) => {
+      fake.on("marks.page", ({ which }) => {
+        if (window.broken) {
+          throw window.failure({
+            code: "STORAGE_FAILED",
+            reason: { kind: "unreadable" },
+          });
+        }
+        return {
+          items: window.marks.filter(
+            (one) => which.by !== "matching" || one.state === "open",
+          ),
+          unreadable: [],
+          next: null,
+        };
+      });
+      fake.on("marks.change", ({ changes, intent }) => {
         for (const one of changes) {
           if (one.kind === "decide") settle(one.mark, "accepted");
         }
-        window.last = { intent: "the-batch", kind: "decide" };
+        window.last = { intent, kind: "decide" };
       });
       fake.on("manuscript.history", () => ({
         undo: window.last && {
@@ -284,7 +295,8 @@ test("全部接受以后一步整批退回；切到覆盖再回来，撤销还�
   await button(page, "撤销这一批").click();
   await expect.poll(() => sent(page, "manuscript.undo")).toHaveLength(1);
   const [undo] = await sent(page, "manuscript.undo");
-  expect(undo!.params.undoes).toBe("the-batch");
+  const [change] = await sent(page, "marks.change");
+  expect(undo!.params.undoes).toBe(change!.params.intent);
   await expect(button(page, "撤销这一批")).toHaveCount(0);
   await expect(button(page, "这一章的 5 条全部接受")).toBeVisible();
 });
@@ -300,6 +312,176 @@ test("接受一批以后稿件又改过别的：不替编辑退掉后来的，�
   await button(page, "撤销这一批").click();
   await expect(page.getByRole("alert").first()).toContainText("不能单退这一批");
   expect(await sent(page, "manuscript.undo")).toHaveLength(0);
+});
+
+const openBatch = (page: Page) =>
+  page
+    .getByRole("region", { name: "一　桂花", exact: true })
+    .getByRole("button", { name: "这一章的 5 条全部接受" })
+    .click();
+const accept = (page: Page) =>
+  batch(page).getByRole("button", { name: /^接受这/ });
+/** 别处又处置了一条，成了稿件里最近的一步。 */
+const someoneElse = (page: Page) =>
+  page.evaluate(() => {
+    window.last = { intent: "someone-else", kind: "decide" };
+  });
+/** 点“撤销这一批”：别人的那一步绝不能退。 */
+async function neverUndoesOthers(page: Page) {
+  await button(page, "撤销这一批").click();
+  await expect(page.getByRole("alert").first()).toContainText("不能单退这一批");
+  expect(await sent(page, "manuscript.undo")).toHaveLength(0);
+}
+
+test("接受以后读历史慢，中间别处又处置了一条：撤销不会退掉别人的", async ({
+  page,
+}) => {
+  await mechanicals(page);
+  await openBatch(page);
+  await page.evaluate(() => window.fake.hold("manuscript.history"));
+  await accept(page).click();
+  await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+  await someoneElse(page);
+  await page.evaluate(() => window.fake.release("manuscript.history"));
+  await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
+  await neverUndoesOthers(page);
+});
+
+for (const others of [false, true]) {
+  test(`接受写下了、回话没到，接上以后${others ? "别处又处置过：不退别人的" : "：撤销退的就是这一批"}`, async ({
+    page,
+  }) => {
+    await mechanicals(page);
+    await openBatch(page);
+    await page.evaluate(() =>
+      window.fake.hold("marks.change", { answered: true }),
+    );
+    await accept(page).click();
+    await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+    if (others) await someoneElse(page);
+    await page.evaluate(() => {
+      // 照原来的写号再交，服务认得，不再写一遍。
+      window.fake.on("marks.change", () => {});
+      window.fake.disconnect();
+      window.fake.release("marks.change");
+    });
+    await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
+    const changes = await sent(page, "marks.change");
+    expect(new Set(changes.map(({ id }) => id)).size).toBe(1);
+    if (others) return neverUndoesOthers(page);
+    await button(page, "撤销这一批").click();
+    await expect.poll(() => sent(page, "manuscript.undo")).toHaveLength(1);
+    expect((await sent(page, "manuscript.undo"))[0]!.params.undoes).toBe(
+      changes[0]!.params.intent,
+    );
+  });
+}
+
+test("交以前断过一次、又定了一遍：撤销认的是真交上去的那一次的号", async ({
+  page,
+}) => {
+  await mechanicals(page);
+  await openBatch(page);
+  await expect(accept(page)).toBeEnabled();
+  await page.evaluate(() => {
+    // 交以前先核对那几条，核对的答复一到就断开：头一遍定的号没有交出去。
+    window.fake.hold("marks.page");
+  });
+  await accept(page).click();
+  await expect
+    .poll(async () =>
+      (await sent(page, "marks.page")).some(
+        ({ params }) => params.which.by === "paragraphs",
+      ),
+    )
+    .toBe(true);
+  const rounds = async () => (await sent(page, "marks.counts")).length;
+  const before = await rounds();
+  await page.evaluate(() => {
+    window.fake.release("marks.page");
+    window.fake.disconnect();
+  });
+  await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
+  // 接上以后又从头定了一遍。
+  expect(await rounds()).toBeGreaterThan(before);
+  const [change] = await sent(page, "marks.change");
+  await button(page, "撤销这一批").click();
+  await expect.poll(() => sent(page, "manuscript.undo")).toHaveLength(1);
+  expect((await sent(page, "manuscript.undo"))[0]!.params.undoes).toBe(
+    change!.params.intent,
+  );
+});
+
+test("框开着的时候清单换了：旧的那几条马上不能接受，重算、重试以后只交新的", async ({
+  page,
+}) => {
+  await mechanicals(page);
+  await openBatch(page);
+  await expect(accept(page)).toHaveText("接受这 2 条");
+  // 新的一版里没有头一条了，它在稿件里还等着处置。
+  await page.evaluate(() => {
+    const { served, fake } = window;
+    served.findings = served.findings.filter(({ mark }) => mark !== "ok1");
+    fake.hold("marks.page");
+    fake.change("findings", "first");
+  });
+  await expect(button(page, "这一章的 3 条全部接受")).toHaveCount(0);
+  await expect(batch(page)).toContainText("正在看这几条能不能接受");
+  await expect(accept(page)).toHaveCount(0);
+  // 这一次没读成，再试一次：等着的时候也不能照旧的交。
+  await page.evaluate(() => {
+    const { fake } = window;
+    window.broken = true;
+    fake.release("marks.page");
+  });
+  const again = batch(page).getByRole("button", { name: "再试一次" });
+  await expect(again).toBeVisible();
+  await expect(accept(page)).toHaveCount(0);
+  await page.evaluate(() => {
+    window.broken = false;
+    window.fake.hold("marks.page");
+  });
+  await again.click();
+  await expect(batch(page)).toContainText("正在看这几条能不能接受");
+  await expect(accept(page)).toHaveCount(0);
+  await page.evaluate(() => window.fake.release("marks.page"));
+  await expect(accept(page)).toHaveText("接受这 1 条");
+  await accept(page).click();
+  await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+  expect((await sent(page, "marks.change"))[0]!.params.changes).toMatchObject([
+    { kind: "decide", mark: "ok2" },
+  ]);
+});
+
+test("清单只读到第一页：不给“全部接受”，说清为什么；读全了才给", async ({
+  page,
+}) => {
+  await mechanicals(page, {
+    paged: ["findings.page"],
+    broken: ["findings.page+"],
+  });
+  const first = page.getByRole("region", { name: "一　桂花", exact: true });
+  await expect(first).toContainText("批注没有读全，说不准这一章一共几条");
+  await expect(page.getByRole("button", { name: /全部接受$/ })).toHaveCount(0);
+  await page.evaluate(() => {
+    window.trouble.broken = [];
+  });
+  await button(page, "再试一次").click();
+  await expect(button(page, "这一章的 5 条全部接受")).toBeEnabled();
+});
+
+test("框开着的时候清单没核对成：不能接受，说清为什么", async ({ page }) => {
+  await mechanicals(page);
+  await openBatch(page);
+  await expect(accept(page)).toHaveText("接受这 2 条");
+  await page.evaluate(() => {
+    window.trouble.broken = ["findings.page"];
+    window.fake.change("findings", "first");
+  });
+  await expect(batch(page)).toContainText("这一章的清单没有核对成");
+  await expect(accept(page)).toHaveCount(0);
+  await batch(page).getByRole("button", { name: "先不接受" }).click();
+  await expect(page.getByRole("button", { name: /全部接受$/ })).toHaveCount(0);
 });
 
 test("筛过以后全部接受：只算筛出来的", async ({ page }) => {

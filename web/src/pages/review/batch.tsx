@@ -1,6 +1,6 @@
 // 一章里机械类的建议，看过以后一次接受；不满意，一步整批退回。
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Finding } from "../../generated/Finding";
 import type { IntentId } from "../../generated/IntentId";
 import type { Mark } from "../../generated/Mark";
@@ -11,11 +11,11 @@ import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 
-/** 刚接受的那一批。`intent` 是稿件里的那一步，空的是没能认出是哪一步。 */
+/** 刚接受的那一批。`intent` 是稿件里的那一步，接受时自己定的号。 */
 export interface Taken {
   title: string;
   count: number;
-  intent: IntentId | undefined;
+  intent: IntentId;
 }
 
 /** 能放进一批里的：还等着处置，也写明了改成什么。 */
@@ -87,48 +87,54 @@ export function BatchBox({
   session,
   title,
   wanted,
+  lacking,
   onTaken,
   onClose,
 }: {
   session: Session;
   title: string;
   wanted: readonly Finding[];
+  /** 这一章的清单说不准，为什么。空的是读全了、核对过了。 */
+  lacking: string;
   onTaken: (taken: Taken) => void;
   onClose: () => void;
 }) {
-  const app = useApp();
-  const { manuscript } = useStore(session.book);
   const model = modelOf(session);
-  const [found, setFound] = useState<Plan>();
-  const [failed, setFailed] = useState(false);
   // 没做成可能是清单旧了，再读一次。
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLElement>(null);
   const key = wanted.map(({ id }) => id).join();
+  // 要接受的换了、重读了，就换一个。对不上现在这一次的，看过的也不算。
+  const turn = useMemo(() => ({}), [key, round, lacking]);
+  const [read, setRead] = useState<{ turn: object; plan?: Plan }>();
+  const now = read?.turn === turn ? read : undefined;
+  const found = now?.plan;
+  const failed = !!now && !found;
   useEffect(() => box.current!.focus(), []);
   useEffect(() => {
+    if (lacking) return;
     let current = true;
-    setFailed(false);
     model
       .everyMatching({ states: ["open"], kinds: ["suggestion"], origins: [] })
       .then(
-        (all) => current && setFound(plan(model, all, wanted)),
+        (all) => current && setRead({ turn, plan: plan(model, all, wanted) }),
         (caught: unknown) => {
           if (!current) return;
-          setFailed(true);
+          setRead({ turn });
           session.fail(caught);
         },
       );
     return () => {
       current = false;
     };
-  }, [key, round]);
+  }, [turn]);
   const paragraphs = session.editor?.paragraphs() ?? [];
   const nth = new Map(paragraphs.map(({ id }, at) => [id, at + 1]));
 
   const run = async (take: readonly Mark[]) => {
     setBusy(true);
+    let intent: string | undefined;
     const done = await model.change(
       () =>
         take.map((mark) => ({
@@ -140,24 +146,15 @@ export function BatchBox({
           applied: null,
         })),
       take,
-      { verb: "accepted" },
+      // 重交过的，以最后一次的号为准。
+      { verb: "accepted", sent: (now) => (intent = now) },
     );
     if (!done) {
       setBusy(false);
       setRound(round + 1);
       return;
     }
-    const last = await app.client
-      .read({ name: "manuscript.history", params: { manuscript } })
-      .then(
-        (read) => read!.value.undo,
-        () => null,
-      );
-    onTaken({
-      title,
-      count: take.length,
-      intent: last?.kind === "decide" ? last.intent : undefined,
-    });
+    onTaken({ title, count: take.length, intent: intent as IntentId });
   };
 
   const { take, changed, left, gone } = found ?? {
@@ -178,7 +175,8 @@ export function BatchBox({
         onClose();
       }}
     >
-      {!found && !failed && <p>正在看这几条能不能接受…</p>}
+      {lacking && <p>{lacking}</p>}
+      {!lacking && !now && <p>正在看这几条能不能接受…</p>}
       {failed && (
         <p>
           这几条没有读出来。
@@ -187,7 +185,7 @@ export function BatchBox({
           </button>
         </p>
       )}
-      {found && !failed && (
+      {found && (
         <>
           <p>
             下面这 {take.length} 条会写进稿件，撤销一次整批退回。
@@ -211,7 +209,7 @@ export function BatchBox({
         <button type="button" disabled={busy} onClick={onClose}>
           先不接受
         </button>
-        {found && !failed && (
+        {found && (
           <button
             type="button"
             class="primary"
@@ -260,7 +258,7 @@ export function TakenLine({
               manuscript,
               base,
               intent: randomId(),
-              undoes: taken.intent!,
+              undoes: taken.intent,
             },
           };
         },
@@ -284,13 +282,9 @@ export function TakenLine({
   return (
     <p class="ai7-row" role="status">
       {taken.title}：接受了 {taken.count} 条，已经写进稿件。
-      {taken.intent ? (
-        <button type="button" disabled={busy} onClick={() => void undo()}>
-          撤销这一批
-        </button>
-      ) : (
-        "要退回，到稿件里按“撤销”。"
-      )}
+      <button type="button" disabled={busy} onClick={() => void undo()}>
+        撤销这一批
+      </button>
       <button type="button" disabled={busy} onClick={onDone}>
         知道了
       </button>

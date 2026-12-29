@@ -56,22 +56,24 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest) {
     params: { manuscript, request },
   } as const;
   const { value, error } = useRead(op);
-  const [agreed, setAgreed] = useState(false);
+  const attempts: AttemptId[] =
+    value?.unknown.map(({ attempt }) => attempt) ?? [];
+  // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
+  const asked = JSON.stringify([request, attempts]);
+  const [agreedTo, setAgreedTo] = useState<string>();
+  const agreed = agreedTo === asked;
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
-  const ready = !!value && !short && (value.unknown.length === 0 || agreed);
-  const resend: AttemptId[] = agreed
-    ? (value?.unknown.map(({ attempt }) => attempt) ?? [])
-    : [];
+  const ready = !!value && !short && (attempts.length === 0 || agreed);
   return {
     ready,
-    resend,
+    resend: attempts,
     node: (
       <Seen
         preview={value}
         short={short}
         agreed={agreed}
-        onAgree={setAgreed}
+        onAgree={(yes) => setAgreedTo(yes ? asked : undefined)}
         failed={error && <ReadFailed op={op} error={error} />}
       />
     ),

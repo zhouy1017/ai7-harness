@@ -7,6 +7,7 @@ import type { FindingFate } from "../../generated/FindingFate";
 import type { FindingOrigin } from "../../generated/FindingOrigin";
 import type { FindingView } from "../../generated/FindingView";
 import type { Level } from "../../generated/Level";
+import type { MarkOrigin } from "../../generated/MarkOrigin";
 import type { MarkState } from "../../generated/MarkState";
 import type { ModelTier } from "../../generated/ModelTier";
 import type { Standing } from "../../generated/Standing";
@@ -44,11 +45,22 @@ export const ORIGINS: Record<FindingOrigin, string> = {
   model: "模型",
 };
 
-/** 稿件改动以后，还要再看的那几条。照旧算数的、还没有比过的不写。 */
-export const STANDINGS: Partial<Record<Standing, string>> = {
+/** 总览里挑来源的：没有对应发现的标记，还有编辑加的、作者带来的。 */
+export const SOURCES: Record<FindingOrigin | MarkOrigin, string> = {
+  ...ORIGINS,
+  editor: "编辑",
+  author: "作者",
+};
+
+/** 稿件改动以后，还要再看的那几条。照旧算数的不写。 */
+export const STANDINGS: Record<Standing, string> = {
+  keep: "",
   update: "稿件改过，这一条要再看一遍",
   redo: "稿件改动大，这一条要重新审",
 };
+
+/** 契约里空着只说没有比过，不猜会比成哪一种。 */
+export const NOT_COMPARED = "稿件改过以后还没比过";
 
 /** 没有转成批注的发现，现在是什么样。 */
 export const FATES: Record<FindingFate, string> = {
@@ -144,5 +156,11 @@ export const READS = {
   whole: plain("全书查到了哪里"),
   gaps: plain("缺口", "处缺口"),
   findings: plain("批注", "条批注"),
+  marks: plain("稿件里的标记", "条标记"),
+  outline: {
+    ...plain("各章从哪里开始", "章"),
+    failed:
+      "各章从哪里开始没有读出来，作者和编辑加的标记说不上在哪一章，先没有摆。",
+  },
   counts: plain("条数"),
 } satisfies Record<string, ReadWords>;

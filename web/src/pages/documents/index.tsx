@@ -11,6 +11,7 @@ import {
 } from "preact/hooks";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { BookId } from "../../generated/BookId";
+import type { DocumentAt } from "../../generated/DocumentAt";
 import type { DocumentId } from "../../generated/DocumentId";
 import type { DocumentSummary } from "../../generated/DocumentSummary";
 import type { Revision } from "../../generated/Revision";
@@ -37,6 +38,7 @@ import { ConfirmRevise, NewDocument } from "./dialogs";
 import { unsaved } from "./edits";
 import { useSteady } from "./fresh";
 import { type Doubt, doubtOf } from "./intent";
+import { atOf, older } from "./model";
 import { Reader } from "./reader";
 import { VersionsRail } from "./versions";
 import { tidy, wantedFor } from "./wanted";
@@ -147,6 +149,29 @@ export function Page({ session }: { session: Session }) {
     innerWidth >= WIDE ? "ai" : undefined,
   );
   const railBox = useFit(shown && !!rail && !!doc);
+  // 正摆着的那一篇现在的样子。清单和它不一定同时读到。
+  const drawn = useRead(
+    doc && doc.at.version > 0 && version === undefined
+      ? {
+          name: "documents.one",
+          params: { manuscript, document: doc.id, version: null },
+        }
+      : undefined,
+  ).value;
+  /** 编辑看着的是哪一份：清单上写的和正文摆着的不一样，照旧的那一份算。 */
+  const seenAt = (target: DocumentSummary): DocumentAt => {
+    const at = target.id === doc?.id && drawn && atOf(drawn);
+    return at && older(at, target.at) ? at : target.at;
+  };
+  // 问关不关窗口时编辑说回来接着填的：把填着的那一处摆出来。
+  const place = useStore(desk.place);
+  useLayoutEffect(() => {
+    if (place?.book !== book) return;
+    desk.place.set(undefined);
+    desk.select(book, place.document);
+    setView(undefined);
+    if (place.rail) setRail(place.rail);
+  }, [place, book]);
   const creating = desk.creating(book).value;
   /** 正请编辑确认的。`whole` 是打开时那一版的样子：写着哪一版，开始的就是哪一版。 */
   const [confirming, setConfirming] = useState<{
@@ -268,7 +293,7 @@ export function Page({ session }: { session: Session }) {
     const done = await actions.revise(
       where(target.id),
       titleOf(target),
-      target.at.version,
+      target.at,
       how,
       asked === undefined ? name : `改：${asked}`,
       resend,
@@ -328,6 +353,7 @@ export function Page({ session }: { session: Session }) {
     if (!doc) return;
     if (moved) focus.current = draft ? "fields" : "box";
     desk.aim(
+      book,
       doc.id,
       draft === "start" ? wantedFor(desk.typed(doc.id), doc) : draft,
     );
@@ -342,7 +368,7 @@ export function Page({ session }: { session: Session }) {
       desk.type(book, doc.id, "");
     }
     // 点的是“改那一篇”：那边先前选着另写一篇的，换回来，不然发出去做的是另一件事。
-    desk.aim(target);
+    desk.aim(book, target);
     focus.current = "box";
     look(target, undefined);
   };
@@ -356,7 +382,7 @@ export function Page({ session }: { session: Session }) {
     if (text) desk.say(doc.id, { from: "me", text });
     desk.sent(doc.id, text);
     if (!draft) return consider(doc, text);
-    desk.aim(doc.id);
+    desk.aimed(doc.id);
     void create({ wanted: draft, asked: text }, () =>
       desk.back(book, doc.id, text, draft),
     );
@@ -373,7 +399,11 @@ export function Page({ session }: { session: Session }) {
         ? undefined
         : doubtOf(text, docs, target, asked !== undefined);
     if (doubt) return ask(target, text, doubt);
-    void revise(target, { kind: "continue", asked: text }, "接着改这一篇");
+    void revise(
+      { ...target, at: seenAt(target) },
+      { kind: "continue", asked: text },
+      "接着改这一篇",
+    );
   };
 
   const ask = (target: DocumentSummary, text: string, doubt: Doubt) => {
@@ -424,7 +454,7 @@ export function Page({ session }: { session: Session }) {
       const typed = desk.typed(doc.id);
       desk.type(book, doc.id, typed ? `${text}\n${typed}` : text);
       focus.current = "fields";
-      return desk.aim(doc.id, desk.draft(doc.id) ?? wantedFor(text, doc));
+      return desk.aim(book, doc.id, desk.draft(doc.id) ?? wantedFor(text, doc));
     }
     focus.current = "box";
     const target = docs.find(({ id }) => id === choice.document);
@@ -541,6 +571,7 @@ export function Page({ session }: { session: Session }) {
         {doc && (
           <Reader
             key={doc.id}
+            book={book}
             manuscript={manuscript}
             desk={desk}
             doc={doc}
@@ -548,7 +579,12 @@ export function Page({ session }: { session: Session }) {
             rail={rail}
             onRail={setRail}
             onLook={(wanted) => look(doc.id, wanted, true)}
-            onRevise={(name, how) => confirm(doc, how, name)}
+            onRevise={(name, how) =>
+              confirm({ ...doc, at: seenAt(doc) }, how, name)
+            }
+            onScore={(at, change, what, later) =>
+              void actions.score(where(doc.id), at, change, what, later)
+            }
             onRestore={(wanted) => {
               // 等的时候又去看别的篇的旧版了，不去收它。
               const back = () =>
@@ -599,7 +635,7 @@ export function Page({ session }: { session: Session }) {
               doc={doc}
               looking={version}
               name={desk.versionName(doc.id)}
-              onName={(name) => desk.nameVersion(doc.id, name)}
+              onName={(name) => desk.nameVersion(book, doc.id, name)}
               canSave={!doc.read_only && !doc.writing && !desk.busy(doc.id)}
               onSave={(name) => void actions.saveVersion(where(doc.id), name)}
               onLook={(wanted) => look(doc.id, wanted, true)}

@@ -589,3 +589,43 @@ test("只改最后一个部分的标准：别的部分和全书一字不动", as
     set_by: "editor",
   });
 });
+
+test("要容许的写法填到一半，又说不用我定的：框没有了，关窗口也不再问", async ({
+  page,
+}) => {
+  await open(page, "standard_by_editor");
+  await page.getByLabel("再容许一种写法").first().fill("方言词");
+  await button(page, "不用我定的，下次审阅让 AI7 重新判断").click();
+  await asksAbout(page, "要容许的写法“方言词”");
+  await button(page, "先不关").click();
+  await button(page, "不用我定的").click();
+  await expect(region(page, "审阅标准")).toContainText("还没有定");
+  await expect(page.getByLabel("再容许一种写法")).toHaveCount(0);
+  await closes(page);
+});
+
+test("要容许的写法填到一半，那一部分在别处去掉了：填的说出来，说了不要才不问", async ({
+  page,
+}) => {
+  await open(page, "only_the_standard");
+  const standard = region(page, "审阅标准");
+  await standard
+    .getByRole("group", { name: /^诗词/ })
+    .getByLabel("再容许一种写法")
+    .fill("异体字二");
+  await elsewhere(
+    page,
+    () => {
+      window.kept().now.brief.standard!.parts = [];
+    },
+    true,
+  );
+  await expect(standard.getByRole("group")).toHaveCount(1);
+  const stray = standard.getByRole("alert");
+  await expect(stray).toContainText("异体字二");
+  await asksAbout(page, "要容许的写法“异体字二”");
+  await button(page, "先不关").click();
+  await stray.getByRole("button", { name: "不要了" }).click();
+  await expect(stray).toHaveCount(0);
+  await closes(page);
+});

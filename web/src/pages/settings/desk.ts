@@ -29,6 +29,7 @@ import {
 import type { Seen } from "../library/sheet";
 import { SureWriter } from "../library/sureWrite";
 import { Told } from "../library/told";
+import { libraryOf, swapping } from "../tasks/swaps";
 import { providerName, TIERS } from "./words";
 
 const READ = { name: "settings.read" } as const;
@@ -380,12 +381,18 @@ export class AddForm extends AccountForm {
   }
 }
 
-/** 账号移除了，它的密钥还没有删掉。`error` 是删过一次没删成。 */
+/** 账号移除了，它的密钥还没有删掉。`error` 是删过一次没删成，`why` 是点了、可是先没有删。 */
 export interface Leftover {
   account: AccountId;
   name: string;
   error?: ServiceError;
+  why?: string;
 }
+
+const WAIT =
+  "正在恢复或者合并备份，或者后台服务还没有接好，先没有删。弄好以后再点一次。";
+const UNREAD =
+  "没有读到现在有哪些账号，说不准这个号是不是又在用，先没有删。再点一次试试。";
 
 export type Panel = "key" | "remove" | "used";
 
@@ -670,15 +677,43 @@ export class SettingsDesk {
     this.leftover.set([...rest, one]);
   }
 
+  /** 不用再删了。 */
+  #done(account: AccountId): void {
+    this.leftover.set(
+      this.leftover.value.filter((one) => one.account !== account),
+    );
+  }
+
+  /**
+   * 删掉一把密钥。先读一遍现在有哪些账号：恢复过备份的，同一个号可能又回来了，正用着它。还在用、没读成、
+   * 正在换库的都不删，说清楚为什么。
+   */
   async dropKey({ account, name }: Leftover): Promise<void> {
+    const { app } = this;
+    const library = libraryOf(app);
+    const epoch = epochOf(app);
+    const wait = () =>
+      swapping(app) || library !== libraryOf(app) || epoch !== epochOf(app);
+    if (wait()) return this.#leave({ account, name, why: WAIT });
+    let now: Settings;
+    try {
+      now = (await this.#read()).value;
+    } catch {
+      const why = wait() ? WAIT : UNREAD;
+      return this.#leave({ account, name, why });
+    }
+    if (now.accounts.some((one) => one.id === account)) {
+      this.#done(account);
+      app.tell(`账号“${name}”又在用了，它的密钥没有删。`);
+      return;
+    }
+    if (wait()) return this.#leave({ account, name, why: WAIT });
     try {
       await this.app.client.act({
         name: "credential.delete",
         params: { account },
       });
-      this.leftover.set(
-        this.leftover.value.filter((one) => one.account !== account),
-      );
+      this.#done(account);
     } catch (caught) {
       this.#leave({ account, name, error: toFailure(caught).error });
     }
@@ -690,6 +725,10 @@ export class SettingsDesk {
    */
   readonly follow = ({ value, epoch }: Seen<Settings>): void => {
     this.#now = value;
+    // 恢复备份把同一个号带回来了：密钥又在用，删它的入口马上收走。
+    for (const { account } of this.leftover.value) {
+      if (value.accounts.some(({ id }) => id === account)) this.#done(account);
+    }
     for (const [id, one] of this.#removing) {
       if (!value.accounts.some((account) => account.id === id)) {
         this.#removing.delete(id);

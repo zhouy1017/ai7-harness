@@ -1,8 +1,9 @@
 // 任务页：正式的整个界面，服务是假的。任务走得对不对由服务那边管，这里管界面照协议说话、不替编辑做主。
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Call } from "../../src/generated/Call";
 import type { TaskSummary } from "../../src/generated/TaskSummary";
+import type { TierRoute } from "../../src/generated/TierRoute";
 
 declare global {
   interface Window {
@@ -12,6 +13,10 @@ declare global {
     refuse: unknown;
     /** 补查的确认框里，结果不明的有几次。 */
     unknownSends: number;
+    /** 任务现在走哪些线路。空着照样例的。 */
+    routes?: TierRoute[];
+    /** 这几次外发已经处理过了。 */
+    handled?: string[];
   }
 }
 
@@ -116,6 +121,7 @@ async function setUp(page: Page): Promise<void> {
         ...fake.reply("tasks.one", "running"),
         summary: window.tasks.find((one) => one.task === task)!,
         said: ["年份请逐个核一下"],
+        ...(window.routes && { routes: window.routes }),
       }));
       fake.on("tasks.usage", () =>
         fake.reply("tasks.usage", "some_not_reported"),
@@ -131,7 +137,7 @@ async function setUp(page: Page): Promise<void> {
               attempt: "second-send" as never,
               why: "no_ending" as const,
             },
-          ],
+          ].filter(({ attempt }) => !window.handled?.includes(attempt)),
           unreadable: [],
           next: null,
         };
@@ -1169,3 +1175,241 @@ test("用时不到一秒的照实说，不写 0 秒", async ({ page }) => {
   await running.getByRole("button", { name: "详情和用量" }).click();
   await expect(running).toContainText("不到 1 秒");
 });
+
+/** 做一步，没写下（`moved` 是这时任务自己变成了什么样）服务就断了，再点“查一下结果”。 */
+async function loseThenLook(
+  page: Page,
+  title: string,
+  act: () => Promise<void>,
+  moved: Partial<TaskSummary> = {},
+): Promise<Locator> {
+  await page.evaluate(() => window.fake.hold("tasks.change"));
+  await act();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  await page.evaluate(
+    ({ title, moved }) => {
+      window.tasks = window.tasks.map((one) =>
+        one.title === title ? { ...one, ...moved } : one,
+      );
+      // 只断这一次：真写下的由用例自己摆成写下以后的样子。
+      window.fake.disconnect();
+      window.fake.release("tasks.change");
+    },
+    { title, moved },
+  );
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("还不知道");
+  await page.mouse.move(0, 0);
+  await notice.getByRole("button", { name: "查一下结果" }).click();
+  return notice;
+}
+/** 只看了，没有再办一次。 */
+const onlyOnce = async (page: Page) =>
+  expect(await calls(page, "tasks.change")).toHaveLength(1);
+const WORKING: Partial<TaskSummary> = {
+  state: "running",
+  group: "running",
+  plan: null,
+  actions: ["cancel"],
+};
+const switchTo = (page: Page) => async () => {
+  await card(page, "等额度的审阅")
+    .getByRole("button", { name: "改用别的模型" })
+    .click();
+  await dialog(page)
+    .getByRole("radio", { name: /sample-other/ })
+    .check();
+  await dialog(page).getByRole("button", { name: "改用它" }).click();
+};
+const resend = (page: Page) => async () => {
+  await card(page, "不知道结果的审阅")
+    .getByRole("button", { name: "看说明，再决定重发" })
+    .click();
+  await dialog(page)
+    .getByRole("button", { name: /看过了，重发/ })
+    .click();
+};
+
+test("换模型没换成，任务照原来的自己做起来了：查一下说没有换成，还在用哪个", async ({
+  page,
+}) => {
+  const notice = await loseThenLook(
+    page,
+    "等额度的审阅",
+    switchTo(page),
+    WORKING,
+  );
+  await expect(notice).toContainText("模型没有换成，现在用的是");
+  await expect(notice).toContainText("它现在是“正在做”");
+  await onlyOnce(page);
+});
+
+test("换模型没换成，还在等额度：说没有换成，状态和卡片上写的一样", async ({
+  page,
+}) => {
+  const notice = await loseThenLook(page, "等额度的审阅", switchTo(page));
+  await expect(notice).toContainText("模型没有换成");
+  await expect(notice).toContainText("在等额度重置");
+  await onlyOnce(page);
+});
+
+test("换模型其实换成了：线路对得上才收走", async ({ page }) => {
+  await page.evaluate(() => {
+    const { routes } = window.fake.reply("tasks.one", "running");
+    window.fake.touches("tasks.change", ({ change }) => {
+      if (change.kind === "switch_route") window.routes = change.routes;
+      return [];
+    });
+    window.routes = routes;
+    window.fake.hold("tasks.change");
+  });
+  await switchTo(page)();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  const [sent] = await calls(page, "tasks.change");
+  await page.evaluate(
+    ({ routes, working }) => {
+      window.routes = routes;
+      window.tasks = window.tasks.map((one) =>
+        one.task === ("quota" as never) ? { ...one, ...working } : one,
+      );
+      window.fake.disconnect();
+      window.fake.release("tasks.change");
+    },
+    { routes: sent!.params.change.routes, working: WORKING },
+  );
+  const notice = page.getByRole("alert");
+  await notice.getByRole("button", { name: "查一下结果" }).click();
+  // 点下去提示先收走，读到了才说话：等它读完，再看有没有又说什么。
+  await page.waitForTimeout(400);
+  await expect(notice).toBeHidden();
+  await onlyOnce(page);
+});
+
+test("重发没写下，任务自己在做：查一下说那几次还没有重发", async ({ page }) => {
+  const notice = await loseThenLook(
+    page,
+    "不知道结果的审阅",
+    resend(page),
+    WORKING,
+  );
+  await expect(notice).toContainText("那几次还没有重发");
+  await onlyOnce(page);
+});
+
+test("重发其实写下了：那几次不在结果不明里了，才收走", async ({ page }) => {
+  await page.evaluate(() => {
+    window.handled = ["00000000-0000-4000-8000-000000006028", "second-send"];
+  });
+  // 开框的时候还列着。
+  await page.evaluate(() => {
+    const handled = window.handled!;
+    window.handled = [];
+    window.fake.touches("tasks.change", () => []);
+    const { send } = window.fake;
+    window.fake.send = async (frame) => {
+      if (new TextDecoder().decode(frame).includes('"tasks.change"')) {
+        window.handled = handled;
+      }
+      return send.call(window.fake, frame);
+    };
+  });
+  const notice = await loseThenLook(
+    page,
+    "不知道结果的审阅",
+    resend(page),
+    WORKING,
+  );
+  // 点下去提示先收走，读到了才说话：等它读完，再看有没有又说什么。
+  await page.waitForTimeout(400);
+  await expect(notice).toBeHidden();
+  await onlyOnce(page);
+});
+
+test("取消的是这一次自动继续，读回来取消了的是另一次：不算办成", async ({
+  page,
+}) => {
+  const notice = await loseThenLook(
+    page,
+    "等额度的审阅",
+    () =>
+      card(page, "等额度的审阅")
+        .getByRole("button", { name: "不自动继续" })
+        .click(),
+    {
+      plan: {
+        plan: "plan-2" as never,
+        state: "cancelled",
+        why: null,
+        window: "session",
+        resets_at: 4_000_000_000,
+        continue_at: 4_000_000_060,
+        rescheduled: 0,
+      },
+    },
+  );
+  await expect(notice).toContainText("原来那次自动继续已经不在了");
+  await onlyOnce(page);
+});
+
+test("现在就继续没回话，任务已经做完了：说做完了，不叫人再点", async ({
+  page,
+}) => {
+  const notice = await loseThenLook(
+    page,
+    "等额度的审阅",
+    () =>
+      card(page, "等额度的审阅")
+        .getByRole("button", { name: "现在就继续" })
+        .click(),
+    { state: "done", group: "finished", plan: null, actions: ["see_result"] },
+  );
+  await expect(notice).toContainText("它已经结束了，是“做完了”");
+  await expect(notice).not.toContainText("再点");
+  await onlyOnce(page);
+});
+
+for (const [what, kind, restored] of [
+  ["书找不到", "book", false],
+  ["稿件找不到", "manuscript", false],
+  ["中间恢复过书库，任务找不到", "task", true],
+] as const) {
+  test(`补查没回话，${what}：不说没有开始、不劝人再点，提示留着能再查`, async ({
+    page,
+  }) => {
+    await page.evaluate((kind) => {
+      window.fake.hold("tasks.start");
+      window.fake.on("tasks.one", () => {
+        throw window.failure({ code: "NOT_FOUND", reason: { kind } });
+      });
+    }, kind);
+    await card(page, "审到一半的审阅")
+      .getByRole("button", { name: "补查没查到的" })
+      .click();
+    await dialog(page).getByRole("button", { name: "开始补查" }).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate((restored) => {
+      const { fake } = window;
+      if (restored) {
+        fake.operation("r", {
+          kind: { name: "backup.restore" },
+          status: { state: "ended", end: { result: "succeeded" } },
+        });
+      }
+      fake.disconnect();
+      fake.release("tasks.start");
+    }, restored);
+    const look = page.getByRole("button", { name: "查一下结果" });
+    for (let turn = 0; turn < 2; turn += 1) {
+      const before = (await calls(page, "tasks.one")).length;
+      await expect(look).toHaveCount(1);
+      await page.mouse.move(0, 0);
+      await look.click();
+      await expect
+        .poll(async () => (await calls(page, "tasks.one")).length)
+        .toBe(before + 1);
+    }
+    await expect(look).toHaveCount(1);
+    await expect(page.getByText("补查没有开始")).toHaveCount(0);
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+  });
+}

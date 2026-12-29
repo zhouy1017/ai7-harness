@@ -16,6 +16,7 @@ import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { useSureWrite } from "../library/sureWrite";
 import { howItWent, taskNow } from "./check";
+import { libraryOf } from "./swaps";
 import {
   CancelDialog,
   FillDialog,
@@ -133,6 +134,7 @@ export function Page() {
     if (acting.current.has(id)) return;
     // 这个任务上一步还挂着“查一下结果”的话收走它：接着点了别的，那一步就不用再查。别的任务的留着。
     const starting = op.name === "tasks.start";
+    const handed = { book: task.book, library: libraryOf(app) };
     if (!starting) sure.forget(`task ${id}`);
     acting.current.add(id);
     setBusy(new Set(acting.current));
@@ -156,10 +158,10 @@ export function Page() {
         let found: true | string;
         if (op.name === "tasks.start") {
           found =
-            !!(await taskNow(app, task.book, op.params.task)) ||
+            !!(await taskNow(app, { ...handed, task: op.params.task })) ||
             "查过了，补查没有开始。要补查就再点一次。";
         } else {
-          found = howItWent(one!, await taskNow(app, task.book, id));
+          found = await howItWent(app, one!, { ...handed, task: id });
         }
         return () => {
           reread();
