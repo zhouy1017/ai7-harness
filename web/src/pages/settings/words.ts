@@ -9,7 +9,6 @@ import type { Provider } from "../../generated/Provider";
 import type { SendRecord } from "../../generated/SendRecord";
 import type { Usage } from "../../generated/Usage";
 import type { UsageKind } from "../../generated/UsageKind";
-import type { WorkKind } from "../../generated/WorkKind";
 import { gapWords, unknownWords, type Words } from "../../features/why/words";
 
 export const TIERS: Record<ModelTier, { name: string; use: string }> = {
@@ -63,33 +62,6 @@ export const PROBLEMS: Record<ConnectionProblem, Words> = {
     what: "官方客户端没有装，或者版本不能用。",
     action: "装好或升级这个客户端，再测。",
   },
-};
-
-export const WORKS: Record<WorkKind, string> = {
-  local_check: "本地检查",
-  recheck: "复核",
-  close_check: "分段细查",
-  scan: "通读前的扫读",
-  deep_read: "通读",
-  reconcile: "前后对账",
-  report: "写报告",
-  rewrite_selection: "改这段",
-  ask: "提问",
-  set_standard: "判断审阅标准",
-  build_archive: "整理本书档案",
-  rewrite_comments: "改写批注",
-  derived_document: "写文章",
-  plan: "安排任务",
-  fact_check: "联网核查",
-  compare_document: "核对文档和稿件",
-  compare_volumes: "各卷对照",
-  sample_review: "抽样复核",
-  series_archive: "整理书系资料",
-  translate: "翻译资料",
-  arrange_words: "整理字表",
-  draft_skill: "拟技能草稿",
-  learn: "归纳规则建议和习惯",
-  converse: "工作区对话",
 };
 
 export const CONTENTS: Record<ContentKind, string> = {

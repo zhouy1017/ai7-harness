@@ -12,13 +12,20 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { WriteId } from "../../generated/WriteId";
+import type { BookId } from "../../generated/BookId";
 import type { App } from "../../shell/app";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
+import type { Notice } from "../../shell/nextStep";
 import { randomId } from "../../transport/id";
+import type { Session } from "../manuscript/session";
+import { whyNot } from "../tasks/check";
+import { libraryOf, swapping } from "../tasks/swaps";
+import { type HandedOver, wasKept } from "./kept";
 import { Local } from "./local";
 import { atOf, type Content, contentOf, older, same } from "./model";
 import type { UnsavedEdit } from "./unsaved";
+import { titleOf } from "./words";
 
 /** 停手这么久才交。字早就记在本机了，不怕晚。 */
 const WAIT_MS = 600;
@@ -28,6 +35,12 @@ const AT_MOST_MS = 3000;
 const SETTLE_MS = 5000;
 /** 连着几次说过期，就不自己试了。 */
 const MOVED_AT_MOST = 2;
+
+const NOT_OVER = "没有盖上你写的，两份都还在";
+const CHANGED_AGAIN = `那边刚刚又改过，${NOT_OVER}。要用你写的，再点一次“用我写的这一份”，会先把那边现在的样子存成一版。`;
+const SWAPPED = `刚才恢复或者合并过备份，书库里的已经不是原来那一份了，${NOT_OVER}。先看看再定用哪一份。`;
+const KEPT_UNSURE = `还不知道那边的手改先存成一版了没有，所以${NOT_OVER}。点“查一下结果”，只去看，不会再存。`;
+
 export type Status = "saved" | "saving" | "held" | "conflict";
 
 interface Sent {
@@ -45,6 +58,8 @@ interface Kept {
   was: Content;
   now: Content;
   sent?: Sent;
+  /** 在哪本书里。早先记下的没有。 */
+  book?: { id: BookId; title: string };
 }
 
 export interface Entry extends Kept {
@@ -64,11 +79,20 @@ export interface Entry extends Kept {
   /** 连着几次说过期。 */
   moved: number;
   timer?: ReturnType<typeof setTimeout>;
+  /** 编辑说用他写的这一份，是在第几个书库里说的。换过库就不算数了。 */
+  over?: number;
+  /** 上一次没有盖上时说的。又点了、不要了就收走。 */
+  notOver?: Notice | undefined;
 }
 
 const keyOf = (manuscript: ManuscriptId, document: DocumentId): string =>
   `${manuscript} ${document}`;
 
+/** 本机记着的没有读出来时说的。 */
+export const MISSED =
+  "这台电脑上记着的字这次没有读出来。上次要是有没存上的字，先别在这里接着打，关掉软件再打开，多半就找得回来。";
+
+/** 篇名。编辑清空了的也得有个叫法。 */
 export const unsaved = (one: Entry): boolean =>
   !!one.sent || !same(one.now, one.was);
 
@@ -87,7 +111,11 @@ export class HandEdits {
   readonly #all = new Map<string, Entry>();
   readonly #local = new Local();
   /** 各本稿件现在装着的是哪一份页面。 */
-  readonly #opened = new Map<ManuscriptId, object>();
+  readonly #opened = new Map<ManuscriptId, Session>();
+  /** 登记给外壳的：还没有存上，这台电脑上也还没有记下。 */
+  readonly #told = new Map<Entry, Content>();
+  /** 没打开过文档页的，已经说过一声的。 */
+  readonly #warned = new WeakSet<Entry>();
   /** 最近接上的服务进程。断开的时候还算它。 */
   #epoch: ServiceEpoch | undefined;
   /** 换过几次服务进程、有书重新装过几次。在这以前读的，不能再信。 */
@@ -114,6 +142,10 @@ export class HandEdits {
       }
       this.#changed();
     });
+    // 问关不关窗口的时候，手里还有只记在本机、书库没收下的：别的都存好了，也不能说都存好了。
+    app.notice.subscribe(() => {
+      if (this.left.value.some(({ stored }) => stored)) app.gaveUp();
+    });
     this.#loading = this.#load();
   }
 
@@ -121,7 +153,7 @@ export class HandEdits {
    * 页面告诉一声现在装着的是哪一份。书放掉重装过（从备份恢复了、合并了），手里存上了的就作废，
    * 没存上的交以前再对一次。
    */
-  opened(manuscript: ManuscriptId, session: object): void {
+  opened(manuscript: ManuscriptId, session: Session): void {
     const before = this.#opened.get(manuscript);
     this.#opened.set(manuscript, session);
     if (!before || before === session) return;
@@ -175,6 +207,21 @@ export class HandEdits {
     return read.content;
   }
 
+  /**
+   * 编辑看着的是 `at` 这一份，后来他自己接着改、存上了的也算他看着的。别处改的不算：手里的几次是一次接一次
+   * 存上的，别处插进来一次，这里就接不上。
+   */
+  mine(
+    manuscript: ManuscriptId,
+    document: DocumentId,
+    at: DocumentAt,
+  ): DocumentAt {
+    const one = this.entry(manuscript, document);
+    return one && one.epoch === this.#epoch && older(at, one.base)
+      ? one.base
+      : at;
+  }
+
   /** 编辑动了字。`read` 是画面读到的那一份。 */
   change(
     manuscript: ManuscriptId,
@@ -183,6 +230,7 @@ export class HandEdits {
     now: Content,
   ): void {
     const key = keyOf(manuscript, document);
+    const book = this.#opened.get(manuscript)?.book.value;
     let one = this.#all.get(key);
     if (!one || (!unsaved(one) && !this.ahead(one, read))) {
       one = {
@@ -198,12 +246,15 @@ export class HandEdits {
         check: false,
         busy: false,
         moved: 0,
+        ...(book && { book: { id: book.id, title: book.info.title } }),
       };
       this.#all.set(key, one);
     }
     // 照旧画面改的，交以前先对一次。
     if (!read.fresh) one.check = true;
     one.now = now;
+    // 改回原来的样子，没有要存的了：没有存成什么。
+    if (!unsaved(one)) this.#untell(one, false);
     one.since ??= Date.now();
     this.#keep(one);
     if (one.status !== "conflict") {
@@ -236,16 +287,48 @@ export class HandEdits {
     return !unsaved(one);
   }
 
-  /** 两份对不上，编辑说用他写的这一份：照服务里现在的样子盖上去。 */
+  /**
+   * 两份对不上，编辑说用他写的这一份：照服务里现在的样子盖上去。那边还有没存成版的手改，先替它存成一版，
+   * 盖了也找得回来；没有存成、存完那边又改过、中间换过书库，都不盖。
+   */
   async overwrite(
     manuscript: ManuscriptId,
     document: DocumentId,
   ): Promise<void> {
     const one = this.entry(manuscript, document);
-    if (!one) return;
+    if (!one || one.busy) return;
+    const { app } = this;
+    const library = libraryOf(app);
+    const swapped = () => library !== libraryOf(app) || swapping(app);
+    /** 正替那边存着的那一份。存完就空了。 */
+    let keeping: HandedOver | undefined;
+    one.busy = true;
+    this.#overSaid(one);
     try {
-      const { at, content } = await this.#latest(one);
+      let { at, content } = await this.#latest(one);
+      // 等的时候编辑说了不要：那边的也不用替它存版了。
+      if (!this.#holds(one)) return;
+      if (at.edits > 0 && !swapped()) {
+        const params = { manuscript, document, base: at, name: null };
+        const next = at.version + 1;
+        keeping = { manuscript, document, from: at, content, library };
+        await app.client.write(
+          { name: "documents.save_version", params },
+          randomId(),
+        );
+        keeping = undefined;
+        ({ at, content } = await this.#latest(one));
+        // 不正好是刚存的那一版，就是那边又动过：没存成版的盖了找不回来，存成版的编辑也还没看过。
+        if (!swapped() && !same(at, { version: next, edits: 0 })) {
+          if (this.#holds(one)) this.#overSaid(one, app.tell(CHANGED_AGAIN));
+          return;
+        }
+      }
+      // 替那边存版的时候也可能说。
+      if (!this.#holds(one)) return;
+      if (swapped()) return this.#overSaid(one, app.tell(SWAPPED));
       this.#on(one, at);
+      one.over = library;
       one.was = content;
       delete one.sent;
       one.check = false;
@@ -254,10 +337,57 @@ export class HandEdits {
       delete one.error;
       this.#keep(one);
       this.#changed();
-      await this.#flush(one);
     } catch (caught) {
-      this.app.failReading(caught, "没有读到现在的样子，你写的字还在。");
+      if (!this.#holds(one)) return;
+      const { code, reason } = toFailure(caught).error;
+      if (code === "DOCUMENT_REFUSED" && reason.kind === "moved") {
+        return this.#overSaid(one, app.tell(CHANGED_AGAIN));
+      }
+      if (code === "OUTCOME_UNKNOWN" && keeping) {
+        return this.#keptUnsure(one, caught, keeping);
+      }
+      const cut = `现在的样子没有读到，${NOT_OVER}。再点一次就再来。`;
+      return this.#overSaid(one, app.failReading(caught, cut));
+    } finally {
+      one.busy = false;
     }
+    await this.#flush(one);
+  }
+
+  /** 替那边存版没有等到回话：不说存成了，也不说没有；给个办法只去看。`why` 是上一次没有查出来的缘由。 */
+  #keptUnsure(
+    one: Entry,
+    caught: unknown,
+    keeping: HandedOver,
+    why = "",
+  ): void {
+    const look = async (): Promise<void> => {
+      let words: string;
+      try {
+        const kept = await wasKept(this.app, keeping);
+        const next = keeping.from.version + 1;
+        words =
+          kept === true
+            ? `那边的手改存成第 ${next} 版了，你写的还没有盖上去。要用你写的，再点一次“用我写的这一份”。`
+            : kept
+              ? `那边现在有了新的一版，看不出是不是刚才那些手改。到版本里看一下，再定用哪一份。`
+              : `那边的手改没有存成一版，${NOT_OVER}。要用你写的，再点一次“用我写的这一份”。`;
+      } catch (again) {
+        if (one.notOver !== notice) return;
+        return this.#keptUnsure(one, caught, keeping, whyNot(again));
+      }
+      // 查的这会儿又点了、说了不要的，查到的用不着说了。
+      if (one.notOver === notice) this.#overSaid(one, this.app.tell(words));
+    };
+    const doubt = KEPT_UNSURE + why;
+    const notice = this.app.fail(caught, { check_result: look }, doubt);
+    this.#overSaid(one, notice);
+  }
+
+  /** 换一句“没有盖上”的话。上一句说的已经过去了，收走。 */
+  #overSaid(one: Entry, notice?: Notice): void {
+    this.app.withdraw(one.notOver);
+    one.notOver = notice;
   }
 
   /** 编辑说了不要他写的。 */
@@ -266,6 +396,10 @@ export class HandEdits {
     const one = this.#all.get(key);
     if (!one) return;
     clearTimeout(one.timer);
+    // 正问着关不关窗口的，往后不能说都存好了。
+    if (unsaved(one)) this.app.gaveUp();
+    this.#untell(one, false);
+    this.#overSaid(one);
     this.#all.delete(key);
     this.#local.erase(key);
     this.#changed();
@@ -335,6 +469,7 @@ export class HandEdits {
     one.epoch = epoch;
     one.was = content;
     delete one.sent;
+    delete one.over;
     one.moved = 0;
     this.#keep(one);
     return true;
@@ -349,9 +484,13 @@ export class HandEdits {
     one.check = false;
     if (same(content, one.now)) {
       this.#on(one, at);
+      delete one.over;
       one.was = content;
       delete one.sent;
-    } else if (same(content, one.was)) {
+    } else if (
+      same(content, one.was) &&
+      (one.over === undefined || one.over === libraryOf(this.app))
+    ) {
       this.#on(one, at);
       if (one.sent && !same(one.sent.base, at)) delete one.sent;
     } else if (!one.sent || !same(content, one.sent.content)) {
@@ -389,13 +528,32 @@ export class HandEdits {
     one.status = "held";
     one.error = error;
     this.#keep(one);
+    // 只是断开的，接上自己会再交，用不着说。
+    if (!unsure) {
+      this.#warn(one, "服务没有收。字还在这台电脑上，到那一篇里看一下。");
+    }
     return false;
   }
 
   #conflict(one: Entry): void {
     one.status = "conflict";
     delete one.sent;
+    delete one.over;
     this.#keep(one);
+    this.#warn(
+      one,
+      "那一篇在别处改过了。两份都留着，到那一篇里看一下，选用哪一份。",
+    );
+  }
+
+  /** 这本书的文档页没有打开着，那一页上的话编辑看不到：在上面说一声，一篇只说一次。 */
+  #warn(one: Entry, why: string): void {
+    if (this.#opened.has(one.manuscript) || this.#warned.has(one)) return;
+    this.#warned.add(one);
+    const where = one.book ? `《${one.book.title}》的` : "";
+    this.app.tell(
+      `上次在${where}文档“${titleOf(one.now)}”里改的字还没有存进书库：${why}`,
+    );
   }
 
   #done(one: Entry): void {
@@ -407,10 +565,19 @@ export class HandEdits {
   }
 
   #keep(one: Entry): void {
-    const { format, manuscript, document, base, was, now, sent } = one;
+    const { format, manuscript, document, base, was, now, sent, book } = one;
     const key = keyOf(manuscript, document);
     if (!unsaved(one)) return this.#local.erase(key);
-    const kept: Kept = { format, manuscript, document, base, was, now, sent };
+    const kept: Kept = {
+      format,
+      manuscript,
+      document,
+      base,
+      was,
+      now,
+      ...(sent && { sent }),
+      ...(book && { book }),
+    };
     void this.#local.keep(key, kept).then((stored) => {
       one.stored = stored;
       if (stored) one.recorded = now;
@@ -436,6 +603,7 @@ export class HandEdits {
       });
     }
     this.loaded = true;
+    if (this.missed && this.#opened.size === 0) this.app.tell(MISSED);
     this.#changed();
     for (const one of this.#all.values()) void this.#flush(one);
   }
@@ -449,5 +617,32 @@ export class HandEdits {
       stored: one.recorded === one.now,
     }));
     if (!same(left, this.left.value)) this.left.set(left);
+    for (const one of this.#all.values()) this.#tell(one);
+    // 换掉了、重新装过的，留着的是另外一份。
+    for (const one of [...this.#told.keys()])
+      if (!this.#holds(one)) this.#untell(one, !unsaved(one));
+  }
+
+  /**
+   * 还没存上、这台电脑上也没有记下的，登记给外壳：关窗口以前要问。记下了、存上了就收走。
+   * 书库收下了才算存好；只是本机记下的，正问着关不关窗口也不能说都存好了。
+   */
+  #tell(one: Entry): void {
+    if (!unsaved(one)) return this.#untell(one, true);
+    if (one.recorded === one.now) return this.#untell(one, false);
+    if (this.#told.get(one) === one.now) return;
+    this.#told.set(one, one.now);
+    const what = `文档“${titleOf(one.now)}”的手改`;
+    const page = "documents" as const;
+    const { document, book } = one;
+    this.app.holdUnstored(one, {
+      what,
+      route: book ? { page, book: book.id, document } : { page: "library" },
+    });
+  }
+
+  #untell(one: Entry, stored: boolean): void {
+    if (!this.#told.delete(one)) return;
+    this.app.holdUnstored(one, undefined, stored);
   }
 }

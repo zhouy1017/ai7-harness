@@ -1,6 +1,5 @@
 // 覆盖与缺口：如实分列查了什么、没查什么，每处缺口带一个下一步。
 
-import { useState } from "preact/hooks";
 import type { CoverageGap } from "../../generated/CoverageGap";
 import type { Finding } from "../../generated/Finding";
 import type { FindingCounts } from "../../generated/FindingCounts";
@@ -20,6 +19,7 @@ import {
   statesOf,
   titlesOf,
 } from "./data";
+import { useAskRestored } from "../tasks/restored";
 import { Row } from "./overview";
 import { doubted, type Got, inHand, type List, useGot, useList } from "./reads";
 import { Say } from "./say";
@@ -32,9 +32,24 @@ interface Props {
   findings: Got<List<Finding>>;
   act: Act;
   open: (preset: Preset) => void;
+  /** 点开看着那一条的几处缺口。放在页面上，换到总览再回来还开着。 */
+  opened: ReadonlySet<string>;
+  onOpened: (opened: ReadonlySet<string>) => void;
 }
 
-export function CoverageTab({ session, chapters, findings, act, open }: Props) {
+/** 清单换了，点开着的还是那一处，不会挪到顶上来的另一处去。 */
+const keyOf = (gap: CoverageGap) =>
+  JSON.stringify([gap.stage, gap.state, gap.chapter, gap.finding, gap.spans]);
+
+export function CoverageTab({
+  session,
+  chapters,
+  findings,
+  act,
+  open,
+  opened,
+  onOpened,
+}: Props) {
   const app = useApp();
   const { manuscript, id: book } = useStore(session.book);
   const whole = useGot({ name: "coverage.book", params: { manuscript } });
@@ -46,6 +61,7 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
     name: "coverage.gaps",
     params: { manuscript, task: null, states: [], after: null },
   });
+  const goingOn = useAskRestored();
   const read = inHand(gaps);
   const titles = titlesOf(chapters);
   const items = read?.value.items ?? [];
@@ -53,20 +69,20 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
   const rest = items.filter((one) => one.state !== "changed");
   const row = (gap: CoverageGap) => (
     <Gap
-      // 清单换了，点开着的还是那一处，不会挪到顶上来的另一处去。
-      key={JSON.stringify([
-        gap.stage,
-        gap.state,
-        gap.chapter,
-        gap.finding,
-        gap.spans,
-      ])}
+      key={keyOf(gap)}
       gap={gap}
-      title={titles.of(gap.chapter)}
+      title={whereOf(gap) ?? titles.of(gap.chapter)}
       session={session}
       findings={findings}
       act={act}
       open={open}
+      ask={goingOn.ask}
+      shown={opened.has(keyOf(gap))}
+      onShow={() => {
+        const next = new Set(opened);
+        if (!next.delete(keyOf(gap))) next.add(keyOf(gap));
+        onOpened(next);
+      }}
       place={async (to) => {
         const [span] = to.spans;
         if (span) await app.showPlace(book, positionOf(session, span));
@@ -87,6 +103,7 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
     gaps.state === "sure" && whole.state === "sure" && rest.length === 0;
   return (
     <div>
+      {goingOn.box}
       <section class="ai7-panel" aria-label="查到了哪里">
         <Say got={whole} of="whole" />
         {value && (
@@ -112,6 +129,16 @@ export function CoverageTab({ session, chapters, findings, act, open }: Props) {
           {value && value.merged > 0 && <li>并掉的 {value.merged} 条</li>}
           {value && value.dropped > 0 && <li>舍弃的 {value.dropped} 条</li>}
         </ul>
+        {(inHand(counts)?.value.low ?? 0) > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              open({ range: "gaps", chapters: [], states: ["low"] })
+            }
+          >
+            一键补查没复核的低把握
+          </button>
+        )}
       </section>
       <Say got={gaps} of="gaps" />
       {(changed.length > 0 || unchecked > 0) && (
@@ -192,6 +219,14 @@ function Count({
   );
 }
 
+/** 没有章号、又不在第一章以前的那几种缺口，说清是哪里的。 */
+function whereOf(gap: CoverageGap): string | undefined {
+  if (gap.chapter !== null) return undefined;
+  if (gap.stage === "cross_check") return "各卷之间";
+  if (gap.stage === "reconcile") return "全书";
+  return gap.spans.length === 0 ? "没能定位的" : undefined;
+}
+
 /** 跨了几段的，选到头一段的末尾。 */
 function positionOf(session: Session, { from, to }: Span) {
   const { paragraph, offset: start } = from;
@@ -207,6 +242,9 @@ function Gap({
   findings,
   act,
   open,
+  ask,
+  shown,
+  onShow,
   place,
 }: {
   gap: CoverageGap;
@@ -215,11 +253,14 @@ function Gap({
   findings: Got<List<Finding>>;
   act: Act;
   open: (preset: Preset) => void;
+  /** 接着做以前，要不要先问一句。 */
+  ask: ReturnType<typeof useAskRestored>["ask"];
+  shown: boolean;
+  onShow: () => void;
   place: (gap: CoverageGap) => Promise<void>;
 }) {
   const app = useApp();
   const { id: book, manuscript } = useStore(session.book);
-  const [shown, setShown] = useState(false);
   const why = gap.why && gapWords(gap.why);
   const finding =
     shown &&
@@ -231,19 +272,21 @@ function Gap({
       states: [state],
     });
   const next = {
-    continue: () =>
-      gap.task &&
-      act.run(
-        {
-          name: "tasks.change",
-          params: { manuscript, task: gap.task, change: { kind: "continue" } },
-        },
-        () => session.say("接着审了。"),
-      ),
+    continue: () => {
+      const { task } = gap;
+      if (!task) return;
+      // 缺口自己说不出任务是不是恢复回来的、现在还能不能继续，先读任务。
+      ask({ book, task, how: { kind: "continue" } }, (change) =>
+        act.run(
+          { name: "tasks.change", params: { manuscript, task, change } },
+          () => session.say("接着审了。"),
+        ),
+      );
+    },
     fill: () => fill(gap.state),
     fill_low: () => fill("low"),
     place: () => void place(gap),
-    see_finding: () => setShown(!shown),
+    see_finding: onShow,
     see_sends: () =>
       app.go({ page: "tasks", ...(gap.task && { task: gap.task }) }),
     set_up_model: () => app.go({ page: "settings" }),
@@ -286,7 +329,7 @@ function Gap({
           <Say got={findings} of="findings" />
           {finding ? (
             <ul>
-              <Row session={session} finding={finding} />
+              <Row session={session} finding={finding} findings={findings} />
             </ul>
           ) : (
             <p>

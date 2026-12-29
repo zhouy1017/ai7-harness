@@ -6,7 +6,9 @@ import type { PlanStopped } from "../../generated/PlanStopped";
 import type { Refusal } from "../../generated/Refusal";
 import type { TaskAction } from "../../generated/TaskAction";
 import type { TaskState } from "../../generated/TaskState";
+import type { TaskSummary } from "../../generated/TaskSummary";
 import type { UnknownWhy } from "../../generated/UnknownWhy";
+import type { WorkKind } from "../../generated/WorkKind";
 
 /** 为什么没做到，和编辑现在可以做什么。任务、审阅、文档几页说的都是这一份，不各写一套。 */
 export type Words = { what: string; action: string };
@@ -129,8 +131,8 @@ const GAPS: Record<
     action: "在新的一稿上重新开始。",
   },
   restored: {
-    what: "这份是从备份恢复的，不知道当时做到了哪里。",
-    action: "看看已经有的结果，缺的再补查。",
+    what: "这份是从备份恢复的，备份以后又做过什么，看不出来。",
+    action: "接着做，备份以后做过的可能会重新发送，再算一次钱。",
   },
   foreign_text: {
     what: "这一步读过从外面来的文字，不让它接着发送或者改动稿件。",
@@ -224,7 +226,7 @@ const STOPPED: Record<PlanStopped, Words> = {
   nothing_left: { what: "没有还要做的了。", action: "看结果就行。" },
   restored: {
     what: "这份是从备份恢复的，原来排好的继续停掉了。",
-    action: "看看任务，还要做就点继续。",
+    action: "接着做，备份以后做过的可能会重新发送，再算一次钱。",
   },
 };
 
@@ -296,6 +298,38 @@ export const TASK_STATES: Record<TaskState, string> = {
   interrupted: "停下了",
   cancelled: "已取消",
   failed: "没有做成",
+};
+
+/** 停着等额度、到点会自己接着做的，和要编辑去管的停下分开说。 */
+export const stateWords = ({ state, plan }: TaskSummary): string =>
+  plan?.state === "scheduled" ? "在等额度重置" : TASK_STATES[state];
+
+/** 任务做到哪一步、一次发送是为了什么：任务页、设置里的请求明细都用这一份。 */
+export const WORKS: Record<WorkKind, string> = {
+  local_check: "本地规则检查",
+  recheck: "模型复审",
+  close_check: "分段细查",
+  scan: "专项查找",
+  deep_read: "通读",
+  reconcile: "汇总和回读核对",
+  report: "写审稿报告",
+  rewrite_selection: "改这段",
+  ask: "回答提问",
+  set_standard: "定审阅标准",
+  build_archive: "整理全书资料",
+  rewrite_comments: "改写批注",
+  derived_document: "写文章",
+  plan: "安排任务",
+  fact_check: "联网核查",
+  compare_document: "核对文档和稿件",
+  compare_volumes: "各卷对照",
+  sample_review: "抽样复核",
+  series_archive: "整理书系资料",
+  translate: "翻译资料",
+  arrange_words: "整理字表",
+  draft_skill: "拟技能草稿",
+  learn: "归纳规则建议和习惯",
+  converse: "工作区对话",
 };
 
 /** 任务上的按钮。服务给哪几样就放哪几个。 */
