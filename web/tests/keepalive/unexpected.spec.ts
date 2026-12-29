@@ -14,8 +14,10 @@ import {
   open,
   openBook,
   order,
+  painted,
   reopen,
   saved,
+  settledAs,
   status,
   written,
 } from "./support";
@@ -98,7 +100,7 @@ test("打的字、写的批注都记下了，页面没了：不用说", async ({
   await written(page, "记下了的字");
   await begin(page, "记下了的批注");
   await written(page, "记下了的批注");
-  await page.waitForTimeout(200);
+  await settledAs(page, "stored");
   const next = await crash(page);
   await expect(box(next)).toHaveValue("记下了的批注");
   await quietly(next);
@@ -112,6 +114,149 @@ test("本机记不下，可是交上去了：不用说", async ({ page }) => {
   await expect(status(page)).toHaveText("已保存");
   await reopen(page);
   await quietly(page);
+});
+
+test.describe("本机一样也写不进去，又有两处要编辑选", () => {
+  test.beforeEach(async ({ page }) => {
+    await disk(page, { fail: "" });
+    await away(page);
+    for (const nth of [1, 3]) {
+      await caret(page, nth);
+      await page.keyboard.insertText("我的");
+      await settledAs(page, "lost");
+    }
+    await page.evaluate(() =>
+      window.library.restored(0, { 1: "恢复的一段。", 3: "恢复的又一段。" }),
+    );
+    await order(page, "comeBack");
+    await expect(button(page, "用我的草稿")).toBeVisible();
+  });
+
+  test("选好一处、存进去了，页面没了：剩下那处也说", async ({ page }) => {
+    await button(page, "用我的草稿").click();
+    await expect.poll(() => saved(page, 0, 1)).toContain("我的");
+    await settledAs(page, "lost");
+    const next = await crash(page);
+    await expect(notice(next)).toContainText(SAID);
+  });
+});
+
+test("本机写不进去，别处又改了同一段，正一处一处选着就没了：说", async ({
+  page,
+}) => {
+  await disk(page, { fail: "" });
+  await page.evaluate(() => window.library.elsewhere(0, 1, "别处改的一段。"));
+  await caret(page, 1);
+  await page.keyboard.insertText("我的");
+  await button(page, "一处一处选").click();
+  await expect(button(page, "用我的草稿")).toBeVisible();
+  await settledAs(page, "lost");
+  const next = await crash(page);
+  await expect(notice(next)).toContainText(SAID);
+});
+
+test.describe("真的摆出来了才算说过", () => {
+  /** 乙书上次突然没了。再去打开它，稿件先扣着不给。 */
+  test.beforeEach(async ({ page }) => {
+    await page.evaluate(() => {
+      const { id } = window.library.books[1]!.summary;
+      localStorage.setItem(`ai7-unrecorded ${id}`, "1");
+      window.library.hold("manuscript.paragraphs");
+    });
+    await button(page, "书库").click();
+    await button(page, "乙书").click();
+    await expect(status(page)).not.toHaveText("已保存");
+  });
+  const arrive = (page: Page) =>
+    page.evaluate(() => window.library.release("manuscript.paragraphs"));
+  const loaded = (page: Page) =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            !!window.app.session(window.library.books[1]!.summary.id)?.editor,
+        ),
+      )
+      .toBe(true);
+
+  test("在后台装完，没看到就关了：下次还说", async ({ page }) => {
+    await button(page, "书库").click();
+    await arrive(page);
+    await loaded(page);
+    await painted(page);
+    await reopen(page);
+    await openBook(page, "乙书");
+    await expect(notice(page)).toContainText(SAID);
+    await reopen(page);
+    await openBook(page, "乙书");
+    await quietly(page);
+  });
+
+  test("在后台装完，再回到这本书：看到了，就只说这一次", async ({ page }) => {
+    await button(page, "书库").click();
+    await arrive(page);
+    await loaded(page);
+    await openBook(page, "乙书");
+    await expect(notice(page)).toContainText(SAID);
+    await painted(page);
+    await reopen(page);
+    await openBook(page, "乙书");
+    await quietly(page);
+  });
+
+  test("给别的提示盖住了，没看到就关了：下次还说", async ({ page }) => {
+    await page.evaluate(() => window.library.dropIn({ refused: "several" }));
+    await arrive(page);
+    await loaded(page);
+    await expect(notice(page)).toContainText("一次只能拖一个");
+    // 自己又打了字、又存好了，也不能把那一笔擦掉。
+    await caret(page, 1);
+    await page.keyboard.insertText("新打的");
+    await expect.poll(() => saved(page, 1, 1)).toMatch(/^新打的/);
+    await reopen(page);
+    await openBook(page, "乙书");
+    await expect(notice(page)).toContainText(SAID);
+  });
+});
+
+test("答应了关，窗口没关掉，又打字：没记下来就没了，也说", async ({ page }) => {
+  await close(page);
+  await closed(page);
+  await disk(page, { ms: 20_000 });
+  await caret(page, 1);
+  await page.keyboard.insertText("没来得及记的字");
+  const next = await crash(page);
+  await expect(notice(next)).toContainText(SAID);
+});
+
+test.describe("只有批注没有记下来，要放掉这本书", () => {
+  test.beforeEach(async ({ page }) => {
+    await disk(page, { fail: "" });
+    await begin(page, "记不下的批注");
+    await settledAs(page, "lost");
+  });
+  const first = (page: Page, how: "release" | "discard") =>
+    page.evaluate(
+      (how) => window.app[how](window.library.books[0]!.summary.id),
+      how,
+    );
+
+  test("不放，批注还在；记下来了才放", async ({ page }) => {
+    expect(await first(page, "release")).toBe(false);
+    await expect(box(page)).toHaveValue("记不下的批注");
+    await disk(page, {});
+    await box(page).fill("记得下的批注");
+    await written(page, "记得下的批注");
+    await expect.poll(() => first(page, "release")).toBe(true);
+    await openBook(page, "甲书");
+    await expect(box(page)).toHaveValue("记得下的批注");
+  });
+
+  test("编辑只说了正文不要，批注跟着没了：再打开时说", async ({ page }) => {
+    expect(await first(page, "discard")).toBe(true);
+    await openBook(page, "甲书");
+    await expect(notice(page)).toContainText(SAID);
+  });
 });
 
 test.describe("平常的都不说", () => {

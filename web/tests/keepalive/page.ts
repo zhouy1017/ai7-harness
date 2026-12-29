@@ -85,6 +85,8 @@ class Service extends FakeService {
   dropIn: (dropped: Dropped) => void = () => {};
   /** 另存时编辑选了取消。 */
   refuseCopy = false;
+  /** 答应关窗口的那一刻页面就没了，和真的壳一样：后面一步也不再跑。见 `gone`。 */
+  endsOnClose = false;
   /** 恢复旧版时，哪几段换成什么字。 */
   oldVersion: Record<number, string> = {};
   /** 接下来这几次读稿件都说超时，链路还好好的。 */
@@ -508,6 +510,13 @@ class Service extends FakeService {
       }
     }
     await super.send(frame);
+  }
+
+  override async answerClose(close: boolean): Promise<void> {
+    await super.answerClose(close);
+    if (!close || !this.endsOnClose) return;
+    console.log("窗口没了");
+    for (;;);
   }
 
   override async saveCopy(name: string, text: string): Promise<boolean> {

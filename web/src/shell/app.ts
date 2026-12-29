@@ -287,12 +287,12 @@ export class App {
 
   /**
    * 放掉一本书的页面，下次打开时重新装。书删掉了、从备份恢复了，手里的就作废了，都要叫它。
-   * 正看着它的话先回书库。还有没存的字时不放，返回 `false`，由调用方先问过编辑。
+   * 正看着它的话先回书库。还有没存的字、批注还没有记在本机时不放，返回 `false`，由调用方先问过编辑。
    */
   release(book: BookId): boolean {
     const session = this.#sessions.get(book);
     if (!session) return true;
-    if (session.unsaved) return false;
+    if (session.holds) return false;
     this.#forget(session);
     return true;
   }
@@ -695,6 +695,7 @@ export class App {
       // 说了不要、正在清的，清完自己会关；没清掉的正问着他。都不另问一遍，也不能没清完就关。
       const leaving = this.#leaving;
       if (leaving) {
+        // 答应过关、又打了字的，早就不算在清了，见 `edited`。
         if (leaving.cleared) return await this.#leave();
         return await this.host.answerClose(false);
       }
@@ -750,8 +751,9 @@ export class App {
         ({ choices, book }) =>
           `《${book.value.info.title}》还有 ${choices} 处要你选留哪一份，这台电脑上记着，下次打开接着选。`,
       );
+    const all = choices.join("") || "刚才没存好的，现在都存好了，";
     return {
-      text: `刚才没存好的，现在都存好了，窗口先没有关。${choices.join("")}`,
+      text: `${all}窗口先没有关。`,
       buttons: [
         [
           "关闭窗口",
@@ -830,12 +832,16 @@ export class App {
     const leaving: Leaving = { sessions, cleared: false, edited: false };
     this.#leaving = leaving;
     const cleared = await clearing;
-    if (cleared.every((one) => one)) {
+    const all = cleared.every((one) => one);
+    // 清的时候又打的，编辑没有说不要：本机记下了照样关，没记下就不关。
+    if (leaving.edited && !(all && (await this.#recorded()))) {
+      return this.#goOn();
+    }
+    if (all) {
       leaving.cleared = true;
       await this.#leave();
       return;
     }
-    if (leaving.edited) return this.#goOn();
     leaving.asked = {
       text: "你说不要的那些字，这台电脑上记着的那一份还没有清掉，窗口先没有关。现在就关的话，下次打开可能还会看到它们，到时再丢掉就行。",
       buttons: [
@@ -853,14 +859,21 @@ export class App {
     this.notice.set(leaving.asked);
   }
 
+  /** 每本书手里的都记在本机了：后打的不一定在说了不要的那几本里。 */
+  async #recorded(): Promise<boolean> {
+    const all = () => [...this.#sessions.values()];
+    await Promise.all(all().map((session) => session.record()));
+    return all().every(({ kept }) => kept === "stored");
+  }
+
   /**
-   * 编辑又改了稿件、又写了批注。正问着怎么办的，就是不关了：不去分哪几个字是后来打的，都接着存。
-   * 正在清的等有了结果：清掉了照样关，后打的本机记着。
+   * 编辑又改了稿件、又写了批注。正问着怎么办的、答应了关却没有关掉的，就是不关了：不去分哪几个字是
+   * 后来打的，都接着存。正在清的等有了结果再说。
    */
   edited(): void {
     if (!this.#leaving) return;
     this.#leaving.edited = true;
-    if (this.#leaving.asked) this.#goOn();
+    if (this.#leaving.asked || this.#leaving.cleared) this.#goOn();
   }
 
   #goOn(): void {
@@ -889,6 +902,24 @@ export class App {
       }
       return true;
     };
+    /**
+     * 文件里有了正文，窗口还不一定能关：批注不在里面，要本机记下了；存的时候又打的字也不在里面。
+     * 正在记的等一等，没记成就不关，这条话照最新的重说。
+     */
+    const saveAndClose = async (): Promise<void> => {
+      const uncopied = this.#left.filter((session) => !session.copied);
+      for (const session of uncopied) {
+        if (!(await session.saveCopy())) return;
+      }
+      await Promise.all(this.#half.map((session) => session.settle(0)));
+      const lost = this.#left.some(
+        ({ copied, left }) => !copied && left!.kept !== "stored",
+      );
+      if (lost || keptOf(this.#half) !== "stored") return this.#askAgain();
+      // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
+      await this.#leave();
+    };
+    const copied = half.length > 0 && left.every((session) => session.copied);
     const how: Record<Kept, string> = {
       stored:
         "这台电脑上记着，另存后关闭的，下次打开还在；不保存直接关，就一起不要了。",
@@ -900,15 +931,9 @@ export class App {
         ? `${tellOfCards(half)}另存的文件里没有它们，${how[keptOf(half)]}`
         : "";
     return {
-      text: `还有文字没有保存，窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
+      text: `${copied ? "文字已经另存成文件了，" : "还有文字没有保存，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
       buttons: [
-        [
-          "另存后关闭",
-          async () => {
-            // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
-            if (await saveAll()) await this.#leave();
-          },
-        ],
+        ["另存后关闭", saveAndClose],
         ["把文字另存成文件", saveAll],
         ["不保存，直接关", () => this.#clearAndClose(this.#left, this.#half)],
         ["先不关", () => this.notice.set(undefined)],
@@ -935,7 +960,8 @@ const keptOf = (sessions: readonly Session[]): Kept =>
 
 /** 每本书有哪些没保存，本机记得怎么样。`later` 是记下的什么时候存进去。 */
 function tellOf(sessions: readonly Session[], later: string): string {
-  const books = sessions.flatMap(({ left, book }) => {
+  const books = sessions.flatMap((session) => {
+    const { left, book } = session;
     if (!left) return [];
     const { count, begins, kept } = left;
     const which = begins.map((one) => `“${one}”`).join("、");
@@ -943,7 +969,9 @@ function tellOf(sessions: readonly Session[], later: string): string {
     const safe = {
       stored: `这台电脑上记着，${later}`,
       storing: STORING,
-      lost: "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。",
+      lost: session.copied
+        ? "这台电脑上没有记下来，另存的文件里有。"
+        : "这台电脑上也没有记下来，关了窗口就没了，请现在就另存。",
     }[kept];
     const { title } = book.value.info;
     // 撤销、处理批注这一类点了还没轮到的，本机不记。
