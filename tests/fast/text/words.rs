@@ -148,7 +148,7 @@ fn sentence_stops_do_not_mix_up_negations() {
         // 同时改了不相干的字，也不牵连别的句子。
         let reworded = stops(old).replace("天黑", "天亮");
         assert_eq!(negations(old, &reworded), [], "{reworded}");
-        // 改反了的照报。换过写法的几句合起来比，会连旁边的否定词一起列出来。
+        // 改反了的照报。照点来分是一长句，会连旁边的否定词一起列出来。
         let reversed = stops(old).replace("我也不想", "我也想");
         assert!(negations(old, &reversed).contains(&one(Version::Old, "不想")));
         let swapped = stops("甲去，乙不去。天黑了。");
@@ -156,6 +156,16 @@ fn sentence_stops_do_not_mix_up_negations() {
             negations("甲不去，乙去。天黑了。", &swapped),
             [one(Version::Old, "不"), one(Version::New, "不")]
         );
+    }
+    // 否定的对象换了，合成一长句看不出来：两个“不”都跟在“好”后面。
+    for stop in [".", "．"] {
+        let new = format!("好{stop}不留在家。");
+        for (from, to) in [
+            ("好。不走。留在家吧。", new.as_str()),
+            (&new, "好。不走。留在家吧。"),
+        ] {
+            assert_ne!(negations(from, to), [], "{from} -> {to}");
+        }
     }
     // 编号后面的点不是句号，改掉的否定词不许当成整句删掉。
     for (old, new, word) in [
@@ -166,6 +176,7 @@ fn sentence_stops_do_not_mix_up_negations() {
         ("一.没有", "一。有", "没"),
         ("Dr.不去", "Dr 去", "不"),
         ("𠮷.不去", "𠮷.去", "不"),
+        ("12。没有", "12.有", "没"),
         (
             "他不认识 Dr. 这位教授，大家都知道。",
             "他认识这位教授，大家都知道。",

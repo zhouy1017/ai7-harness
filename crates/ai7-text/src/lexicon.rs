@@ -6,7 +6,7 @@
 //! `jieba-rs` 用浮点数的对数比较切法。两种切法的可能性恰好一样大时，不同平台的取舍理论上可能不同；
 //! 换不掉，靠上面那份样例在两个平台上各跑一遍来盯。
 
-use std::{borrow::Cow, ops::Range, sync::LazyLock};
+use std::{ops::Range, sync::LazyLock};
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use jieba_rs::Jieba;
@@ -238,7 +238,7 @@ impl Lexicon {
     /// - 名称、数字：改掉或加进的字里有它，或者改动落在它中间。同一段别处有，不算。
     /// - 否定词：同一句改前改后的个数不同，或者个数相同但否定的对象换了（“甲不去，乙去”改成“甲去，乙不去”），
     ///   都算，列出这一句前后全部的否定词；整句新写或删掉的不算，只动标点和空白的不算。
-    ///   句号换过写法（“。”和“.”互换）的相连几句合起来算一句。
+    ///   句号换过写法的（“。”和“.”互换），照旧稿、照新稿的写法各比一遍，有一遍报就算。
     /// - “不管”“没收”这类有歧义的词不计个数；改动只加进、删掉或换掉其中的否定字，其余的字原样都在时算
     ///   （“管孩子”改成“不管孩子”），列出这个词。整个词一起加进或删掉的不算。
     pub fn touched(&self, old: &str, new: &str) -> Vec<Touch> {
@@ -274,18 +274,21 @@ impl Lexicon {
                 }
             }
         }
-        self.negation_touches(old, new, &mut touches);
+        match restyled_stops(old, new) {
+            None => self.negation_touches((old, old), (new, new), &mut touches),
+            Some([old_as_new, new_as_old]) => {
+                self.negation_touches((old, old), (new, &new_as_old), &mut touches);
+                self.negation_touches((old, &old_as_new), (new, new), &mut touches);
+            }
+        }
         touches.sort_unstable();
         touches.dedup();
         touches
     }
 
-    fn negation_touches(&self, old: &str, new: &str, touches: &mut Vec<Touch>) {
-        let [old_stops, new_stops] = without_restyled_stops(old, new);
-        let (old_cut, new_cut) = (
-            Sentences::new(old, &old_stops),
-            Sentences::new(new, &new_stops),
-        );
+    /// 两边各是一段文字和照着分句的那一份，见 [`Sentences::new`]。
+    fn negation_touches(&self, old: (&str, &str), new: (&str, &str), touches: &mut Vec<Touch>) {
+        let (old_cut, new_cut) = (Sentences::new(old.0, old.1), Sentences::new(new.0, new.1));
         let (olds, news) = (old_cut.items(), new_cut.items());
         let mut spare = SPARE_WORK;
         let matched = align(
@@ -553,38 +556,36 @@ fn ambiguous(word: &str) -> bool {
     AMBIGUOUS_ALONE.contains(&word) || EXEMPT.find_iter(word).any(within)
 }
 
-/// 改稿时把“。”换成“.”“．”，或者反过来换的，把“。”那一边改写成“.”，只用来分句。
+/// 改稿时把“。”换成“.”“．”，或者反过来换了的：旧稿照新稿的写法、新稿照旧稿的写法各一份，只用来分句。没换过的是 `None`。
 ///
-/// [`sentences`] 在“。”上断、在点上不断，换了写法就一边断开、一边连成一长句，前后会配错。这几处两边都不断，合起来
-/// 比；没换的照旧。不能反过来把点也断开：“12.没有”改成“12、有”，断碎了就当整句删掉，漏报。
-fn without_restyled_stops<'a>(old: &'a str, new: &'a str) -> [Cow<'a, str>; 2] {
-    let full = |text: &str| text.contains('。');
-    let dotted = |text: &str| text.contains(['.', '．']);
-    if !(full(old) && dotted(new) || dotted(old) && full(new)) {
-        return [old.into(), new.into()];
+/// [`sentences`] 在“。”上断、在点上不断，换了写法就一边断开、一边连成一长句，前后会配错。两稿写法一致了再比，结果就是
+/// 不换写法时本来的结果。两种写法各比一遍：编号“12.没有”照“。”断会碎成两句，长句照点连起来又可能分不清否定了谁。
+fn restyled_stops(old: &str, new: &str) -> Option<[String; 2]> {
+    const FULL: u16 = '。' as u16;
+    let full = |text: &str| text.matches('。').count();
+    if full(old) == full(new) {
+        return None;
     }
     // 三种写法的 UTF-16 长度一样，换过以后位置不变。
     let plain = |text: &str| text.replace(['。', '．'], ".");
-    let edits = diff(&plain(old), &plain(new));
     let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-    let (mut olds, mut news) = (units(old), units(new));
+    let (olds, news) = (units(old), units(new));
+    let (mut old_as_new, mut new_as_old) = (olds.clone(), news.clone());
     let (mut old_at, mut new_at) = (0, 0);
-    let ends = (olds.len() as u32, news.len() as u32);
-    let last = std::iter::once((ends.0, ends.0, ends.1));
+    let edits = diff(&plain(old), &plain(new));
     let kept = edits
         .iter()
-        .map(|edit| (edit.old.start, edit.old.end, edit.new.end));
-    const FULL: u16 = '。' as u16;
-    for (kept_to, old_next, new_next) in kept.chain(last) {
-        for step in 0..kept_to - old_at {
-            let (one, other) = ((old_at + step) as usize, (new_at + step) as usize);
+        .map(|edit| [edit.old.start, edit.old.end, edit.new.end].map(|at| at as usize))
+        .chain([[olds.len(), olds.len(), news.len()]]);
+    for [kept_to, old_next, new_next] in kept {
+        for (one, other) in (old_at..kept_to).zip(new_at..) {
             if olds[one] != news[other] && (olds[one] == FULL || news[other] == FULL) {
-                (olds[one], news[other]) = ('.' as u16, '.' as u16);
+                (old_as_new[one], new_as_old[other]) = (news[other], olds[one]);
             }
         }
         (old_at, new_at) = (old_next, new_next);
     }
-    [olds, news].map(|text| String::from_utf16_lossy(&text).into())
+    (old_as_new != olds).then(|| [old_as_new, new_as_old].map(|one| String::from_utf16_lossy(&one)))
 }
 
 /// 一段文字和它的分句。
