@@ -8,6 +8,7 @@ import { LibraryPage } from "../pages/library";
 import { ManuscriptPage } from "../pages/manuscript";
 import type { Session } from "../pages/manuscript/session";
 import { SettingsPage } from "../pages/settings";
+import type { App } from "./app";
 import { Soon } from "./pieces";
 
 // 页面登记表。界面分两层：全局的入口在左边，书内的工作区在书名旁边（ADR 0026 第 1 条）。
@@ -67,7 +68,17 @@ interface Entry<Props> {
 }
 
 /** 各页目录里的 `index.tsx` 交出了什么。 */
-type Made = Record<string, { Page?: FunctionComponent<never> }>;
+type Made = Record<
+  string,
+  {
+    Page?: FunctionComponent<never>;
+    /**
+     * 把本机留着、没交上的草稿接着交上去。写了这个的，软件接上服务、书库打得开了就叫一次，编辑没去过
+     * 那一页也叫。以后断开再接上，由那一页自己管。
+     */
+    resend?: (app: App) => void;
+  }
+>;
 
 /** `pages/` 下写了的都在这里。不点名：点错了名字，那一页一直是空的，也没有人知道。 */
 export const MADE: Made = import.meta.glob("../pages/*/index.tsx", {
@@ -164,3 +175,15 @@ export const { global: GLOBAL_PAGES, book: BOOK_PAGES } = pagesIn(MADE);
 
 export const keyOf = (route: Route): string =>
   "book" in route ? `${route.book}/${route.page}` : route.page;
+
+/** 哪几页有草稿要补交，见 `Made` 的 `resend`。 */
+export function pagesToResend(): [
+  name: string,
+  { unfinished?: boolean; resend: (app: App) => void },
+][] {
+  const all = { ...GLOBAL_PAGES, ...BOOK_PAGES };
+  return Object.entries(all).flatMap(([name, { unfinished = false }]) => {
+    const resend = MADE[`../pages/${name}/index.tsx`]?.resend;
+    return resend ? [[name, { unfinished, resend }]] : [];
+  });
+}

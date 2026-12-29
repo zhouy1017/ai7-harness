@@ -192,7 +192,7 @@ export function Group({ model, review }: { model: Model; review: Review }) {
     // 写成了，卡片里那份写好的才用不着了。
     const draft = model.drafts.get(mark.id);
     if (draft?.form === "edit" && draft.value === applied) {
-      model.keep(mark);
+      model.drop(mark.id, true);
     }
     close();
   };

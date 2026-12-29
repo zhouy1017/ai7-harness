@@ -38,8 +38,11 @@ export function VersionsPanel({ session }: { session: Session }) {
     name: "versions.rounds",
     params: { manuscript, after: null },
   } as const;
-  const rounds = useWhole(useRead(roundsOp), (after) =>
-    client.read({ name: roundsOp.name, params: { manuscript, after } }),
+  const rounds = useWhole(
+    useRead(roundsOp),
+    (after) =>
+      client.read({ name: roundsOp.name, params: { manuscript, after } }),
+    manuscript,
   );
   // 存版要带上看到的清单是第几版。头一页就够：变了哪一页，都是同一个版本号。
   const listOp = {
@@ -48,10 +51,12 @@ export function VersionsPanel({ session }: { session: Session }) {
   } as const;
   const list = useRead(listOp);
   const numbers = [...(rounds.whole?.items ?? [])].reverse();
+  // 没有稿次的，下面摆的就是这一份清单，没读成由那里说。
+  const empty = !!rounds.whole && numbers.length === 0;
   return (
     <div class="ai7-versions">
       <SaveForm versions={versions} base={list.version} />
-      {list.error && list.version === undefined && (
+      {list.error && list.version === undefined && !empty && (
         <ReadFailed op={listOp} error={list.error} />
       )}
       {problem && !asking && <p role="alert">{problem}</p>}
@@ -65,8 +70,10 @@ export function VersionsPanel({ session }: { session: Session }) {
         <Returning versions={versions} />
       )}
       <NowRow versions={versions} />
-      {rounds.error && <ReadFailed op={roundsOp} error={rounds.error} />}
-      {rounds.whole && numbers.length === 0 && (
+      {rounds.error && (
+        <ReadFailed op={roundsOp} error={rounds.error} again={rounds.again} />
+      )}
+      {empty && (
         <Group
           versions={versions}
           round={undefined}
@@ -205,8 +212,10 @@ function Group({
     name: "versions.list",
     params: { manuscript, round: round?.id ?? null, after: null },
   } as const;
-  const { whole, error } = useWhole(useRead(op), (after) =>
-    client.read({ name: op.name, params: { ...op.params, after } }),
+  const { whole, error, again } = useWhole(
+    useRead(op),
+    (after) => client.read({ name: op.name, params: { ...op.params, after } }),
+    JSON.stringify(op),
   );
   const title = round
     ? `第 ${round.number} 稿${round.name ? `　${round.name}` : ""}（${current ? "现在这一稿" : "只读"}）`
@@ -225,7 +234,7 @@ function Group({
   return (
     <section aria-label={title}>
       <h2>{title}</h2>
-      {error && <ReadFailed op={op} error={error} />}
+      {error && <ReadFailed op={op} error={error} again={again} />}
       {whole && all.length === 0 && <p class="ai7-soon">还没有存过版本。</p>}
       <ul>{own.map(row)}</ul>
       {automatic.length > 0 && (
