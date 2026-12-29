@@ -72,11 +72,22 @@ test("正文的字体来得慢，也回到同一行", async ({ page }) => {
   await readTo(page, 100);
   const before = await top(page, 100);
   await noted(page);
+  // 页面最多等三秒，超过就先摆出来、差几个像素。所以不按时长拖，稿件读完了就放行。
+  let send = (): void => {};
+  const late = new Promise<void>((resolve) => (send = resolve));
   await page.route("**/NotoSerifSC-*", async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await late;
     await route.continue();
   });
-  await reopen(page);
+  const here = page.url();
+  await page.goto("about:blank");
+  // 字体没到，“装好了”那一下也不会到。
+  await page.goto(here, { waitUntil: "commit" });
+  await page.waitForFunction(() =>
+    window.library?.calls.some(({ op }) => op.name === "manuscript.paragraphs"),
+  );
+  await expect(editor(page).locator("p")).toHaveCount(0);
+  send();
   await expect(status(page)).toHaveText("已保存");
   await page.evaluate(() => document.fonts.ready);
   await painted(page);
