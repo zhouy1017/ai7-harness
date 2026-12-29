@@ -4942,14 +4942,15 @@
         "web/tests/delivery/**",
         "web/tests/versions/**",
         "web/tests/settings/**",
-        "web/tests/keepalive/**"
+        "web/tests/keepalive/**",
+        "web/tests/manuscript/typing.spec.ts"
       ],
       "read_only_refs": [
         "docs/0.9/ui-template.md",
         "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell tests/marks tests/data tests/library tests/import tests/delivery tests/versions tests/settings tests/keepalive",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell tests/marks tests/data tests/library tests/import tests/delivery tests/versions tests/settings tests/keepalive tests/manuscript tests/tasks tests/documents tests/knowledge tests/review",
       "card_path": "tasks/cards/T-453.md",
       "status": "in_progress"
     }
