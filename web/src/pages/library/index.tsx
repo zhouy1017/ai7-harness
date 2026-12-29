@@ -137,6 +137,7 @@ function Books({
       {
         done: catalog,
         failed: (caught) => app.fail(caught, { refresh_compare: catalog }),
+        doubt: `还不知道《${book.info.title}》找回来了没有。可能已经找回来了，也可能没有。点“查一下结果”，不会做两遍。`,
         unsure: `还不知道《${book.info.title}》找回来了没有。看看书库里有没有它。`,
       },
     );

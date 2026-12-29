@@ -38,6 +38,7 @@ import {
   type BookPage,
   type BookRoute,
   keyOf,
+  pagesToResend,
   type Route,
 } from "./routes";
 import { Store } from "./store";
@@ -116,6 +117,11 @@ export class App {
   readonly visited = new Store<Route[]>([]);
   /** 和哪本书都没有关系的提示。书自己的在 `Session` 里，这一条盖在它上面。 */
   readonly notice = new Store<Notice | undefined>(undefined);
+  /**
+   * 早先几件写入没等到回话、还没有着落的提示。后来又有一件也没等到，`notice` 让给它，它们跟在后面，
+   * 哪一条都看得到。
+   */
+  readonly doubts = new Store<readonly Notice[]>([]);
   /** 后台服务断开了、停下了：出了什么事，哪些没保存，怎么办。只有这一处说（FR-MS-060）。 */
   readonly outage = new Store<Notice | undefined>(undefined);
   #outageSoon: ReturnType<typeof setTimeout> | undefined;
@@ -146,6 +152,8 @@ export class App {
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
   #connected = false;
+  /** 已经叫过去补交草稿的页，见 `routes.ts` 的 `resend`。 */
+  readonly #resent = new Set<string>();
   #opening = false;
   /** 拖进来的稿件，第几份。 */
   #droppedIn = 0;
@@ -206,6 +214,18 @@ export class App {
     });
     this.cache = new Cache(this.client);
     this.operations = new Operations(this.client, () => this.swapped(false));
+    this.showsUnfinished.subscribe(() => this.#resend());
+  }
+
+  /** 叫各页把本机留着、没交上的草稿接着交，没去过的也叫。每页一次，还收着的等摆出来。 */
+  #resend(): void {
+    if (this.link.value.state !== "ready") return;
+    if (this.operations.system.value?.data !== "ready") return;
+    for (const [name, entry] of pagesToResend()) {
+      if (this.#resent.has(name) || !this.offers(entry)) continue;
+      this.#resent.add(name);
+      entry.resend(this);
+    }
   }
 
   /** 一次恢复或合并结束了。`restarting` 是服务说了马上重启。 */
@@ -391,19 +411,24 @@ export class App {
   /**
    * 把一次失败告诉编辑。`steps` 是各种下一步在调用的地方怎么做。
    * 返回说的那一条：同一件事后来办成了，拿它去 `withdraw`。
+   *
+   * `doubt` 是没等到回话时这一处自己的说法，替下平常那句“还不知道刚才的修改存上了没有”，要自己说全
+   * 接着怎么办。按钮照旧。
    */
-  fail(caught: unknown, steps: Steps = {}): Notice {
+  fail(caught: unknown, steps: Steps = {}, doubt?: string): Notice {
     const { error } = toFailure(caught);
     const again: Steps = {};
     for (const [step, act] of Object.entries(steps)) {
       again[step as keyof Steps] = () => {
-        this.notice.set(undefined);
+        this.withdraw(notice);
         return act();
       };
     }
     const { text, buttons } = errorNotice(error, again);
-    const notice = this.#say(text, buttons);
-    if (error.code === "OUTCOME_UNKNOWN") this.#unsettled = notice.buttons;
+    const notice: Notice =
+      error.code === "OUTCOME_UNKNOWN"
+        ? this.#doubt(doubt ?? text, buttons)
+        : this.#say(text, buttons);
     return notice;
   }
 
@@ -425,7 +450,17 @@ export class App {
     if (toFailure(caught).error.code !== "OUTCOME_UNKNOWN") {
       return this.fail(caught, steps);
     }
-    const notice = this.#say(unsure);
+    return this.#doubt(unsure);
+  }
+
+  /** 说一件没等到回话的事。眼前那条也是的，不盖掉它，让它跟在后面；一字不差、又没有事可做的不重说。 */
+  #doubt(text: string, buttons: Button[] = []): Notice {
+    const now = this.notice.value;
+    const same = now?.text === text && now.buttons.length === 1;
+    if (now && now.buttons === this.#unsettled && !same) {
+      this.doubts.set([now, ...this.doubts.value]);
+    }
+    const notice = this.#say(text, buttons);
     this.#unsettled = notice.buttons;
     return notice;
   }
@@ -436,7 +471,7 @@ export class App {
   }
 
   #say(text: string, buttons: Button[] = []): Notice {
-    const close = (): void => this.notice.set(undefined);
+    const close = (): void => this.withdraw(notice);
     const notice: Notice = { text, buttons: [...buttons, ["知道了", close]] };
     this.notice.set(notice);
     return notice;
@@ -444,8 +479,13 @@ export class App {
 
   /** 这条提示说的事有结果了，还摆着就收走。 */
   withdraw(notice: Notice | undefined): void {
-    if (notice && this.notice.value?.buttons === notice.buttons) {
+    if (!notice) return;
+    const other = ({ buttons }: Notice) => buttons !== notice.buttons;
+    if (this.notice.value && !other(this.notice.value)) {
       this.notice.set(undefined);
+    }
+    if (!this.doubts.value.every(other)) {
+      this.doubts.set(this.doubts.value.filter(other));
     }
   }
 
@@ -485,7 +525,7 @@ export class App {
         if (this.current) this.#voided.delete(this.current);
         this.makeRoom();
       }
-      void this.#lookAtData(!this.#connected);
+      void this.#lookAtData(!this.#connected).then(() => this.#resend());
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }

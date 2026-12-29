@@ -9,7 +9,7 @@ import type { DataVersion } from "../../generated/DataVersion";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
-import { useApp, useRead, useUnstored } from "../../shell/context";
+import { useApp, useKept, useRead, useUnstored } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
@@ -136,7 +136,7 @@ export function Book({
 }) {
   const app = useApp();
   const op = { name: "library.book", params: { book } } as const;
-  const { value, version, error } = useRead(op);
+  const { value, version, error } = useKept(op);
   /** 改过还没存的。`base` 是开始改时看到的那一版。 */
   const [edited, setEdited] = useState<
     Draft & { base: DataVersion; seen: Draft }
@@ -280,6 +280,7 @@ export function Book({
         done: refreshOpen,
         failed: (caught) =>
           app.fail(caught, { refresh_compare: () => app.cache.check(op) }),
+        doubt: `还不知道人名改成“${name}”了没有。可能已经改了，也可能没有。点“查一下结果”，不会改两遍。`,
         unsure:
           "离开以前改的人名，还不知道改成了没有。看看书目，没改成就再改一次。",
       },
@@ -654,6 +655,7 @@ function Remove({
           app.fail(caught, {
             refresh_compare: () => app.cache.changed("catalog"),
           }),
+        doubt: `还不知道《${title}》删掉了没有。可能已经删了，也可能没有。点“查一下结果”，不会删两遍。`,
         unsure: `还不知道《${title}》删掉了没有。看看书库里还有没有它。`,
       },
     );

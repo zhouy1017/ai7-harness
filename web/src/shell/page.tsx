@@ -1,5 +1,5 @@
 import { type ComponentChildren, render } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { RestoreOnly } from "../pages/library/restoreOnly";
 import type { Difference, Notice, Session } from "../pages/manuscript/session";
 import { VersionsEntry } from "../pages/versions/entry";
@@ -195,7 +195,7 @@ const UNCOVERED = new Store<ComponentChildren>(undefined);
  * 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。
  *
  * 收起来以后原处留着空，下面的不往上挪：连点两下时，第二下落在空处，点不到下面的按钮。空处跟着页面
- * 滚走，换一页、来了新的提示才收。
+ * 滚走，换一页、来了新的提示才收。几条里收掉了一条，别的会顶上来，一小会儿里的点击不算。
  */
 export function NoticePlace() {
   const app = useApp();
@@ -205,36 +205,59 @@ export function NoticePlace() {
   const outage = useStore(app.outage);
   const theirs = useStore(current?.notice ?? NOTHING);
   const covered = !!useStore(current?.cover ?? UNCOVERED);
-  const notice: Notice | undefined = ours ?? outage ?? theirs;
-  const had = useRef(false);
+  const doubts = useStore(app.doubts);
+  const first: Notice | undefined = ours ?? outage ?? theirs;
+  const all = first ? [first, ...doubts] : doubts;
   const place = useRef<HTMLElement>(null);
-  const room = useRef({ height: 0, page: "" });
   const page = route ? keyOf(route) : "";
-  if (notice || room.current.page !== page) room.current = { height: 0, page };
-  // 这时还没有收，量得到它多高。
-  if (!notice && had.current) {
-    room.current.height = place.current!.getBoundingClientRect().height;
-  }
+  const had = useRef({ count: 0, page });
+  // 这时画面还没有换，量的是原来多高。
+  const before = heightOf(place.current);
+  const [room, setRoom] = useState(0);
+  const calmAt = useRef(0);
   useLayoutEffect(() => {
+    const { count, page: last } = had.current;
+    had.current = { count: all.length, page };
     // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
     const lost = document.activeElement === document.body;
-    if (had.current && !notice && lost && current?.shown) current.focus();
-    had.current = !!notice;
+    if (count > 0 && all.length === 0 && lost && current?.shown) {
+      current.focus();
+    }
+    if (count > all.length && all.length > 0) {
+      calmAt.current = performance.now() + TWICE_MS;
+    }
+    const fresh = count === 0 && all.length > 0;
+    const kept = last === page ? room : 0;
+    setRoom(fresh ? 0 : Math.max(0, kept + before - heightOf(place.current)));
   });
   return (
     <>
-      <section class="ai7-notice" role="alert" hidden={!notice} ref={place}>
-        {notice && <NoticeBody {...notice} covered={covered} />}
+      <section
+        class="ai7-notice"
+        role="alert"
+        hidden={all.length === 0}
+        ref={place}
+        onClickCapture={(event) => {
+          if (performance.now() < calmAt.current) event.stopPropagation();
+        }}
+      >
+        {all.map((one, nth) => (
+          <NoticeBody key={nth} {...one} covered={covered} />
+        ))}
       </section>
-      {room.current.height > 0 && (
-        <div
-          class="ai7-notice-room"
-          style={{ height: `${room.current.height}px` }}
-        />
+      {room > 0 && (
+        <div class="ai7-notice-room" style={{ height: `${room}px` }} />
       )}
     </>
   );
 }
+
+/** 连点的第二下最晚隔多久。 */
+const TWICE_MS = 500;
+
+/** 收着的是 0。 */
+const heightOf = (place: HTMLElement | null): number =>
+  place?.getBoundingClientRect().height ?? 0;
 
 function NoticeBody({
   text,
@@ -245,7 +268,7 @@ function NoticeBody({
 }: Notice & { covered: boolean }) {
   const waits = (label: string) => covered && changing.includes(label);
   return (
-    <>
+    <div>
       <p>
         {text}
         {buttons.some(([label]) => waits(label)) &&
@@ -262,7 +285,7 @@ function NoticeBody({
         </button>
       ))}
       {differences && <Differences all={differences} />}
-    </>
+    </div>
   );
 }
 
