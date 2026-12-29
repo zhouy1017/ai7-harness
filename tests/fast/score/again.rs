@@ -220,10 +220,7 @@ fn a_half_matching_deduction_is_pointed_out() {
     let extra = evidence(3, false).seen.remove(0);
     wider.items[0].evidence[1].seen.push(extra);
     let again = rewrite(&wider, &after);
-    assert!(again.notes.contains(&Note::Unsure {
-        item: FIRST.to_owned(),
-        number: 2,
-    }));
+    assert!(unsure(&again, 2));
 }
 
 #[test]
@@ -390,9 +387,8 @@ fn the_overall_grade_follows_the_total() {
 }
 
 fn unsure(scored: &Scored, number: u32) -> bool {
-    scored.notes.contains(&Note::Unsure {
-        item: FIRST.to_owned(),
-        number,
+    scored.notes.iter().any(|note| {
+        matches!(note, Note::Unsure { item, number: at, .. } if item == FIRST && *at == number)
     })
 }
 

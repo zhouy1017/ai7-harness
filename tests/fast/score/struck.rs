@@ -42,7 +42,7 @@ fn struck(scored: &Scored) -> Vec<u32> {
 fn unsure(scored: &Scored) -> Vec<u32> {
     let notes = scored.notes.iter();
     let numbers = notes.filter_map(|note| match note {
-        Note::Unsure { item, number } if item == FIRST => Some(*number),
+        Note::Unsure { item, number, .. } if item == FIRST => Some(*number),
         _ => None,
     });
     numbers.collect()
@@ -525,13 +525,69 @@ fn a_rejudged_item_remembers_what_was_left_out_of_it() {
 fn asked(scored: &Scored) -> Vec<(&str, u32)> {
     let notes = scored.notes.iter();
     let asked = notes.filter_map(|note| match note {
-        Note::Unsure { item, number } => Some((item.as_str(), *number)),
+        Note::Unsure { item, number, .. } => Some((item.as_str(), *number)),
         _ => None,
     });
     asked.collect()
 }
 
 const OTHER: &str = KEYS[2];
+
+#[test]
+fn a_legacy_overrule_keeps_its_origin_and_notice_until_handled() {
+    let method = Method::builtin();
+    let old = said(2, "年龄前后矛盾", &[(2, 0, "他才三岁。")]);
+    let one = all_good(2, std::slice::from_ref(&old));
+    let legacy = Scored::from_sheet(fresh(&one).sheet);
+    let struck = strike_in(&method, &legacy, OTHER, 2, true);
+    let mut renamed = Method::builtin();
+    renamed.items[2].key = "structure".into();
+    let mut reply = one.clone();
+    reply.items[2].key = "structure".into();
+    let moved = score(&renamed, &reply, Some(&struck));
+    let note = moved.pending.first().expect("请编辑看一眼");
+    let Note::Unsure {
+        item,
+        number,
+        prior,
+        current,
+    } = note
+    else {
+        panic!("需要来历")
+    };
+    assert_eq!((item.as_str(), *number), ("structure", 2));
+    assert_eq!((prior[0].item.as_str(), prior[0].number), (OTHER, Some(2)));
+    assert_eq!(prior[0].cited.says, old.says);
+    assert_eq!(current.says, old.says);
+    let edited = change(
+        &renamed,
+        &moved,
+        &[ScoreChange::Score {
+            item: FIRST.into(),
+            score: Some(100),
+        }],
+    )
+    .unwrap();
+    let again = score(&renamed, &reply, Some(&edited));
+    assert_eq!(again.pending, moved.pending);
+    let mut handled = again.clone();
+    handled.acknowledge(note);
+    assert!(handled.pending.is_empty());
+    let unlisted = again.states.iter().find(|one| one.key == OTHER).unwrap();
+    let chosen = unlisted.rejected.first().unwrap();
+    let recalled = ai7_documents::calc::withdraw_rejected(&again, OTHER, chosen).unwrap();
+    assert!(
+        recalled
+            .states
+            .iter()
+            .find(|one| one.key == OTHER)
+            .unwrap()
+            .rejected
+            .is_empty()
+    );
+    let back = rewrite(&one, &recalled);
+    assert!(!of(&back, OTHER).evidence[1].overruled);
+}
 
 /// 五项都是优秀低位，`at` 那一项的依据是一条好的 1 号加这几条。
 fn all_good(at: usize, deductions: &[ScoreEvidence]) -> Answer {

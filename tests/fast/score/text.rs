@@ -192,6 +192,7 @@ fn a_line_or_model_number_after_a_colon_is_ordinary_text() {
         "编号B120012：S5 的手机",
         "甲e：S1线",
         "甲te：S1线",
+        "20261228：S1线",
     ] {
         let filled = fill(text, &source());
         assert_eq!((filled.text.as_str(), filled.dropped), (text, 0));
@@ -200,7 +201,7 @@ fn a_line_or_model_number_after_a_colon_is_ordinary_text() {
     let filled = fill(&format!("{}地铁：S1线", mark(1, "s1")), &source());
     assert_eq!(filled.text, "渡口很冷。地铁：S1线");
     // 半截的段号和 quote 自己留不留另说，跟着的句号要走。
-    for left in ["0000-4000-8000-000000000001", "00000001", "uote", "Quo"] {
+    for left in ["0000-4000-8000-000000000001", "0a0000000001", "uote", "Quo"] {
         let filled = fill(&format!("甲{left}:s1乙"), &source());
         assert_eq!(filled.text, format!("甲{left}乙"));
         assert_eq!(filled.dropped, 1);

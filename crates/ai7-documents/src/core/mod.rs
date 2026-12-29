@@ -1,11 +1,28 @@
 //! 文档的结构、版本和防泄底。
 
+mod publication;
+mod scan;
+mod scores;
+mod scoring;
 mod versions;
+mod writing;
 
+pub use scan::{commit_window, dispose_finding, itemized_report, register_volumes};
+pub use scores::{read_score, record_score};
+pub use scoring::{
+    CrucialReply, EvidenceReply, GradeReply, RiskReply, SCORE_INSTRUCTIONS, ScoreInput, ScoreReply,
+    calculate, score_material,
+};
 pub use versions::{
-    Draft, Goal, ListedVersion, Made, Started, Written, begin, finish, latest, pending, save_edit,
+    Draft, Goal, ListedVersion, Made, Started, Written, begin, latest, pending, save_edit,
     save_version, version_for_task, versions, writing_changed,
+};
+pub use writing::{
+    ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, PreparedDraft, WritingInput,
+    WritingMaterial, prepare_draft, screen_draft, spoiler_questions, update_material,
+    writing_material,
 };
 
 #[cfg(test)]
 mod tests;
+pub use publication::{Delivery, Published, Rating, publish, publish_itemized};

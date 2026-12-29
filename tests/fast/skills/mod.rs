@@ -411,6 +411,20 @@ step: seam | check.seam_splice | takes=find,rules
 step: rank | check.risk_rank | takes=seam
 step: out | emit.marks | takes=rank";
 
+fn report_library() -> Library {
+    let mut report_skills = library();
+    report_skills.add(
+        checked(&writer(
+            "M4",
+            "ArchiveView, ParagraphSet",
+            "ScoreEvidence",
+            "",
+        ))
+        .unwrap(),
+    );
+    report_skills
+}
+
 #[test]
 fn sound_recipes_pass() {
     let close = recipe("CloseCheck", CLOSE).unwrap();
@@ -423,16 +437,20 @@ fn sound_recipes_pass() {
          step: out | emit.document | takes=find",
     )
     .unwrap();
-    recipe(
+    let report_skills = report_library();
+    recipe_from(
+        &report_skills,
         "Report",
         "step: archive | fetch.archive
          step: marks | fetch.marks
+         step: sample | fetch.paragraphs
          step: write | llm.run_skill | takes=archive,marks | {report.author}
+         step: rate | llm.run_skill | takes=archive,sample | {outside}
          step: scan | check.fact_scan | takes=write,archive
          step: fix | control.repair_once | takes=scan
          step: again | check.fact_scan | takes=fix,archive
-         step: score | emit.score_evidence | takes=write
-         step: doc | emit.document | takes=again,write",
+         step: score | emit.score_evidence | takes=rate
+         step: doc | emit.document | takes=again,rate",
     )
     .unwrap();
     recipe(
@@ -445,6 +463,27 @@ fn sound_recipes_pass() {
          step: out | emit.marks | takes=rank",
     )
     .unwrap();
+}
+
+#[test]
+fn report_scoring_step_rejects_findings_and_experience() {
+    let report_skills = report_library();
+    for extra in ["marks", "taste"] {
+        let steps = format!(
+            "step: archive | fetch.archive
+             step: marks | fetch.marks
+             step: taste | fetch.experience
+             step: sample | fetch.paragraphs
+             step: rate | llm.run_skill | takes=archive,sample,{extra} | {{outside}}
+             step: score | emit.score_evidence | takes=rate"
+        );
+        let problems = recipe_from(&report_skills, "Report", &steps).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|one| one.code == "E_TYPE_MISMATCH" && one.why.contains(extra))
+        );
+    }
 }
 
 #[test]
@@ -616,10 +655,16 @@ step: doc | emit.document | takes=scan";
 step: archive | fetch.archive
 step: marks | fetch.marks
 step: taste | fetch.experience
+step: sample | fetch.paragraphs
+step: rate | llm.run_skill | takes=archive,sample | {outside}
 step: write | llm.run_skill | takes=archive,marks,taste | {report.author}
 step: scan | check.fact_scan | takes=write,archive
-step: doc | emit.document | takes=scan,write";
-    assert_eq!(refused("Report", extra), ["E_TYPE_MISMATCH"]);
+step: doc | emit.document | takes=scan,rate";
+    let problems = recipe_from(&report_library(), "Report", extra).unwrap_err();
+    assert_eq!(
+        problems.iter().map(|one| one.code).collect::<Vec<_>>(),
+        ["E_TYPE_MISMATCH"]
+    );
 }
 
 #[test]

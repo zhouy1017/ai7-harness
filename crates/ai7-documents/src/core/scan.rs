@@ -1,0 +1,176 @@
+//! 专项报告和覆盖账接现有的发现存取接口。
+
+use std::collections::BTreeMap;
+
+use ai7_manuscript::{books::book_of, record::refused};
+use ai7_marks::findings::{self, Batch, Covered, Disposal, Unit};
+use ai7_protocol::{
+    error::ServiceError,
+    ids::{FindingId, ManuscriptId, TaskId},
+    message::Area,
+    ops::{
+        documents::{Block, DocumentBody, EntryDetail, Section},
+        findings::{CoverageStage, CoverageState, Finding, FindingCategory, FindingFate},
+    },
+    work::{order::GapWhy, standard::SetBy},
+};
+use ai7_store::{queue::Write, unreadable};
+use rusqlite::params;
+
+use super::Draft;
+use crate::calc::{Itemized, itemize};
+
+/// 分完卷而尚未开始核对时，覆盖账就能说明每卷为何未核。
+pub fn register_volumes(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    task: TaskId,
+    volumes: &[Unit<'_>],
+    why: &GapWhy,
+) -> Result<(), ServiceError> {
+    let covered: Vec<_> = volumes
+        .iter()
+        .copied()
+        .map(|unit| Covered {
+            stage: CoverageStage::CrossCheck,
+            unit,
+            state: CoverageState::Unchecked,
+            why: Some(why.clone()),
+        })
+        .collect();
+    findings::cover(write, manuscript, task, &covered)
+}
+
+/// 完整步骤号由任务引擎登记。由调用者在这一次写入中用现有存盘接口写断点。
+pub fn commit_window(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    batch: &Batch,
+    covered: &[Covered<'_>],
+    checkpoint: impl FnOnce(&mut Write<'_>, &[FindingId]) -> Result<(), ServiceError>,
+) -> Result<Vec<FindingId>, ServiceError> {
+    let found: bool = write
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_steps s JOIN tasks t ON t.id = s.task
+         WHERE s.id = ?1 AND s.task = ?2 AND s.state = 'running' AND t.state = 'running')",
+            params![batch.step, batch.task.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(unreadable)?;
+    if !found {
+        return Err(refused("这次核对已停或步骤已变"));
+    }
+    let ids = findings::record(write, manuscript, batch)?;
+    findings::cover(write, manuscript, batch.task, covered)?;
+    checkpoint(write, &ids)?;
+    Ok(ids)
+}
+
+/// 变动去向与通知在一起。读取文档的窗口收到 Documents 后重读发现的最新去向。
+pub fn dispose_finding(
+    write: &mut Write<'_>,
+    manuscript: ManuscriptId,
+    finding: FindingId,
+    disposal: &Disposal,
+) -> Result<(), ServiceError> {
+    findings::dispose(write, manuscript, finding, disposal)?;
+    if matches!(
+        disposal,
+        Disposal::Withdrawn { .. } | Disposal::Dropped { .. } | Disposal::Merged { .. }
+    ) {
+        let book = book_of(write, manuscript)?;
+        write.touch(book, Area::Documents)?;
+    }
+    Ok(())
+}
+
+pub fn itemized_report(title: &str, findings: &[Finding]) -> (Draft, Itemized) {
+    let stats = itemize(findings);
+    let mut by_id = BTreeMap::new();
+    for finding in findings {
+        by_id.entry(finding.id).or_insert(finding);
+    }
+    let mut rows: Vec<_> = stats
+        .categories
+        .iter()
+        .map(|one| {
+            vec![
+                category_name(one.category).to_owned(),
+                one.count.to_string(),
+            ]
+        })
+        .collect();
+    rows.extend(
+        [
+            ("列出的条目", stats.items.len() as u32),
+            ("全部发现", stats.total),
+            ("已合并", stats.merged),
+            ("已舍弃", stats.dropped),
+            ("已撤销", stats.withdrawn),
+            ("待对底本", stats.collate),
+            ("未核实", stats.unverified),
+            ("低把握、未复核", stats.low),
+        ]
+        .map(|(name, count)| vec![name.to_owned(), count.to_string()]),
+    );
+    let mut sections = vec![Section {
+        key: "count".into(),
+        title: Some("统计".into()),
+        set_by: SetBy::Ai7,
+        blocks: vec![Block::Table {
+            columns: vec!["项目".into(), "数量".into()],
+            rows,
+        }],
+        entry: None,
+    }];
+    sections.extend(stats.items.iter().map(|id| {
+        let one = by_id[id];
+        let mut text = one.reason.clone();
+        if one.basis.is_none() {
+            text.push_str("\n未核实");
+        }
+        if one.low && one.recheck.is_none() {
+            text.push_str("\n低把握，未复核");
+        }
+        if one.fate == FindingFate::Collate {
+            text.push_str("\n待对底本");
+        }
+        Section {
+            key: id.to_string(),
+            title: Some(category_name(one.category).to_owned()),
+            set_by: SetBy::Ai7,
+            blocks: vec![Block::Item {
+                finding: *id,
+                seen: one.seen.clone(),
+                text,
+            }],
+            entry: Some(EntryDetail {
+                findings: vec![*id],
+                seen: one.seen.iter().chain(&one.related).cloned().collect(),
+                ..EntryDetail::default()
+            }),
+        }
+    }));
+    (
+        Draft {
+            title: title.to_owned(),
+            body: DocumentBody { sections },
+        },
+        stats,
+    )
+}
+
+fn category_name(category: FindingCategory) -> &'static str {
+    match category {
+        FindingCategory::Typo => "错别字",
+        FindingCategory::Wording => "用词和语法",
+        FindingCategory::Punctuation => "标点和数字用法",
+        FindingCategory::Format => "体例",
+        FindingCategory::Naming => "称谓和名称",
+        FindingCategory::Plot => "情节和逻辑",
+        FindingCategory::Timeline => "时间",
+        FindingCategory::Character => "人物设定",
+        FindingCategory::Fact => "事实存疑",
+        FindingCategory::Other => "其他",
+    }
+}

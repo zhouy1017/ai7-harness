@@ -100,7 +100,7 @@ impl Seen {
 }
 
 impl Cited {
-    pub(super) fn of(evidence: &ScoreEvidence) -> Self {
+    pub fn of(evidence: &ScoreEvidence) -> Self {
         let mut seen: Vec<_> = evidence
             .seen
             .iter()
@@ -201,42 +201,93 @@ pub(super) struct Carried {
     pub rejected: BTreeSet<Cited>,
     /// 见 [`ItemState::former`]。
     pub former: BTreeSet<Cited>,
+    pub retired: Vec<PriorEvidence>,
     /// 认上了的：旧的一条，这一次写成了什么样。
     pub moved: Vec<(Cited, Cited)>,
     /// 要请编辑看一眼的，按编号。
-    pub unsure: Vec<u32>,
+    pub unsure: Vec<Uncertain>,
+}
+
+/// 一条碰上的旧依据。旧评分里没存编号时，用这一份原样依据来认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorEvidence {
+    pub item: String,
+    pub number: Option<u32>,
+    pub cited: Cited,
+}
+
+pub(super) struct Uncertain {
+    pub number: u32,
+    pub current: Cited,
+    pub prior: Vec<PriorEvidence>,
+}
+
+fn prior(state: &ItemState, cited: &Cited) -> PriorEvidence {
+    PriorEvidence {
+        item: state.key.clone(),
+        number: state
+            .retired
+            .iter()
+            .find(|one| one.cited == *cited)
+            .and_then(|one| one.number),
+        cited: cited.clone(),
+    }
 }
 
 /// 编辑在别的项里推翻过的依据：上一版列着的、没列着的，和它们原来的样子。
-pub(super) fn struck_elsewhere(previous: &Scored, key: &str) -> Vec<Cited> {
+pub(super) fn struck_elsewhere(previous: &Scored, key: &str) -> Vec<PriorEvidence> {
     let items = previous.sheet.items.iter().filter(|one| one.key != key);
-    let listed = items.flat_map(|one| &one.evidence);
+    let listed = items.flat_map(|item| {
+        item.evidence
+            .iter()
+            .filter(|one| one.overruled)
+            .map(|one| PriorEvidence {
+                item: item.key.clone(),
+                number: Some(one.number),
+                cited: Cited::of(one),
+            })
+    });
     let states = previous.states.iter().filter(|one| one.key != key);
     listed
-        .filter(|one| one.overruled)
-        .map(Cited::of)
-        .chain(states.flat_map(|one| one.rejected.iter().chain(&one.former).cloned()))
+        .chain(states.flat_map(|one| {
+            one.rejected
+                .iter()
+                .chain(&one.former)
+                .map(|cited| prior(one, cited))
+        }))
         .collect()
 }
 
 /// 把编辑推翻过的依据标到这一次的依据上，顺带记下新旧依据怎么对应。
 /// `item` 和 `state` 是上一版的这一项，`elsewhere` 是别的项里推翻过的，只用来提示。
 pub(super) fn carry(
+    key: &str,
     evidence: &mut [ScoreEvidence],
     item: Option<&ScoreItem>,
     state: Option<&ItemState>,
-    elsewhere: &[Cited],
+    elsewhere: &[PriorEvidence],
 ) -> Carried {
     // 每条旧依据，和它推翻了没有。排在前面的先认：宁可请编辑看一眼，不能悄悄又扣分。
     let listed = item.into_iter().flat_map(|one| &one.evidence);
-    let mut known: Vec<(Cited, bool)> = listed.map(|one| (Cited::of(one), one.overruled)).collect();
+    let mut known: Vec<(PriorEvidence, bool)> = listed
+        .map(|one| {
+            (
+                PriorEvidence {
+                    item: key.into(),
+                    number: Some(one.number),
+                    cited: Cited::of(one),
+                },
+                one.overruled,
+            )
+        })
+        .collect();
     known.sort_by_key(|one| !one.1);
     let mut former = BTreeSet::new();
     if let Some(state) = state {
-        known.extend(state.rejected.iter().map(|one| (one.clone(), true)));
+        known.extend(state.rejected.iter().map(|one| (prior(state, one), true)));
         former.clone_from(&state.former);
     }
-    let olds: Vec<Cited> = known.iter().map(|one| one.0.clone()).collect();
+    let olds: Vec<Cited> = known.iter().map(|one| one.0.cited.clone()).collect();
     let cited: Vec<Cited> = evidence.iter().map(Cited::of).collect();
     let found = align(&cited, &olds);
     // 其中说法也对得上的。
@@ -249,9 +300,9 @@ pub(super) fn carry(
     let mut unsure = Vec::new();
     for (index, (one, new)) in evidence.iter_mut().zip(&cited).enumerate() {
         let again = |overruled: bool| {
-            known
-                .iter()
-                .any(|(old, was)| *was == overruled && new.same_says(old) && new.alike(old))
+            known.iter().any(|(old, was)| {
+                *was == overruled && new.same_says(&old.cited) && new.alike(&old.cited)
+            })
         };
         let hit = found[index];
         one.overruled = hit.map_or_else(|| again(true) && !again(false), |at| known[at].1);
@@ -262,12 +313,35 @@ pub(super) fn carry(
                     || new.meets(old)
                     || incomparable && (new.seen.is_empty() || old.seen.is_empty()))
         };
-        let struck = known.iter().enumerate().any(|(at, (old, was))| {
-            *was && meets(old, hit.is_none() && !exact.contains(&Some(at)))
-        });
-        let mut others = former.iter().chain(elsewhere);
-        if !certain && (struck || others.any(|old| meets(old, false))) {
-            unsure.push(one.number);
+        if !certain {
+            let mut matches = Vec::new();
+            let local = known.iter().enumerate().filter(|(at, (old, was))| {
+                *was && meets(&old.cited, hit.is_none() && !exact.contains(&Some(*at)))
+            });
+            matches.extend(local.map(|(_, (old, _))| old.clone()));
+            if let Some(state) = state {
+                matches.extend(
+                    former
+                        .iter()
+                        .filter(|old| meets(old, false))
+                        .map(|old| prior(state, old)),
+                );
+            }
+            matches.extend(
+                elsewhere
+                    .iter()
+                    .filter(|old| meets(&old.cited, false))
+                    .cloned(),
+            );
+            let mut seen = BTreeSet::new();
+            matches.retain(|one| seen.insert((one.item.clone(), one.cited.clone())));
+            if !matches.is_empty() {
+                unsure.push(Uncertain {
+                    number: one.number,
+                    current: new.clone(),
+                    prior: matches,
+                });
+            }
         }
     }
 
@@ -277,16 +351,23 @@ pub(super) fn carry(
         .filter_map(|(hit, new)| Some((olds[(*hit)?].clone(), new.clone())))
         .collect();
     let mut rejected = BTreeSet::new();
+    let mut retired = state.map(|one| one.retired.clone()).unwrap_or_default();
     for (at, (old, was)) in known.into_iter().enumerate() {
         let now = found.iter().position(|hit| *hit == Some(at));
         match now.map(|index| &cited[index]) {
             _ if !was => {}
             None => {
-                rejected.insert(old);
+                rejected.insert(old.cited.clone());
+                if !retired.contains(&old) {
+                    retired.push(old);
+                }
             }
             // 有一点不同就记下：少引的那一截下次可能换个说法回来。
-            Some(new) if *new != old => {
-                former.insert(old);
+            Some(new) if *new != old.cited => {
+                former.insert(old.cited.clone());
+                if !retired.contains(&old) {
+                    retired.push(old);
+                }
             }
             Some(_) => {}
         }
@@ -296,5 +377,6 @@ pub(super) fn carry(
         former,
         moved,
         unsure,
+        retired,
     }
 }

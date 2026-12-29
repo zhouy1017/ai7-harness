@@ -18,7 +18,8 @@ use ai7_store::{
 use rusqlite::params;
 
 use super::{
-    Draft, Goal, Written, begin, finish, latest, pending, save_edit, version_for_task, versions,
+    Draft, Goal, Written, begin, latest, pending, save_edit, version_for_task, versions,
+    versions::finish,
 };
 
 fn draft(title: &str) -> Draft {

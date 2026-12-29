@@ -136,15 +136,21 @@ fn of_id(one: char) -> bool {
     one.is_ascii_hexdigit() || one == '-'
 }
 
-/// 半截段号至少这么长才认，再短的可能是正文里的数。
-const HALF_ID: usize = 8;
+/// 半截段号要有 UUID 末尾那一组十六进制字，再短的可能是正文里的数。
+fn id_tail(text: &str) -> bool {
+    let mut parts = text.rsplit('-');
+    parts
+        .next()
+        .is_some_and(|last| last.len() == 12 && last.bytes().all(|one| one.is_ascii_hexdigit()))
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|one| one.is_ascii_hexdigit()))
+}
 
 /// `before` 是不是以段号或 quote 的残留收尾：半截段号够长，quote 至少剩三个字母。
 fn trails(before: &str) -> bool {
     let before = before.trim_end_matches(' ');
     let word = |one: char| one.is_ascii_alphanumeric() || one == '-';
     let tail = before[before.trim_end_matches(word).len()..].to_ascii_lowercase();
-    tail.len() >= HALF_ID && tail.chars().all(of_id) || tail.len() >= 3 && "quote".contains(&tail)
+    id_tail(&tail) || tail.len() >= 3 && "quote".contains(&tail)
 }
 
 /// 同一小句里最后一个 `:sN` 或 `:sN-sM` 到哪里为止。
@@ -167,7 +173,11 @@ fn unbraced(text: &str, before: &str) -> bool {
     says_quote(text)
         && text[5..].trim_start().starts_with([':', '：'])
         && (!before.ends_with(|one: char| one.is_ascii_alphabetic())
-            || leading(text[5..].trim_start_matches(colon), of_id) >= HALF_ID
+            || {
+                let tail = text[5..].trim_start_matches(colon);
+                // 已有 quote 前缀时，段号从第一组开始就可能被截断。
+                leading(tail, of_id) >= 8
+            }
             || last_span(text).is_some())
 }
 

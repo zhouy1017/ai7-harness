@@ -50,6 +50,43 @@ pub struct Started {
     goal: Goal,
 }
 
+impl Started {
+    pub(super) fn destination(
+        &self,
+        write: &Connection,
+    ) -> Result<(DocumentKind, Channel), ServiceError> {
+        match self.goal {
+            Goal::New { kind, channel, .. } => Ok((kind, channel)),
+            Goal::Revise(_) => {
+                let (kind, channel): (String, String) = write
+                    .query_row(
+                        "SELECT kind, channel FROM documents WHERE id = ?1",
+                        [self.document.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(unreadable)?;
+                Ok((
+                    ai7_manuscript::record::named(&kind)?,
+                    ai7_manuscript::record::named(&channel)?,
+                ))
+            }
+        }
+    }
+
+    pub(super) fn book(&self) -> BookId {
+        self.book
+    }
+    pub(super) fn document(&self) -> DocumentId {
+        self.document
+    }
+    pub(super) fn task(&self) -> TaskId {
+        self.task
+    }
+    pub(super) fn from(&self) -> Option<VersionId> {
+        self.from
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Written {
     Closed,
@@ -208,7 +245,7 @@ pub fn pending(book: &Connection) -> Result<Vec<(DocumentId, TaskId, DocumentAt)
 }
 
 /// 只有任务和这一张工单都仍有效，才收结果。同一任务重复收稿时仍使用原来的版本号。
-pub fn finish(
+pub(super) fn finish(
     write: &mut Write<'_>,
     started: &Started,
     draft: &Draft,
@@ -416,6 +453,17 @@ fn freeze_edits(
             now: at,
         },
     )?;
+    if let Some(score) = super::read_score(write, head.id)? {
+        super::record_score(
+            write,
+            book,
+            document,
+            id,
+            DocumentSource::Editor,
+            &score,
+            at,
+        )?;
+    }
     write
         .execute(
             "DELETE FROM document_drafts WHERE id = ?1",
