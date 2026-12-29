@@ -28,7 +28,7 @@ pub fn run(bench: &mut Bench) {
         });
     }
 
-    bench.check(2, "快慢和内存", |bench| {
+    bench.check_timed(2, "快慢和内存", |bench| {
         let mut seen = Vec::new();
         for book in [SHORT, LONG] {
             let (portable, paragraphs) = bench.portable(book)?;

@@ -3,9 +3,10 @@
 #[cfg(target_os = "macos")]
 use std::process::Command;
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use crate::{
     app::{MIDWAY, Portable, copy_dir},
     desk::{self, Done, text, wait},
-    library,
+    idle, library,
 };
 
 const PICTURE: &str = if cfg!(windows) { "png" } else { "txt" };
@@ -29,6 +30,8 @@ pub struct Bench {
     pub dir: PathBuf,
     results: Vec<Value>,
     only: Option<String>,
+    /// 等这台电脑闲下来，还能再等多久。
+    patience: Cell<Duration>,
 }
 
 impl Bench {
@@ -38,6 +41,7 @@ impl Bench {
             dir,
             results: Vec::new(),
             only,
+            patience: Cell::new(idle::PATIENCE),
         })
     }
 
@@ -46,6 +50,20 @@ impl Bench {
         self.check_unseen(item, name, |bench| {
             desk::latin()?;
             run(bench)
+        });
+    }
+
+    /// 量时间的一项：先等这台电脑闲下来，一直不闲就记“没能验证”。当时多忙写在后面。
+    pub fn check_timed(&mut self, item: Item, name: &str, run: impl FnOnce(&Self) -> Done<String>) {
+        self.check(item, name, |bench| {
+            let mut left = bench.patience.get();
+            let calm = idle::wait(&mut left);
+            bench.patience.set(left);
+            let with = |calm: &str, said: String| format!("{said}。量之前这台电脑{calm}");
+            let calm = calm?;
+            run(bench)
+                .map(|said| with(&calm, said))
+                .map_err(|why| with(&calm, why))
         });
     }
 

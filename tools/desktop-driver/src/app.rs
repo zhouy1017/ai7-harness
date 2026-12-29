@@ -207,10 +207,14 @@ fn page_env(portable: &Portable, arguments: String) -> Vec<(&'static str, String
     env
 }
 
+/// 光标到位最多等几秒。
+const CURSOR_S: u64 = 10;
+
 pub fn check_cursor(page: &mut Page, start: (usize, usize), end: (usize, usize)) -> Done {
     let wanted = [start, end];
     let mut last = None;
-    wait("", 2, || {
+    // 百万字短段稿在忙的电脑上，光标几秒才到位。慢不慢另有按键的数来说，这里只看到没到。
+    wait("", CURSOR_S, || {
         last = page.selection().ok();
         (last == Some(wanted)).then_some(())
     })

@@ -89,6 +89,16 @@ class Service extends FakeService {
   oldVersion: Record<number, string> = {};
   /** 接下来这几次读稿件都说超时，链路还好好的。 */
   unreadable = 0;
+  /** 从第 `skip` 段起的那一页给几段，答复在路上走多久。 */
+  page: (skip: number) => { count: number; ms?: number } = () => ({
+    count: 200,
+  });
+  /** 答过一页就叫一次，用来在读到一半时动手脚。 */
+  onPage: (skip: number) => void = () => {};
+  /** 要过的正文各页从哪里起，同时最多有几页在路上。 */
+  readonly pages: number[] = [];
+  together = 0;
+  readonly #slow = new Map<string, number>();
   /** 下一次读稿件的这一部分，答好了先扣在路上，等 `arrive`。 */
   late: Part | undefined;
   #onTheWay: { id: string; frame?: Uint8Array } | undefined;
@@ -161,7 +171,10 @@ class Service extends FakeService {
         );
       }
       const all = part === "body" ? this.#of(manuscript).paragraphs : [];
-      return { total: all.length, paragraphs: all.slice(skip, skip + 200) };
+      const paragraphs = all.slice(skip, skip + this.page(skip).count);
+      const page = { total: all.length, paragraphs };
+      if (part === "body") queueMicrotask(() => this.onPage(skip));
+      return structuredClone(page);
     });
     this.on("manuscript.changes", ({ manuscript, since }) => {
       const { summary, paragraphs } = this.#of(manuscript);
@@ -454,9 +467,12 @@ class Service extends FakeService {
     await super.connect((frame) => {
       const stamped = this.#stamped(frame);
       const held = this.#onTheWay;
-      if (held && !held.frame && idOfResponse(stamped) === held.id) {
-        held.frame = stamped;
-      } else onFrame(stamped);
+      const id = idOfResponse(stamped);
+      const slow = id && this.#slow.get(id);
+      if (id) this.#slow.delete(id);
+      if (held && !held.frame && id === held.id) held.frame = stamped;
+      else if (slow) setTimeout(() => onFrame(stamped), slow);
+      else onFrame(stamped);
     }, onCloseAsked);
   }
 
@@ -478,6 +494,12 @@ class Service extends FakeService {
       if (op.name === "manuscript.paragraphs" && op.params.part === this.late) {
         this.late = undefined;
         this.#onTheWay = { id: message.id };
+      }
+      if (op.name === "manuscript.paragraphs" && op.params.part === "body") {
+        this.pages.push(op.params.skip);
+        const { ms } = this.page(op.params.skip);
+        if (ms) this.#slow.set(message.id, ms);
+        this.together = Math.max(this.together, this.#slow.size);
       }
       // 假服务给标记的读版本号总是 1，手里的版本不能让它拿去比。
       if (message.call.mode === "read" && op.name.startsWith("marks.")) {

@@ -71,6 +71,11 @@ def mismatches(budgets=BUDGETS, text=None):
             held(platform, "long.shown_growth", float(said[1]) * 1000)
     else:
         found.append("quality.md 里认不出 100 万字比 10 万字最多多用几秒")
+    # 100 万字又全是短段的单列，只有 Windows 另定过，Mac 照预算表的那一行。
+    if said := re.search(rf"100 万字又全是短段（[^）]*）的稿子单列：Windows 按键 {NUMBER} 毫秒", text):
+        held("windows", "million_short.key_p95", float(said[1]))
+    else:
+        found.append("quality.md 里认不出 100 万字短段稿的按键")
     return found
 
 
@@ -78,10 +83,11 @@ def self_test():
     assert not (wrong := mismatches()), "预算对不上：" + "；".join(wrong)
     text = QUALITY.read_text(encoding="utf-8")
     for platform, name in (("windows", "long.first"), ("mac", "long.key_p95"), ("service", "service.save"),
-                           ("mac", "long.shown_growth")):
+                           ("mac", "long.shown_growth"), ("windows", "million_short.key_p95")):
         changed = copy.deepcopy(BUDGETS)
         changed[platform]["limits"][name]["limit"] += 1
         assert any(name in one for one in mismatches(changed, text)), f"{platform} 的 {name} 改了，应当报出来"
     for old, new in (("| 3 秒 / 2.5 秒 |", "| 4 秒 / 2.5 秒 |"), ("最多多用 0.3 秒", "最多多用 0.4 秒"),
-                     ("| 按键到画出", "| 按键的事")):
+                     ("| 按键到画出", "| 按键的事"), ("Windows 按键 25 毫秒", "Windows 按键 26 毫秒"),
+                     ("的稿子单列：Windows", "的稿子：Windows")):
         assert old in text and mismatches(BUDGETS, text.replace(old, new)), f"quality.md 的“{old}”改了，应当报出来"
