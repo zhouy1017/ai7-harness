@@ -291,7 +291,7 @@ class Service extends FakeService {
   override send(frame: Uint8Array): Promise<void> {
     const text = new TextDecoder().decode(frame.subarray(4));
     const message = JSON.parse(text) as ClientMessage;
-    // 假服务给标记的读版本号总是 1，手里的版本不能让它拿去比。
+    // 标记每次都要整份，不拿手里的版本去比：有的用例直接改假服务里的标记，不推版本。
     if (message.type === "request" && message.call.mode === "read") {
       if (message.call.op.name.startsWith("marks.")) {
         message.call.known = null as never;
@@ -309,11 +309,8 @@ class Service extends FakeService {
     const { outcome } = message;
     if (outcome.status !== "read") return frame;
     const { name } = outcome.data;
-    if (name === "manuscript.changes") {
-      outcome.version = this.version("text", BOOK) as never;
-    } else if (name.startsWith("marks.")) {
-      outcome.version = this.version("marks", BOOK) as never;
-    } else return frame;
+    if (name !== "manuscript.changes") return frame;
+    outcome.version = this.version("text", BOOK) as never;
     return encodeFrame(message as never);
   }
 

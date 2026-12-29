@@ -932,6 +932,46 @@ test("批量预览过期了会换成现在的", async ({ page }) => {
   await expect(line(page, 1)).toContainText("金桂");
 });
 
+test("批量预览翻页时标记变了：从头再读，不重也不漏", async ({ page }) => {
+  await open(
+    page,
+    Array.from({ length: 60 }, (_, nth) => suggestion(nth + 1)),
+  );
+  await press(page, "全书").click();
+  await expect(card(page, "第1条建议")).toBeVisible();
+  await page.evaluate(() =>
+    window.marksService.hold("marks.page", { answered: true }),
+  );
+  await press(page, "批量接受建议").click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.marksService.calls.filter(
+            ({ op }) =>
+              op.name === "marks.page" &&
+              op.params.which.by === "matching" &&
+              op.params.which.filter.kinds.includes("suggestion"),
+          ).length,
+      ),
+    )
+    .toBe(1);
+  // 头一页已经答了、还没送到，别处拒绝了第 1 条。
+  await page.evaluate(() => {
+    const { marksService: service } = window;
+    service.marks[0]!.state = "rejected";
+    service.change("marks", "book", false);
+    service.release("marks.page");
+  });
+  const preview = rail(page).getByRole("region", { name: "批量处理" });
+  await expect(preview.getByRole("listitem")).toHaveCount(59);
+  const all = await preview.getByRole("listitem").allTextContents();
+  // 第 1 条在第 2 段。
+  expect(all.map((text) => parseInt(text.replace(/\D+/, "")))).toEqual(
+    Array.from({ length: 59 }, (_, nth) => nth + 3),
+  );
+});
+
 test("批量拒绝：先列出来，拒绝以后稿面不动", async ({ page }) => {
   await open(page, [
     suggestion(1),
