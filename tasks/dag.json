@@ -1777,6 +1777,7 @@
         "crates/ai7-docx/src/export/**",
         "crates/ai7-docx/src/import/**",
         "crates/ai7-docx/examples/word_wps.rs",
+        "crates/ai7-docx/src/model/mod.rs",
         "crates/ai7-service/src/import.rs",
         "crates/ai7-service/src/export.rs",
         "tests/fast/word_export/**",
@@ -3062,6 +3063,8 @@
         "web/src/pages/versions/**",
         "web/src/pages/library/**",
         "web/src/pages/import/unsaved.ts",
+        "web/src/pages/delivery/index.tsx",
+        "web/tests/delivery/**",
         "web/tests/shell/**",
         "web/tests/tasks/**",
         "web/tests/review/**",
@@ -3084,7 +3087,7 @@
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/import tests/data tests/shell tests/keepalive",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/import tests/data tests/shell tests/delivery tests/keepalive",
       "card_path": "tasks/cards/T-434.md",
       "status": "pending"
     },
