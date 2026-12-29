@@ -61,7 +61,7 @@ test("只画视野附近的标记，滚过去了再画那里的", async ({ page 
   await expect(line(page, 0).locator("[data-mark]")).toHaveCount(0);
 });
 
-test("没选中的标记只画线，选中的那一条才铺底；高亮本来就是底色", async ({
+test("标记照样稿：三种线型，指上去、选中了才铺底；高亮本来就是底色", async ({
   page,
 }) => {
   await open(page, [
@@ -74,23 +74,36 @@ test("没选中的标记只画线，选中的那一条才铺底；高亮本来�
     line(page, nth)
       .locator("[data-mark]")
       .evaluate((one) => {
-        const { backgroundColor, borderBottomWidth, borderBottomColor } =
-          getComputedStyle(one);
-        const clear = (color: string) => color === "rgba(0, 0, 0, 0)";
+        const { backgroundColor, cursor, ...style } = getComputedStyle(one);
         return {
-          filled: !clear(backgroundColor),
-          lined: borderBottomWidth !== "0px" && !clear(borderBottomColor),
+          filled: backgroundColor !== "rgba(0, 0, 0, 0)",
+          line:
+            style.textDecorationLine === "none"
+              ? "none"
+              : style.textDecorationStyle,
+          cursor,
         };
       });
   await expect(card(page, "第2条建议")).toBeVisible();
-  const only = { filled: false, lined: true };
-  for (const nth of [1, 2, 3]) {
-    expect(await look(nth), `第 ${nth} 段`).toEqual(only);
+  const cursor = "pointer";
+  const lines = { 1: "dashed", 2: "solid", 3: "dotted" };
+  for (const [nth, kind] of Object.entries(lines)) {
+    const mark = line(page, Number(nth)).locator("[data-mark]");
+    const plain = { filled: false, line: kind, cursor };
+    expect(await look(Number(nth)), `第 ${nth} 段`).toEqual(plain);
+    await mark.hover();
+    await expect
+      .poll(() => look(Number(nth)))
+      .toEqual({ ...plain, filled: true });
+    await line(page, 0).hover();
+    await expect.poll(() => look(Number(nth))).toEqual(plain);
   }
-  expect((await look(4)).filled).toBe(true);
+  expect(await look(4)).toMatchObject({ filled: true, line: "none" });
   await card(page, "第2条建议").click();
-  await expect.poll(() => look(2)).toEqual({ filled: true, lined: true });
-  expect(await look(1)).toEqual(only);
+  await expect
+    .poll(() => look(2))
+    .toEqual({ filled: true, line: "solid", cursor });
+  expect((await look(1)).filled).toBe(false);
 });
 
 test("全书列表只给视野内的段画底色，编辑、撤销和来回滚动后仍对准原字", async ({

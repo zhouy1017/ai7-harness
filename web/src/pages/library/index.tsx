@@ -54,17 +54,10 @@ export function LibraryPage() {
   };
   const back = (): void => go({ at: "list" });
 
-  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。
-  if (useStore(app.operations.system)?.data === "unavailable") {
-    return (
-      <div class="ai7-sheet ai7-library">
-        <WhyShut cannot="书库现在打不开，导入、新建、恢复和合并都做不了。" />
-      </div>
-    );
-  }
-
-  return (
-    <div class="ai7-sheet ai7-library">
+  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。填着的表只收起来，打得开了还在。
+  const shut = useStore(app.operations.system)?.data === "unavailable";
+  const form = (
+    <div hidden={shut}>
       {view.at === "new" && (
         <NewBook onDone={(book) => go({ at: "book", book })} onCancel={back} />
       )}
@@ -76,6 +69,20 @@ export function LibraryPage() {
           onBack={back}
         />
       )}
+    </div>
+  );
+  if (shut) {
+    return (
+      <div class="ai7-sheet ai7-library">
+        {form}
+        <WhyShut cannot="书库现在打不开，导入、新建、恢复和合并都做不了。" />
+      </div>
+    );
+  }
+
+  return (
+    <div class="ai7-sheet ai7-library">
+      {form}
       {view.at === "import" && <Into book={view.book} onBack={back} />}
       {view.at === "package" && <Package onBack={back} />}
       {view.at === "list" && (

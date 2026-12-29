@@ -1,31 +1,39 @@
-/* 稿件里的标记：平常只画线，选中的那一条才铺底；高亮本来就是底色。颜色只用主题里的变量。 */
+/*
+ * 稿件里的标记，照样稿：平常只画线，指上去、选中了才铺底；高亮本来就是底色。三种的线型不同，
+ * 分不清颜色时也认得出。颜色只用主题里的变量。
+ */
 .ai7-mark {
   --fill: var(--mark-annotation-fill);
-  border-bottom: 2px solid var(--mark-annotation);
+  border-radius: 2px;
+  text-decoration: underline 1.5px dashed var(--mark-annotation);
+  text-underline-offset: 5px;
+  cursor: pointer;
+  transition: background 120ms;
 }
 
 .ai7-mark-suggestion {
   --fill: var(--mark-suggestion-fill);
-  border-color: var(--mark-suggestion);
+  text-decoration: underline 1.5px solid var(--mark-suggestion);
 }
 
 .ai7-mark-note {
   --fill: var(--mark-note-fill);
-  border-color: var(--mark-note);
+  text-decoration: underline 2px dotted var(--mark-note);
 }
 
+.ai7-mark:hover,
 .ai7-mark.ai7-mark-current {
   background: var(--fill);
 }
 
-.ai7-mark-highlight,
-.ai7-mark-highlight.ai7-mark-current {
-  border-color: transparent;
-  background: var(--highlight-1);
+.ai7-mark-highlight {
+  --fill: var(--highlight-1);
+  background: var(--fill);
+  text-decoration: none;
 }
 
 .ai7-mark-insert {
-  border: 0;
+  text-decoration: none;
   color: var(--mark-suggestion);
   user-select: none;
 }

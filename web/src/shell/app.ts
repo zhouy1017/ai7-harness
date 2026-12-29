@@ -86,6 +86,16 @@ export interface Unstored {
   readonly route: Route;
 }
 
+/** 一页里眼前这一块要换掉了，见 `App.leavePart`。 */
+export interface Parting {
+  /** 没有没存的，或者编辑说了不要：走。 */
+  go: () => unknown;
+  /** 存一下，都存成了返回真，才走；没存成的由它自己说清。这里存不了的不给。 */
+  save?: () => Promise<boolean>;
+  /** 三个按钮上写什么。 */
+  words: { save?: string; drop: string; stay: string };
+}
+
 interface Leaving {
   sessions: ReadonlySet<Session>;
   cleared: boolean;
@@ -149,6 +159,8 @@ export class App {
   #voided = new Set<Session>();
   /** 各页登记的没存的东西，一处一份，照头一次登记的先后。 */
   readonly #unstored = new Map<object, Unstored>();
+  /** 眼前正问着要不要离开的那一块。 */
+  #parting: { notice: Notice; ask: () => void } | undefined;
   /** 各页滚到了哪里。 */
   readonly #scroll = new Map<string, number>();
   #connected = false;
@@ -175,6 +187,9 @@ export class App {
       if (this.#asked && now !== this.#asked.notice) {
         this.#asked = undefined;
         this.#forgetRefused();
+      }
+      if (this.#parting && now !== this.#parting.notice) {
+        this.#parting = undefined;
       }
       const asked = this.#leaving?.asked;
       if (!asked || now === asked) return;
@@ -456,13 +471,18 @@ export class App {
   /** 说一件没等到回话的事。眼前那条也是的，不盖掉它，让它跟在后面；一字不差、又没有事可做的不重说。 */
   #doubt(text: string, buttons: Button[] = []): Notice {
     const now = this.notice.value;
-    const same = now?.text === text && now.buttons.length === 1;
-    if (now && now.buttons === this.#unsettled && !same) {
-      this.doubts.set([now, ...this.doubts.value]);
-    }
+    if (now?.text !== text || now.buttons.length > 1) this.#setAside();
     const notice = this.#say(text, buttons);
     this.#unsettled = notice.buttons;
     return notice;
+  }
+
+  /** 眼前那条说的是没等到回话的事：挪到后面，不给新来的盖掉。 */
+  #setAside(): void {
+    const now = this.notice.value;
+    if (now && now.buttons === this.#unsettled) {
+      this.doubts.set([now, ...this.doubts.value]);
+    }
   }
 
   /** 读成了、比好了：上回说没做完的那一句收走。 */
@@ -650,6 +670,7 @@ export class App {
   tellLeft(): void {
     if (this.#saying) this.#tellUnread(this.#unread!.error);
     if (this.outage.value) this.#tellOutage();
+    this.#parting?.ask();
     this.#askAgain();
   }
 
@@ -668,9 +689,54 @@ export class App {
 
   /** 各页登记的没存的东西，说给编辑听。没有就是空的。 */
   get #aboutUnstored(): string {
-    const all = new Set([...this.#unstored.values()].map(({ what }) => what));
-    if (all.size === 0) return "";
-    return `${[...all].join("、")}还没有存好，这台电脑上没有记，关了窗口就没了。`;
+    return this.#tellUnstored([...this.#unstored.values()], "关了窗口");
+  }
+
+  #tellUnstored(all: readonly Unstored[], when: string): string {
+    if (all.length === 0) return "";
+    const which = [...new Set(all.map(({ what }) => what))].join("、");
+    return `${which}还没有存好，这台电脑上没有记，${when}就没了。`;
+  }
+
+  /**
+   * 页面里眼前这一块要换成别的，填着的会跟着拆掉：这一页登记着没存的先问，没有就直接走。
+   * 只是去别的页不用叫它，那一页收着，填的都在。
+   */
+  leavePart(page: Route, { go, save, words }: Parting): void {
+    const ask = (): void => {
+      const all = [...this.#unstored.values()].filter(
+        ({ route }) => keyOf(route) === keyOf(page),
+      );
+      // 问着的时候存好了、改回去了，问话收走，不替编辑走。
+      if (all.length === 0) return this.withdraw(this.#parting?.notice);
+      const text = this.#tellUnstored(all, "离开这里");
+      if (text === this.#parting?.notice.text) return;
+      const close = (act?: () => unknown) => () => {
+        this.withdraw(notice);
+        return act?.();
+      };
+      const notice: Notice = {
+        text,
+        buttons: [
+          ...(save
+            ? [
+                [
+                  words.save ?? "存好再回去",
+                  close(async () => (await save()) && go()),
+                ] satisfies Button,
+              ]
+            : []),
+          [words.drop, close(go)],
+          [words.stay, close()],
+        ],
+      };
+      if (!this.#parting) this.#setAside();
+      this.#parting = { notice, ask };
+      this.notice.set(notice);
+    };
+    this.#parting = undefined;
+    ask();
+    if (!this.#parting) go();
   }
 
   /** 还有字没保存、有一步没做成的那几本。 */
