@@ -812,8 +812,7 @@ for (const late of [false, true]) {
     await page.waitForTimeout(300);
     // 回执没取到以前，角上不说，也就没有“知道了”能把它收走。
     await expect(button(page, "知道了")).toHaveCount(0);
-    await expect(button(page, "正在导进来…")).toBeDisabled();
-    await expect(title).toBeDisabled();
+    await expectLocked(page);
     await page.evaluate(() => window.fake.release("system.status"));
     await expect(page.getByText("导进来了", { exact: true })).toBeVisible();
     expect(await calls(page, "import.confirm")).toHaveLength(0);
@@ -824,66 +823,119 @@ for (const late of [false, true]) {
   });
 }
 
-for (const same of [true, false]) {
-  test(`正在导的时候刷新，导成了、回执已经被服务挤掉，导成的${same ? "就是这一份：说清已经在书库里，能另导一本" : "是另一份：这一份照样能确认"}`, async ({
-    page,
-  }) => {
-    await reloadWithPreview(page, true);
-    await expect(chapters(page)).toHaveCount(2);
-    const before = (await calls(page, "import.chapters")).length;
-    await page.evaluate((same) => {
-      const { fake } = window;
-      const there = {
-        items: [0, 2].map((paragraph) => ({
-          paragraph,
-          title: `第${paragraph}章`,
-          paragraphs: 2,
-          characters: 10,
-          styled: true,
-        })),
-        unreadable: [],
-        next: null,
-      };
-      fake.on("import.chapters", ({ import: id }) => {
-        if (same && id === "i-1") {
-          throw window.failure({
-            code: "NOT_FOUND",
-            reason: { kind: "import" },
-          });
-        }
-        return there;
-      });
-      // 头一次去问没问成，还得接着问，这时先不放开。
-      fake.timeouts.set("import.chapters", 1);
-      fake.hold("system.status");
-      fake.operation("op-2", {
-        status: { state: "ended", end: { result: "succeeded" } },
-      });
-      fake.evict("op-2");
-    }, same);
-    await expect(button(page, "正在导进来…")).toBeDisabled();
-    await page.evaluate(() => window.fake.release("system.status"));
-    await expect(page.getByText("稿件已经导进来了，在书库里。")).toBeVisible();
-    await expect
-      .poll(async () => (await calls(page, "import.chapters")).length)
-      .toBe(before + 1);
-    await expect(button(page, "正在导进来…")).toBeDisabled();
-    if (same) {
-      await expect(button(page, "选择文件")).toBeVisible();
-      await expect(page.getByText("刷新前.docx")).toHaveCount(0);
-      await expect(
-        page.getByText("稿件已经导进来了，在书库里。"),
-      ).toBeVisible();
-      await button(page, "选择文件").click();
-    }
-    await expect(button(page, "确认导入")).toBeEnabled();
-    await expect(button(page, "取消")).toBeEnabled();
-    expect(await calls(page, "import.confirm")).toHaveLength(0);
-    // 收掉角上那句，也不再锁上。
-    await button(page, "知道了").click();
-    await expect(button(page, "确认导入")).toBeEnabled();
-  });
+const MAYBE = "说不定已经导进来了。先到书库里看看";
+
+/**
+ * 正在导的时候刷新，后来导成了，可服务已经把那一条挤掉，取不到回执；头一次去问手里这份还在不在超时，
+ * 再问的那次扣着。`same` 是导成的就是手里这一份，服务里已经没有它了。
+ */
+async function loseReceipt(page: Page, same: boolean): Promise<void> {
+  await reloadWithPreview(page, true);
+  await expect(chapters(page)).toHaveCount(2);
+  const asked = async () => (await calls(page, "import.chapters")).length;
+  const before = await asked();
+  await page.evaluate((same) => {
+    const { fake } = window;
+    const there = {
+      items: [0, 2].map((paragraph) => ({
+        paragraph,
+        title: `第${paragraph}章`,
+        paragraphs: 2,
+        characters: 10,
+        styled: true,
+      })),
+      unreadable: [],
+      next: null,
+    };
+    fake.on("import.chapters", ({ import: id }) => {
+      if (same && id === "i-1") {
+        throw window.failure({
+          code: "NOT_FOUND",
+          reason: { kind: "import" },
+        });
+      }
+      return there;
+    });
+    fake.timeouts.set("import.chapters", 1);
+    fake.operation("op-2", {
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    fake.evict("op-2");
+  }, same);
+  await expect.poll(asked).toBe(before + 1);
+  await page.evaluate(() => window.fake.hold("import.chapters"));
+  await expect.poll(asked).toBe(before + 2);
 }
+
+/** 没问准以前：不能改，也不能确认。 */
+async function expectLocked(page: Page): Promise<void> {
+  await expect(
+    page.getByRole("button", { name: /^(正在核对导进去没有|正在导进来)…$/ }),
+  ).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "书名" })).toBeDisabled();
+}
+
+for (const same of [true, false]) {
+  for (const heard of [true, false]) {
+    test(`正在导的时候刷新，回执被挤掉${heard ? "、没问准就点了“知道了”" : ""}，导成的${same ? "就是这一份：回去选文件，说清先看书库，能另导一本" : "是另一份：这一份照样能确认"}`, async ({
+      page,
+    }) => {
+      await loseReceipt(page, same);
+      const done = page.getByText("稿件已经导进来了，在书库里。");
+      await expect(done).toBeVisible();
+      await expectLocked(page);
+      if (heard) {
+        await button(page, "知道了").click();
+        await expect(done).toHaveCount(0);
+        await page.waitForTimeout(200);
+        await expectLocked(page);
+      }
+      await page.evaluate(() => window.fake.release("import.chapters"));
+      if (same) {
+        await expect(page.getByText(MAYBE)).toBeVisible();
+        await expect(page.getByText("刷新前.docx")).toHaveCount(0);
+        await button(page, "选择文件").click();
+      } else {
+        await expect(page.getByText("刷新前.docx")).toBeVisible();
+      }
+      await expect(button(page, "确认导入")).toBeEnabled();
+      await expect(button(page, "取消")).toBeEnabled();
+      await expect(page.getByText(MAYBE)).toHaveCount(same ? 1 : 0);
+      expect(await calls(page, "import.confirm")).toHaveLength(0);
+    });
+  }
+}
+
+test("正在导的时候刷新，回执被挤掉，没问准就又断开：接上以后照样先问，问准以前不放开", async ({
+  page,
+}) => {
+  await loseReceipt(page, true);
+  await page.evaluate(() => window.fake.hold("system.status"));
+  await restartService(page);
+  await page.waitForTimeout(300);
+  await expectLocked(page);
+  await page.evaluate(() => {
+    window.fake.release("import.chapters");
+    window.fake.release("system.status");
+  });
+  await expect(page.getByText(MAYBE)).toBeVisible();
+  await expect(button(page, "选择文件")).toBeVisible();
+  expect(await calls(page, "import.confirm")).toHaveLength(0);
+});
+
+test("刷新以前点过确认，没等问准就取消：说清可能已经导进去，旧的那份不再翻出来", async ({
+  page,
+}) => {
+  await loseReceipt(page, true);
+  await button(page, "知道了").click();
+  await button(page, "取消").click();
+  await expect(page.getByText(MAYBE)).toBeVisible();
+  await expect(button(page, "选择文件")).toBeVisible();
+  await page.evaluate(() => window.fake.release("import.chapters"));
+  await page.waitForTimeout(200);
+  await expect(page.getByText("刷新前.docx")).toHaveCount(0);
+  expect(await calls(page, "import.confirm")).toHaveLength(0);
+});
 
 test("正在导的时候刷新，导成的是另一份：这一份照样能改、能确认", async ({
   page,

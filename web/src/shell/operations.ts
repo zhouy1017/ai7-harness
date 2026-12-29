@@ -14,6 +14,11 @@ export interface Shown extends OperationReport {
   late: boolean;
   /** 结束了，可服务只留最近几件的结果，这一件的已经不在了，再也取不到。 */
   lost?: boolean;
+  /**
+   * 外框替那一页办好、刚交过来的结果，不是刷新以前的。`result` 后来可能换成状态里补来的另一份，
+   * 要比一比才知道是不是它。
+   */
+  handed?: ActData | undefined;
   /** 最近一次有动静，`performance.now()`。 */
   movedAt: number;
 }
@@ -144,7 +149,7 @@ export class Operations {
     this.all.set(
       this.all.value.map((one) =>
         one.operation.kind.name === result.name && isLive(one)
-          ? { ...one, result, late: true }
+          ? { ...one, result, late: true, handed: result }
           : one,
       ),
     );
@@ -177,6 +182,7 @@ export class Operations {
     // 状态是另一路回来的，可能比刚收到的通知还旧。
     const moved = !before || !status || isNewer(operation, before.operation);
     const shown: Shown = {
+      handed: before?.handed,
       operation: moved ? operation : before.operation,
       result: status?.result ?? before?.result ?? null,
       late: before?.late || !!status?.first,

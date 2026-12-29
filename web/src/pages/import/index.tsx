@@ -19,10 +19,15 @@ import { itemLine } from "./words";
 /** 手里这一份还在不在没问成，隔多久再问。 */
 const AGAIN_MS = 1000;
 
+/** 刷新前的那一份，服务里已经没有了，或者编辑没等问准就不看了。 */
+const UNSURE =
+  "刷新以前看的那份稿件，说不定已经导进来了。先到书库里看看有没有它，没有再选一次文件。";
+
 type Step =
   | { at: "choose" }
   | { at: "reading"; import: ImportId }
-  | { at: "preview"; preview: ImportPreview }
+  /** `unsure` 是页面刷新以前读的，那时说不定已经点过确认。问过服务它还在，才让改、让确认。 */
+  | { at: "preview"; preview: ImportPreview; unsure?: boolean }
   | { at: "done"; receipt: ImportReceipt };
 
 /** 不带 `into` 是导成一本新书；带着是把稿件导进这本已经建好、还没有内容的书。 */
@@ -49,7 +54,10 @@ export function ImportPage({
 
   // 页面刷新以后，读文件和导入的回话没人收，从长操作里取。
   const late = operations.filter((one) => one.late && one.result);
-  const receipts = late.flatMap(({ operation, result }) =>
+  const unsure = step.at === "preview" && !!step.unsure;
+  // 中间重新接上过的，那次确认就不再标成刷新前的了。说不准的那一份，有回执就认。
+  const answered = unsure ? operations : late;
+  const receipts = answered.flatMap(({ operation, result }) =>
     result?.name === "import.confirm" &&
     (!into || result.value.book === into.id)
       ? [{ id: operation.id, receipt: result.value }]
@@ -58,12 +66,21 @@ export function ImportPage({
   // 稿次号就是导入号：预览和回执是不是同一份，照它认。
   const isOf = (receipt: ImportReceipt, id: ImportId): boolean =>
     String(receipt.round) === String(id);
-  const opened = late.flatMap(({ result }) =>
+  const opened = late.flatMap(({ result, handed }) =>
     result?.name === "import.open" &&
     !dropped.current.has(result.value.import) &&
     !receipts.some(({ receipt }) => isOf(receipt, result.value.import)) &&
     (!into || mine.current.has(result.value.import))
-      ? [result.value]
+      ? [
+          {
+            preview: result.value,
+            // 拖进来刚读好的，这一页还没有确认过。
+            unsure: !(
+              handed?.name === "import.open" &&
+              handed.value.import === result.value.import
+            ),
+          },
+        ]
       : [],
   )[0];
   /** 刷新前读的那一份还没读好，或者读好了、结果还没取到。 */
@@ -87,43 +104,55 @@ export function ImportPage({
       app.operations.dismiss(finished.id);
       done(finished.receipt);
     } else if (opened && step.at === "choose") {
-      setStep({ at: "preview", preview: opened });
+      setStep({ at: "preview", ...opened });
     }
-  }, [finished?.id, opened?.import, step.at]);
+  }, [finished?.id, opened?.preview.import, step.at]);
 
-  // 刷新前确认的一份导成了，可回执已经取不到，不知道是不是手里这一份。去问服务：导成的那一份预览
-  // 当场就没了，还在的就是另一份。
-  const lost = operations.filter(
-    ({ operation: { kind, status }, lost }) =>
-      lost &&
-      kind.name === "import.confirm" &&
-      status.state === "ended" &&
-      status.end.result === "succeeded",
+  /** 有一份正在导。 */
+  const going = operations.some(
+    ({ operation: { kind, status } }) =>
+      kind.name === "import.confirm" && status.state !== "ended",
   );
-  const held = step.at === "preview" ? step.preview.import : undefined;
-  const doubt =
-    held && lost.length > 0
-      ? [held, ...lost.map(({ operation }) => operation.id)].join(" ")
+  /** 刷新前确认的一份导成了，回执还没取到。取不到了的不等。 */
+  const owed =
+    unsure &&
+    operations.some(
+      ({ operation: { kind, status }, late, result, lost }) =>
+        kind.name === "import.confirm" &&
+        status.state === "ended" &&
+        status.end.result === "succeeded" &&
+        late &&
+        !result &&
+        !lost,
+    );
+  // 刷新前的那一份，照服务里还有没有它来定，不照外框记着的那次确认：那一条会被收起来，重新接上也会清掉。
+  // 导成了的，服务当场就把预览丢了；正在导的、还没说准在做什么的，先等。
+  const link = useStore(app.link);
+  const judged = useStore(app.operations.judged);
+  const asked =
+    step.at === "preview" && unsure && !finished && !going && !owed
+      ? step.preview.import
       : undefined;
-  /** 问过了，手里这一份还在。 */
-  const [cleared, setCleared] = useState<string>();
+  const ask = link.state === "ready" && judged ? asked : undefined;
   useEffect(() => {
-    if (!held || !doubt || doubt === cleared) return;
+    if (!ask) return;
     let left = false;
     let soon: ReturnType<typeof setTimeout> | undefined;
     const look = async (): Promise<void> => {
       try {
-        const params = { import: held, after: null };
+        const params = { import: ask, after: null };
         await app.client.read({ name: "import.chapters", params });
-        if (!left) setCleared(doubt);
+        if (left) return;
+        setStep((now) =>
+          now.at === "preview" && now.preview.import === ask
+            ? { at: "preview", preview: now.preview }
+            : now,
+        );
       } catch (caught) {
         if (left) return;
         const { error } = toFailure(caught);
         if (error.code === "NOT_FOUND" && error.reason.kind === "import") {
-          // 就是这一份，已经在书库里了，角上在说。
-          dropped.current.add(held);
-          forget(held);
-          setStep({ at: "choose" });
+          gone(ask, caught);
         } else {
           soon = setTimeout(() => void look(), AGAIN_MS);
         }
@@ -134,7 +163,16 @@ export function ImportPage({
       left = true;
       clearTimeout(soon);
     };
-  }, [doubt]);
+  }, [ask]);
+
+  /** 服务里没有这一份了。刷新前的说不准导进来没有，请编辑先去看。 */
+  const gone = (id: ImportId, caught: unknown): void => {
+    dropped.current.add(id);
+    forget(id);
+    if (unsure) app.tell(UNSURE);
+    else app.fail(caught);
+    setStep({ at: "choose" });
+  };
 
   const done = (receipt: ImportReceipt): void => {
     const used = [String(receipt.round) as ImportId];
@@ -222,19 +260,8 @@ export function ImportPage({
         key={step.preview.import}
         first={step.preview}
         into={into}
-        importing={
-          !!finished ||
-          (!!doubt && doubt !== cleared) ||
-          // 办成了、回执还没取到的也算：说不定就是这一份，这时不能再确认一次。
-          operations.some(
-            ({ operation: { kind, status }, late, result, lost }) =>
-              kind.name === "import.confirm" &&
-              (status.state !== "ended" ||
-                (late &&
-                  !result &&
-                  !lost &&
-                  status.end.result === "succeeded")),
-          )
+        waiting={
+          finished || going ? "importing" : unsure ? "checking" : undefined
         }
         onOtherBook={
           onOtherBook &&
@@ -243,12 +270,12 @@ export function ImportPage({
             onOtherBook();
           })
         }
-        onCancel={() => drop(step.preview.import)}
-        onDone={done}
-        onGone={() => {
-          forget(step.preview.import);
-          setStep({ at: "choose" });
+        onCancel={() => {
+          drop(step.preview.import);
+          if (unsure) app.tell(UNSURE);
         }}
+        onDone={done}
+        onGone={(caught) => gone(step.preview.import, caught)}
       />
     );
   }
