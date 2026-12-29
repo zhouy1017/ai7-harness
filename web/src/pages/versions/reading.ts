@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Cursor } from "../../generated/Cursor";
 import type { Page } from "../../generated/Page";
 import type { ServiceError } from "../../generated/ServiceError";
@@ -12,37 +12,64 @@ export interface Whole<Item> {
   unreadable: number;
 }
 
+/** 后面的几页读到哪里了。`of` 是哪一份头一页的后面。 */
+interface Progress<Item> {
+  of: Page<Item>;
+  items: Item[];
+  unreadable: number;
+  next: Cursor | null;
+}
+
 /**
- * 头一页跟着缓存走，后面的接着读完，拼成一整份；头一页换了就从头来。读完以前是空的。
+ * 头一页跟着缓存走，后面的接着读完，拼成一整份；头一页换了就从头来。头一回读完以前是空的。
  * 只给版本、稿次、各章变了多少这样短的清单用。
+ *
+ * `key` 是哪一份清单，给了的，重读时先摆着上一次读到的，不变空。`error` 是这一回没读成的原因，
+ * 手里摆着旧的也说；`again` 交给 `ReadFailed`：后面的哪一页没读成，就从那一页接着读。
  */
 export function useWhole<Item>(
   first: Reading<Page<Item>>,
   read: (
     after: Cursor,
   ) => Promise<{ value: Page<Item>; version: unknown } | undefined>,
-): { whole: Whole<Item> | undefined; error: ServiceError | undefined } {
+  key?: string,
+): {
+  whole: Whole<Item> | undefined;
+  error: ServiceError | undefined;
+  again: (() => void) | undefined;
+} {
   const { value, version, error } = first;
   const [rest, setRest] = useState<{
     of?: unknown;
     whole?: Whole<Item>;
     error?: ServiceError;
   }>({});
+  const [turn, setTurn] = useState(0);
+  const progress = useRef<Progress<Item>>(undefined);
+  const last = useRef<{ key: string; whole: Whole<Item> }>(undefined);
   useEffect(() => {
     if (!value?.next) return;
     let current = true;
-    const items = [...value.items];
-    let unreadable = value.unreadable.length;
+    if (progress.current?.of !== value) {
+      progress.current = {
+        of: value,
+        items: [...value.items],
+        unreadable: value.unreadable.length,
+        next: value.next,
+      };
+    }
+    const so = progress.current;
     const readOn = async () => {
-      for (let { next } = value; next && current;) {
-        const page = await read(next);
+      while (so.next) {
+        const page = await read(so.next);
         // 读到一半变了：头一页会跟着换，那时再从头来。
-        if (page?.version !== version) return;
-        items.push(...page!.value.items);
-        unreadable += page!.value.unreadable.length;
-        next = page!.value.next;
+        if (!current || page?.version !== version) return;
+        so.items.push(...page!.value.items);
+        so.unreadable += page!.value.unreadable.length;
+        so.next = page!.value.next;
       }
-      if (current) setRest({ of: value, whole: { items, unreadable } });
+      const { items, unreadable } = so;
+      setRest({ of: value, whole: { items, unreadable } });
     };
     readOn().catch((caught) => {
       if (current) setRest({ of: value, error: toFailure(caught).error });
@@ -50,16 +77,26 @@ export function useWhole<Item>(
     return () => {
       current = false;
     };
-  }, [value]);
-  if (!value) return { whole: undefined, error };
-  if (!value.next) {
+  }, [value, turn]);
+
+  const later = value?.next && rest.of === value ? rest : {};
+  let whole = later.whole;
+  if (value && !value.next) {
     const { items, unreadable } = value;
-    return {
-      whole: { items, unreadable: unreadable.length },
-      error: undefined,
-    };
+    whole = { items, unreadable: unreadable.length };
   }
-  return rest.of === value
-    ? { whole: rest.whole, error: rest.error }
-    : { whole: undefined, error: undefined };
+  if (key !== undefined) {
+    if (whole) last.current = { key, whole };
+    else if (last.current?.key === key) whole = last.current.whole;
+  }
+  const readOn = (): void => {
+    setRest({});
+    setTurn((now) => now + 1);
+  };
+  return {
+    whole,
+    error: error ?? later.error,
+    // 头一页没读成的，照平常那样重读。
+    again: !error && later.error ? readOn : undefined,
+  };
 }

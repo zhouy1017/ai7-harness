@@ -1,116 +1,70 @@
 // 一本书的书目：看和改书名、书号、书系、谁担任什么；删掉。新建一本书用的是同一张表。
+// 这里只管画。填着的和交出去的都在 `desk.ts`，这一页拆掉了也还在。
 
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect } from "preact/hooks";
 import type { BookDetail } from "../../generated/BookDetail";
-import type { BookId } from "../../generated/BookId";
 import type { BookInfo } from "../../generated/BookInfo";
 import type { BookPerson } from "../../generated/BookPerson";
-import type { DataVersion } from "../../generated/DataVersion";
-import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
-import { useApp, useRead } from "../../shell/context";
+import { useApp, useKept, useRead } from "../../shell/context";
+import type { Held } from "../../shell/held";
 import { ReadFailed } from "../../shell/pieces";
-import { ServiceFailure } from "../../transport/frame";
-import { toFailure } from "../../transport/host";
+import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
+import {
+  type Adding,
+  asDraft,
+  type BookForm,
+  type Draft,
+  type NewForm,
+  NOBODY,
+  NOTHING,
+  type Named,
+} from "./desk";
 import { Pages } from "./list";
-import { useSureWrite } from "./sureWrite";
-import { useTold } from "./told";
+import type { Seen } from "./sheet";
 import { ROLES, STAGES } from "./words";
 
-interface Draft {
-  info: BookInfo;
-  people: BookPerson[];
-}
-
-const NOTHING: Draft = {
-  info: {
-    title: "",
-    number: null,
-    series: null,
-    volume: null,
-    stage: null,
-  },
-  people: [],
+/** 离开眼前这一块以前，几个按钮上写什么，见 `App.leavePart`。 */
+const BACK = {
+  save: "存好再回去",
+  drop: "不要了，回书库",
+  stay: "先不回去",
+};
+const TO_IMPORT = {
+  save: "存好再去导入",
+  drop: "不要了，去导入",
+  stay: "先不去",
 };
 
 export function NewBook({
-  onDone,
+  form,
   onCancel,
 }: {
-  onDone: (book: BookId) => void;
+  form: NewForm;
   onCancel: () => void;
 }) {
-  const app = useApp();
-  // 编号一开始就定下，没办成再点一次也不会多出一本。
-  const [ids] = useState(() => ({
-    book: randomId<BookId>(),
-    manuscript: randomId<ManuscriptId>(),
-  }));
-  const [draft, setDraft] = useState(NOTHING);
-  const [busy, setBusy] = useState(false);
-  /** 上一次没建成时说的话。建成了、不建了都要收走。 */
-  const told = useTold();
-
-  /** 说不准建成了没有的：只读一下有没有这本书，不替编辑建。 */
-  const check = async (unsure: unknown, title: string): Promise<void> => {
-    try {
-      const params = { book: ids.book };
-      await app.client.read({ name: "library.book", params });
-      if (told.gone) return;
-      app.cache.changed("catalog");
-      app.go({ page: "library" });
-      onDone(ids.book);
-    } catch (caught) {
-      if (told.gone) return;
-      if (toFailure(caught).error.code !== "NOT_FOUND") {
-        // 这次没查成，头一次的事还是不知道。
-        const again = () => check(unsure, title);
-        told.notice = app.fail(unsure, { check_status: again });
-        return;
-      }
-      told.notice = {
-        text: `《${title}》没有建成，可以再建一次。`,
-        buttons: [["知道了", () => app.notice.set(undefined)]],
-      };
-      app.notice.set(told.notice);
-    }
-  };
-
-  const create = async (): Promise<void> => {
-    setBusy(true);
-    const title = draft.info.title.trim();
-    try {
-      const params = { ...ids, ...draft };
-      await app.client.act({ name: "library.create_book", params });
-      app.cache.changed("catalog");
-      app.withdraw(told.notice);
-      onDone(ids.book);
-    } catch (caught) {
-      if (told.gone) app.fail(caught);
-      else {
-        const check_status = () => check(caught, title);
-        told.notice = app.fail(caught, { retry: create, check_status });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  const draft = useStore(form.draft)?.typed ?? NOTHING;
+  const busy = useStore(form.busy);
   return (
     <>
       <h2>新建一本书</h2>
-      <Fields draft={draft} onChange={setDraft} />
+      <Fields
+        draft={draft}
+        onChange={(next) => form.draft.type(next)}
+        adding={form.adding}
+      />
       <p>
         <button
           type="button"
           class="primary"
           disabled={busy || !draft.info.title.trim()}
-          onClick={() => void create()}
+          onClick={() => void form.build()}
         >
           建这本书
         </button>{" "}
-        <button type="button" onClick={onCancel}>
+        <button type="button" onClick={() => form.leave(BACK, onCancel)}>
           不建了
         </button>
       </p>
@@ -119,171 +73,62 @@ export function NewBook({
 }
 
 export function Book({
-  book,
+  form,
   onImport,
   onBack,
 }: {
-  book: BookId;
+  form: BookForm;
   onImport: () => void;
   onBack: () => void;
 }) {
   const app = useApp();
+  const { book } = form;
   const op = { name: "library.book", params: { book } } as const;
-  const { value, version, error } = useRead(op);
-  /** 改过还没存的。`base` 是开始改时看到的那一版。 */
-  const [edited, setEdited] = useState<
-    Draft & { base: DataVersion; seen: Draft }
-  >();
-  /** 存的时候发现别处改过的几栏。 */
-  const [moved, setMoved] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const sure = useSureWrite();
-  /** “查一下结果”回来时，编辑可能又改过了。 */
-  const latest = useRef(edited);
-  latest.current = edited;
+  const { value, version, epoch, error } = useKept(op);
+  const edited = useStore(form.edited);
+  const renaming = useStore(form.renaming);
+  const said = useStore(form.said);
+  const busy = useStore(form.busy);
+  const removing = useStore(form.removing);
+  const nameSaid = useStore(form.nameSaid);
+  useLayoutEffect(() => {
+    if (value) form.follow({ value, version, epoch });
+  }, [value, version, epoch]);
 
   if (!value) {
+    // 读不出来的，存也存不了，只问要不要。
+    const { save: _, ...words } = BACK;
     return (
       <>
-        <button type="button" onClick={onBack}>
+        <button type="button" onClick={() => form.leave(words, onBack)}>
           返回书库
         </button>
         {error ? <ReadFailed op={op} error={error} /> : <p>正在打开…</p>}
       </>
     );
   }
-  const draft = edited ?? asDraft(value);
-  const change = (next: Draft): void =>
-    setEdited({
-      ...next,
-      base: edited?.base ?? version!,
-      seen: edited?.seen ?? asDraft(value),
-    });
-  const drop = (): void => {
-    setEdited(undefined);
-    setMoved(undefined);
-  };
-
-  /** 书名这些改了以后，打开着的那一页也要换上新的。 */
-  const refreshOpen = async (): Promise<void> => {
-    app.cache.changed("catalog");
-    const session = app.session(book);
-    if (!session) return;
-    const found = await app.client.read(op);
-    if (found) session.book.set(found.value.summary);
-  };
-
-  const write = async (mine: NonNullable<typeof edited>): Promise<void> => {
-    const { base, info, people } = mine;
-    const params = { base, book, info, people };
-    await sure.write(
-      { name: "library.change_book", params },
-      {
-        done: async () => {
-          // 存的这一份以后又改过的留着，拿刚存的当底接着比。
-          const saved = JSON.stringify([info, people]);
-          setEdited((now) =>
-            now && JSON.stringify([now.info, now.people]) !== saved
-              ? { ...now, seen: { info, people } }
-              : undefined,
-          );
-          setMoved(undefined);
-          await refreshOpen();
-        },
-        failed: async (caught) => {
-          if (
-            caught instanceof ServiceFailure &&
-            caught.error.code === "EDIT_STALE"
-          ) {
-            const now = latest.current ?? mine;
-            await rebase(now).catch((again) => app.fail(again));
-          } else app.fail(caught);
-        },
-        unsure:
-          "离开以前存的那次修改，还不知道存上了没有。看看书目，没存上就再改一次。",
-      },
-    );
-  };
-
-  /**
-   * 书目在别处变了（多半是后台刚数完字数）：编辑填的留着，没动过的栏换成新的。
-   * 表里的栏一样都没变的，照着新的一版直接再存。
-   */
-  const rebase = async (mine: NonNullable<typeof edited>): Promise<void> => {
-    const fresh = await app.client.read(op);
-    if (!fresh) return;
-    app.cache.check(op);
-    const now = asDraft(fresh.value);
-    const changed: string[] = [];
-    const keep = <Value,>(
-      name: string,
-      seen: Value,
-      typed: Value,
-      there: Value,
-    ): Value => {
-      if (JSON.stringify(seen) === JSON.stringify(there)) return typed;
-      changed.push(name);
-      return JSON.stringify(seen) === JSON.stringify(typed) ? there : typed;
-    };
-    const info = { ...mine.info };
-    for (const key of Object.keys(FIELDS) as (keyof BookInfo)[]) {
-      Object.assign(info, {
-        [key]: keep(
-          FIELDS[key],
-          mine.seen.info[key],
-          mine.info[key],
-          now.info[key],
-        ),
-      });
-    }
-    const people = keep(
-      "作者、责编和其他人",
-      mine.seen.people,
-      mine.people,
-      now.people,
-    );
-    const next = { info, people, base: fresh.version, seen: now };
-    setEdited(next);
-    if (changed.length === 0) await write(next);
-    else setMoved(changed.join("、"));
-  };
-
-  const save = async (): Promise<void> => {
-    if (!edited) return;
-    setBusy(true);
-    setMoved(undefined);
-    try {
-      await write(edited);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const rename = async (person: PersonId, name: string): Promise<void> => {
-    const params = { base: version!, person, name };
-    await sure.write(
-      { name: "library.rename_person", params },
-      {
-        done: refreshOpen,
-        failed: (caught) =>
-          app.fail(caught, { refresh_compare: () => app.cache.check(op) }),
-        unsure:
-          "离开以前改的人名，还不知道改成了没有。看看书目，没改成就再改一次。",
-      },
-    );
-  };
-
+  const there = { value, version, epoch };
+  const draft = edited?.typed ?? asDraft(value);
+  const named = renaming?.typed;
+  /** 正改着名的那个人已经不在名单里了。同名的不是他，不能套过去。 */
+  const gone =
+    !!named && !value.people.some(({ person }) => person === named.id);
   const { paragraphs } = value.summary;
+  const { title } = value.summary.info;
   return (
     <>
-      <button type="button" onClick={onBack}>
+      <button type="button" onClick={() => form.leave(BACK, onBack)}>
         返回书库
       </button>
-      <h2>《{value.summary.info.title}》</h2>
+      <h2>《{title}》</h2>
       {paragraphs === 0 ? (
         <p>
           这本书还没有稿件。{" "}
-          <button type="button" class="primary" onClick={onImport}>
+          <button
+            type="button"
+            class="primary"
+            onClick={() => form.leave(TO_IMPORT, onImport)}
+          >
             导入稿件
           </button>
         </p>
@@ -306,74 +151,85 @@ export function Book({
       )}
       <Fields
         draft={draft}
-        onChange={change}
-        {...(edited ? {} : { onRename: rename })}
+        onChange={(next) => form.change(next, there)}
+        adding={form.adding}
+        off={!!removing}
+        rename={{
+          now: gone ? undefined : named,
+          said: nameSaid,
+          start: (one) => form.startName(one, there),
+          type: (name) => form.typeName(name),
+          stop: form.keepName,
+          off: edited || gone ? "edited" : busy ? "busy" : undefined,
+          go: () => void form.rename(),
+        }}
       />
-      {moved && (
+      {gone && (
+        <div class="ai7-attention">
+          <p>
+            {renaming!.from.value.name}
+            已经不在名单里了。你填的新名字存不进去，要留着就先复制下来。名单里有同名的也不是同一个人，要改就先点“不要这个名字”，再给他改。
+          </p>
+          <input aria-label="新名字" readOnly value={named.name} />{" "}
+          <button type="button" onClick={form.keepName}>
+            不要这个名字
+          </button>
+        </div>
+      )}
+      {said && (
         <p class="ai7-attention" role="status">
-          这几栏在别处变过：{moved}
-          。你填的还在，没动过的栏换成了新的。看一下，再点“存好修改”。
+          {said}
         </p>
       )}
       <p>
         <button
           type="button"
-          disabled={!edited || busy || !draft.info.title.trim()}
-          onClick={() => void save()}
+          disabled={!edited || busy || !!removing || !draft.info.title.trim()}
+          onClick={() => void form.store()}
         >
           存好修改
         </button>{" "}
         {edited && (
-          <button
-            type="button"
-            onClick={() => {
-              sure.forget();
-              drop();
-            }}
-          >
+          <button type="button" disabled={!!removing} onClick={form.giveUp}>
             放弃修改
           </button>
         )}
       </p>
-      <Remove
-        book={book}
-        title={value.summary.info.title}
-        version={version!}
-        onRemoved={onBack}
-      />
+      <Remove form={form} there={there} />
     </>
   );
 }
 
-const FIELDS: Record<keyof BookInfo, string> = {
-  title: "书名",
-  number: "本社书号",
-  series: "书系",
-  volume: "第几册",
-  stage: "阶段",
-};
-
-const asDraft = ({ summary, people }: BookDetail): Draft => ({
-  info: summary.info,
-  people,
-});
-
 function Fields({
   draft,
   onChange,
-  onRename,
+  adding,
+  off = false,
+  rename,
 }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
-  /** 能改人名时给。有没存的修改时先不给，免得两样搅在一起。 */
-  onRename?: (person: PersonId, name: string) => Promise<void>;
+  adding: Held<Adding>;
+  /** 整张表现在填不了。 */
+  off?: boolean;
+  /** 能改人名时给。`off` 是现在改不了：有没存的修改，免得两样搅在一起；或者正在存。 */
+  rename?: {
+    now: Named | undefined;
+    /** 框下面要说的一句。 */
+    said: string | undefined;
+    start: (one: BookPerson) => void;
+    type: (name: string) => void;
+    stop: () => void;
+    off: "edited" | "busy" | undefined;
+    go: () => void;
+  };
 }) {
   const { info, people } = draft;
   const set = (change: Partial<BookInfo>): void =>
     onChange({ ...draft, info: { ...info, ...change } });
-  const [renaming, setRenaming] = useState<{ id: PersonId; name: string }>();
+  const renaming = rename?.now;
   return (
-    <div class="ai7-fields">
+    <fieldset class="ai7-fields" disabled={off}>
       <label>
         书名
         <input
@@ -453,31 +309,29 @@ function Fields({
         {people.map((one) => (
           <li key={`${one.role}-${one.person}`}>
             <span>{ROLES[one.role]}</span>
-            {renaming?.id === one.person ? (
+            {rename && renaming?.id === one.person ? (
               <>
                 <input
                   aria-label="新名字"
                   value={renaming.name}
-                  onInput={(event) =>
-                    setRenaming({
-                      id: one.person,
-                      name: event.currentTarget.value,
-                    })
-                  }
+                  onInput={(event) => rename.type(event.currentTarget.value)}
                 />
                 <button
                   type="button"
-                  disabled={!renaming.name.trim()}
-                  onClick={async () => {
-                    await onRename?.(one.person, renaming.name.trim());
-                    setRenaming(undefined);
-                  }}
+                  disabled={!!rename.off || !renaming.name.trim()}
+                  onClick={rename.go}
                 >
                   改名
                 </button>
-                <button type="button" onClick={() => setRenaming(undefined)}>
+                <button type="button" onClick={rename.stop}>
                   不改了
                 </button>
+                {rename.said && (
+                  <small class="ai7-attention">{rename.said}</small>
+                )}
+                {rename.off === "edited" && (
+                  <small>先把上面改的存好，再改名字。</small>
+                )}
                 <small>
                   这个人参与的书都会跟着改；用原来的名字仍然搜得到。
                 </small>
@@ -485,13 +339,11 @@ function Fields({
             ) : (
               <>
                 <b>{one.name}</b>
-                {onRename && (
+                {rename && rename.off !== "edited" && !renaming && (
                   <button
                     type="button"
                     aria-label={`给${one.name}改名`}
-                    onClick={() =>
-                      setRenaming({ id: one.person, name: one.name })
-                    }
+                    onClick={() => rename.start(one)}
                   >
                     改名
                   </button>
@@ -514,36 +366,41 @@ function Fields({
         ))}
       </ul>
       <AddPerson
+        adding={adding}
         people={people}
         onAdd={(one) => onChange({ ...draft, people: [...people, one] })}
       />
-    </div>
+    </fieldset>
   );
 }
 
 /** 添一个人。同名不一定是同一个人，所以名单里有的和新添的分开让编辑点。 */
 function AddPerson({
+  adding,
   people,
   onAdd,
 }: {
+  adding: Held<Adding>;
   people: BookPerson[];
   onAdd: (one: BookPerson) => void;
 }) {
-  const [role, setRole] = useState<PersonRole>("author");
-  const [name, setName] = useState("");
+  const now = useStore(adding) ?? NOBODY;
+  const { role, name } = now;
   const typed = name.trim();
   const add = (person: PersonId, name: string): void => {
     if (!people.some((one) => one.person === person && one.role === role)) {
       onAdd({ person, name, role });
     }
-    setName("");
+    adding.set({ role, name: "" });
   };
   return (
     <div class="ai7-add">
       <select
         aria-label="担任什么"
         value={role}
-        onChange={(event) => setRole(event.currentTarget.value as PersonRole)}
+        onChange={(event) =>
+          adding.set({ ...now, role: event.currentTarget.value as PersonRole })
+        }
       >
         {Object.entries(ROLES).map(([role, words]) => (
           <option key={role} value={role}>
@@ -555,7 +412,9 @@ function AddPerson({
         aria-label="姓名"
         placeholder="姓名"
         value={name}
-        onInput={(event) => setName(event.currentTarget.value)}
+        onInput={(event) =>
+          adding.set({ ...now, name: event.currentTarget.value })
+        }
       />
       {typed && (
         <ul>
@@ -581,7 +440,10 @@ function AddPerson({
             }
           />
           <li>
-            <button type="button" onClick={() => add(randomId(), typed)}>
+            <button
+              type="button"
+              onClick={() => add(randomId<PersonId>(), typed)}
+            >
               新添一位叫{typed}的人
             </button>
           </li>
@@ -591,58 +453,16 @@ function AddPerson({
   );
 }
 
-function Remove({
-  book,
-  title,
-  version,
-  onRemoved,
-}: {
-  book: BookId;
-  title: string;
-  version: DataVersion;
-  onRemoved: () => void;
-}) {
-  const app = useApp();
-  const [asking, setAsking] = useState(false);
-  const op = { name: "library.removal", params: { book } } as const;
+function Remove({ form, there }: { form: BookForm; there: Seen<BookDetail> }) {
+  const { title } = there.value.summary.info;
+  const asking = useStore(form.asking);
+  const removing = useStore(form.removing);
+  const op = { name: "library.removal", params: { book: form.book } } as const;
   const { value: impact, error } = useRead(asking ? op : undefined);
-
-  const sure = useSureWrite();
-
-  /** 打开着的那一页先放掉。还有没存好的字就不交。 */
-  const release = (again: boolean): boolean => {
-    if (app.release(book)) return true;
-    app.notice.set({
-      text: again
-        ? `《${title}》还有没存好的文字。先打开它，等存好了，再到书库看看它删掉了没有。`
-        : `《${title}》还有没存好的文字，没有删掉。先打开它，等存好了再删。`,
-      buttons: [["知道了", () => app.notice.set(undefined)]],
-    });
-    return false;
-  };
-
-  const remove = async (): Promise<void> => {
-    const params = { base: version, book, shelf: "removed" } as const;
-    await sure.write(
-      { name: "library.shelve_book", params },
-      {
-        may: release,
-        done: () => {
-          app.cache.changed("catalog");
-          if (!sure.gone) onRemoved();
-        },
-        failed: (caught) =>
-          app.fail(caught, {
-            refresh_compare: () => app.cache.changed("catalog"),
-          }),
-        unsure: `还不知道《${title}》删掉了没有。看看书库里还有没有它。`,
-      },
-    );
-  };
 
   if (!asking) {
     return (
-      <button type="button" onClick={() => setAsking(true)}>
+      <button type="button" onClick={() => form.asking.set(true)}>
         删掉这本书
       </button>
     );
@@ -660,20 +480,25 @@ function Remove({
               `它在书系“${impact.series_name}”里，删掉后书系里不再列出。`}
           </p>
           <p>删掉以后，这些内容都留着，在“删掉的书”里可以找回来。</p>
-          <button type="button" onClick={() => void remove()}>
+          <button
+            type="button"
+            disabled={!!removing}
+            onClick={() => form.remove(there)}
+          >
             确认删掉
           </button>{" "}
         </>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          sure.forget();
-          setAsking(false);
-        }}
-      >
+      <button type="button" disabled={removing === "sent"} onClick={form.keep}>
         不删了
       </button>
+      {removing && (
+        <p role="status">
+          {removing === "sent"
+            ? "正在删，先不能改这本书的书目。"
+            : "还不知道删掉了没有，先不能改这本书的书目。要接着改，点“不删了”。"}
+        </p>
+      )}
     </div>
   );
 }

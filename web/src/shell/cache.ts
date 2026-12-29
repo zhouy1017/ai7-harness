@@ -1,6 +1,7 @@
 import type { Area } from "../generated/Area";
 import type { DataVersion } from "../generated/DataVersion";
 import type { ReadOp } from "../generated/ReadOp";
+import type { ServiceEpoch } from "../generated/ServiceEpoch";
 import type { ServiceError } from "../generated/ServiceError";
 import type { ReadResult, ServiceClient } from "../transport/client";
 import { toFailure } from "../transport/host";
@@ -11,8 +12,17 @@ export interface Reading<Value> {
   value?: Value;
   /** `value` 是第几版。写操作要带“看到的是哪一版”时用它。 */
   version?: DataVersion;
+  /**
+   * 哪个服务进程读给的。断开以后手里这份还留着，要到重读回来才换：版本号只能和同一个进程的比，
+   * 库可能是刚恢复的。
+   */
+  epoch?: ServiceEpoch | undefined;
   error?: ServiceError;
 }
+
+/** 从服务读到的一份。 */
+type Fresh<Value> = Required<Pick<Reading<Value>, "value" | "version">> &
+  Pick<Reading<Value>, "epoch">;
 
 /** 哪几个分区变了就过期。空的是永远不过期。 */
 type Areas = readonly Area[];
@@ -247,9 +257,12 @@ export class Cache {
       Entry<ReadResult<Name>> | undefined;
     const entry =
       known ??
-      new Entry<ReadResult<Name>>(op.name, areasOf(op), (version) =>
-        this.#client.read<Name>(op, version),
-      );
+      new Entry<ReadResult<Name>>(op.name, areasOf(op), async (version) => {
+        const { link } = this.#client;
+        const fresh = await this.#client.read<Name>(op, version);
+        const epoch = link.state === "ready" ? link.epoch : undefined;
+        return fresh && { ...fresh, epoch };
+      });
     // 重新放一次，排到最近用过的那一头。
     this.#entries.delete(key);
     this.#entries.set(key, entry as unknown as Entry<unknown>);
@@ -282,7 +295,7 @@ class Entry<Value> {
     readonly areas: Areas | undefined,
     private readonly ask: (
       known: DataVersion | undefined,
-    ) => Promise<{ value: Value; version: DataVersion } | undefined>,
+    ) => Promise<Fresh<Value> | undefined>,
   ) {}
 
   get watched(): boolean {
@@ -334,8 +347,8 @@ class Entry<Value> {
         this.#version = fresh.version;
         this.#store.set(fresh);
       } else if (this.#store.value.error) {
-        const { value, version } = this.#store.value;
-        this.#store.set({ value: value!, version: version! });
+        const { error: _, ...kept } = this.#store.value;
+        this.#store.set(kept);
       }
       return true;
     } catch (caught) {
