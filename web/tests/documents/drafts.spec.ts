@@ -1574,3 +1574,122 @@ for (const [what, ask] of Object.entries(asks)) {
     if (resending) await expect(chat(page)).toHaveValue("短一点");
   });
 }
+
+for (const from of ["新建", "叫它改"] as const) {
+  test(`${from}说了“不查了”不等于同意重发：再来一次，服务说以前发过、结果不明的，照旧另外问，同意了才带上号`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿");
+    await slowRead(page, "tasks.one");
+    const start = async () => {
+      if (from === "叫它改") return say(page, "短一点");
+      await startNew(page, "新闻稿");
+      await goOn(page).click();
+    };
+    // 改这一篇真开始了的，正在写，本来就不能再改。
+    const landed = from === "新建";
+    await cutOff(page, "tasks.start", start, { landed });
+    await expect(list(page)).toContainText("有没有开始还说不准");
+    const unknown = await page.evaluate(() => {
+      const { fake } = window;
+      const sample = fake.reply("tasks.preview", "sent_before_and_unknown");
+      fake.on("tasks.preview", () => ({ ...sample, review: null }));
+      fake.on("tasks.start", ({ resend }) => {
+        if (resend.length === 0) {
+          throw fake.refusal("TASK_REFUSED", "resend_unconfirmed");
+        }
+      });
+      return sample.unknown.map(({ attempt }) => attempt);
+    });
+    await list(page).getByRole("button", { name: "不查了" }).click();
+    await button(page, "认了，不查了").click();
+    await expect(list(page)).not.toContainText("有没有开始还说不准");
+    const box = page.getByRole("dialog");
+    const go = box.getByRole("button", { name: /^开始/ });
+    if (from === "叫它改") {
+      // 不带号交了，服务不收，才问。
+      await chat(page).press("Enter");
+      await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+      expect((await calls(page, "tasks.start"))[1]!.params["resend"]).toEqual(
+        [],
+      );
+    }
+    // “新建”填过的自己又摆出来了。
+    const agree = box.getByRole("checkbox");
+    await expect(agree).toBeVisible();
+    await expect(agree).not.toBeChecked();
+    await expect(go).toBeDisabled();
+    await agree.check();
+    const before = (await calls(page, "tasks.start")).length;
+    await go.click();
+    await expect
+      .poll(() => calls(page, "tasks.start"))
+      .toHaveLength(before + 1);
+    const last = (await calls(page, "tasks.start")).at(-1)!;
+    expect(last.params["resend"]).toEqual(unknown);
+  });
+}
+
+test("重新接上以后状态头一次没读成、第二次读准，没去过文档页：读准以前不登记不补交，读准了恰好一次", async ({
+  page,
+}) => {
+  await comeBack(page, () => {
+    const { fake, app } = window;
+    const seen = { asked: 0, opens: 0, ready: false };
+    Object.assign(window, { seen });
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (name, version) => {
+      if (name === "ai7-document-drafts") seen.opens += 1;
+      return open(name, version);
+    };
+    fake.on("system.status", () => {
+      seen.asked += 1;
+      if (!seen.ready) {
+        throw window.failure({
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 30000 },
+        });
+      }
+      return {
+        service_version: "0.0.0",
+        library_format: 1,
+        data: "ready" as const,
+        unlisted: null,
+        operations: [],
+      };
+    });
+    // 断开着的时候才说可以补交，接上以后读准了才轮得到。
+    const { showsUnfinished } = app;
+    const set = showsUnfinished.set.bind(showsUnfinished);
+    showsUnfinished.set = () => {};
+    const stop = app.link.subscribe((link) => {
+      if (link.state === "ready") return;
+      set(true);
+      stop();
+    });
+    fake.disconnect();
+  });
+  const seen = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { seen: { asked: number; opens: number } }).seen,
+    );
+  await expect.poll(async () => (await seen()).asked).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  expect((await seen()).opens).toBe(0);
+  expect(await calls(page, "documents.save")).toEqual([]);
+  expect(await calls(page, "documents.one")).toEqual([]);
+  await page.evaluate(() => {
+    (window as unknown as { seen: { ready: boolean } }).seen.ready = true;
+  });
+  await expect.poll(() => calls(page, "documents.save")).toHaveLength(1);
+  // 再断开重接一次，也不重登记、不重交。
+  await page.evaluate(() => window.fake.disconnect());
+  await page.waitForTimeout(1500);
+  expect((await seen()).opens).toBe(1);
+  expect(await calls(page, "documents.save")).toHaveLength(1);
+  await expect
+    .poll(async () => JSON.stringify((await press(page)).working))
+    .toContain("上次的");
+});

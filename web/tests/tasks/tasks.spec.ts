@@ -1661,3 +1661,39 @@ test("补查没有查清：收了提示、切页回来都不能再补查，还�
   await dialog(page).getByRole("button", { name: "开始补查" }).click();
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
 });
+
+test("补查说了“不查了”不等于同意重发：再补查，结果不明的照旧另外问，同意了才带上号", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    window.fake.hold("tasks.start", { answered: true });
+    window.fake.on("tasks.one", () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  });
+  const first = await openFill(page);
+  await first.getByRole("button", { name: "开始补查" }).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.start");
+  });
+  const held = page.getByRole("status").filter({ hasText: "先不能再来一次" });
+  await held.getByRole("button", { name: "不查了" }).click();
+  await held.getByRole("button", { name: "认了，不查了" }).click();
+  await unknownBefore(page, 1);
+  const box = await openFill(page);
+  const agree = box.getByRole("checkbox", { name: "同意重发这 1 次" });
+  await expect(agree).not.toBeChecked();
+  const start = box.getByRole("button", { name: "开始补查" });
+  await expect(start).toBeDisabled();
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+  await agree.check();
+  await start.click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+  const [, { params }] = (await calls(page, "tasks.start")) as [any, any];
+  expect(params.resend).toEqual(["00000000-0000-4000-8000-000000006028"]);
+});
