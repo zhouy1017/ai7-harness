@@ -30,7 +30,10 @@ pub use note::ErrorNote;
 
 use std::{fmt, time::Duration};
 
+#[cfg(any(test, feature = "lab-raw-cli"))]
+use crate::send::{Arrived, Departure};
 use ai7_protocol::ids::RequestId;
+use ai7_runtime::guard::Departed;
 use reqwest::{
     Client, Url,
     header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT},
@@ -42,8 +45,8 @@ use serde_json::{Value, json};
 use crate::{
     profile::{self, Endpoint, Header, Marker, Model, gateway},
     send::{
-        Arrived, Departure, Outcome, Refusal, RefusalText, Timeouts, Tokens, UnknownReason, Watch,
-        chars, unix_now,
+        Outcome, Refusal, RefusalText, Returned, Timeouts, Tokens, UnknownReason, Watch, chars,
+        unix_now,
     },
 };
 
@@ -127,8 +130,8 @@ pub fn served_by(endpoint: &str, domain: &str) -> bool {
 
 pub struct Request {
     pub format: Format,
-    /// 完整的接口地址，含路径。
-    pub endpoint: String,
+    /// 编辑确认的基础地址，格式规定的路径由 prepare 添加。
+    pub endpoint: ConfirmedAddress,
     pub key: Secret,
     /// 具体的模型名。用别名的话，应答报的名字对不上，会按结果不明处理。
     pub model: String,
@@ -262,7 +265,8 @@ pub fn prepare_for(request: ProviderRequest) -> Result<Prepared, NotSendable> {
     let url = checked_url(&address).ok_or(NotSendable::BadAddress)?;
     let request = Request {
         format: request.format,
-        endpoint: address,
+        endpoint: ConfirmedAddress::confirm(address.split('?').next().unwrap_or_default())
+            .map_err(|_| NotSendable::BadAddress)?,
         key: request.key,
         model: request.model,
         fixed: request.fixed,
@@ -274,10 +278,24 @@ pub fn prepare_for(request: ProviderRequest) -> Result<Prepared, NotSendable> {
     build(request, url, &plan)
 }
 
-/// 照完整地址准备。自定义网关走这里，用一份保守的默认；地址正好是某份档案的，照那份档案来，
-/// 给的会话编号也只在它要时才带。
-pub fn prepare(mut request: Request) -> Result<Prepared, NotSendable> {
-    let mut url = checked_url(&request.endpoint).ok_or(NotSendable::BadAddress)?;
+/// 网关根据已确认的基础地址和请求格式拼接路径。
+pub fn prepare(request: Request) -> Result<Prepared, NotSendable> {
+    let address = request
+        .endpoint
+        .endpoint(request.endpoint.as_str(), request.format, &request.model)
+        .map_err(|_| NotSendable::BadAddress)?;
+    prepare_at(request, &address)
+}
+
+/// 实验台的旧记录保存的是完整接口地址，不能重复追加路径。
+#[cfg(any(test, feature = "lab-raw-cli"))]
+pub fn prepare_lab(request: Request) -> Result<Prepared, NotSendable> {
+    let address = request.endpoint.as_str().to_owned();
+    prepare_at(request, &address)
+}
+
+fn prepare_at(mut request: Request, address: &str) -> Result<Prepared, NotSendable> {
+    let mut url = checked_url(address).ok_or(NotSendable::BadAddress)?;
     // 不带它，Gemini 回的不是事件流，钱花了却读不出。
     if request.format == Format::Gemini && url.query_pairs().all(|(name, _)| name != "alt") {
         url.query_pairs_mut().append_pair("alt", "sse");
@@ -466,22 +484,59 @@ fn set(body: &mut Value, path: &str, value: Value) {
 
 impl Prepared {
     /// 发出去，等到有结局为止。中途丢掉这个 future，盘上停在“可能已出站”。
-    pub async fn send<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+    pub async fn send(self, departure: Departed) -> Returned {
         self.send_noting(departure).await.0
     }
 
+    pub async fn send_noting(self, departure: Departed) -> (Returned, Noted) {
+        let through = departure.through();
+        if through.route.track != ai7_protocol::ops::settings::Track::Direct
+            || through.route.model != self.model
+        {
+            return (
+                Returned::new(
+                    departure,
+                    Outcome::unknown(UnknownReason::NotConnected),
+                    0,
+                    Duration::ZERO,
+                    Tokens::default(),
+                ),
+                Noted::default(),
+            );
+        }
+        let chars = self.sent_chars;
+        let (outcome, tokens, elapsed, aside) = self.once().await;
+        let note = aside
+            .note
+            .as_ref()
+            .map(|e| ai7_protocol::ops::tasks::ProviderNote {
+                status: Some(e.status),
+                code: e.code.clone(),
+                request: e.request_id.clone(),
+            });
+        let arrived = Returned::new(departure, outcome, chars, elapsed, tokens)
+            .heard(aside.first_content, note);
+        (
+            arrived,
+            Noted {
+                error: aside.note,
+                thinking_tokens: aside.thinking_tokens,
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn send_lab<L>(self, departure: Departure<'_, L>) -> Arrived<'_, L> {
+        self.send_lab_noting(departure).await.0
+    }
+
     /// 同 [`Prepared::send`]，另外交出回执里没有的几样。
-    pub async fn send_noting<L>(self, departure: Departure<'_, L>) -> (Arrived<'_, L>, Noted) {
+    #[cfg(any(test, feature = "lab-raw-cli"))]
+    pub async fn send_lab_noting<L>(self, departure: Departure<'_, L>) -> (Arrived<'_, L>, Noted) {
         let sent_chars = self.sent_chars;
-        let mut watch = Watch::start(self.timeouts);
-        let mut aside = Aside::default();
-        let (outcome, tokens) = self.exchange(&mut watch, &mut aside).await;
-        let tokens = Tokens {
-            internal_requests: Some(1),
-            ..tokens
-        };
+        let (outcome, tokens, elapsed, aside) = self.once().await;
         let arrived = departure
-            .arrive(outcome, sent_chars, watch.elapsed(), tokens)
+            .arrive(outcome, sent_chars, elapsed, tokens)
             .heard(aside.first_content, aside.refusal_text);
         let noted = Noted {
             error: aside.note,
@@ -490,6 +545,20 @@ impl Prepared {
         (arrived, noted)
     }
 
+    async fn once(self) -> (Outcome, Tokens, Duration, Aside) {
+        let mut watch = Watch::start(self.timeouts);
+        let mut aside = Aside::default();
+        let (outcome, tokens) = self.exchange(&mut watch, &mut aside).await;
+        (
+            outcome,
+            Tokens {
+                internal_requests: Some(1),
+                ..tokens
+            },
+            watch.elapsed(),
+            aside,
+        )
+    }
     async fn exchange(self, watch: &mut Watch, aside: &mut Aside) -> (Outcome, Tokens) {
         let nothing = |reason| (Outcome::unknown(reason), Tokens::default());
         let response = match watch.next(self.client.execute(self.request)).await {

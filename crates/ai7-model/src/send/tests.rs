@@ -1,3 +1,4 @@
+use ai7_protocol::error::{ErrorKind, StorageFailed};
 use std::time::Duration;
 
 use super::{

@@ -295,9 +295,7 @@ async fn an_unrecognized_error_leaves_no_manuscript_on_disk() {
     let ledger = FileLedger::open(&work).unwrap();
     let prepared = prepare(Request {
         format: Format::Responses,
-        endpoint: address
-            .endpoint(address.as_str(), Format::Responses, "m")
-            .unwrap(),
+        endpoint: address,
         key: Secret::new("fake-no-key".into()),
         model: "m".into(),
         fixed: String::new(),
@@ -314,7 +312,7 @@ async fn an_unrecognized_error_leaves_no_manuscript_on_disk() {
         number: 1,
     };
     let departure = register(&ledger, attempt).await.unwrap().depart().await;
-    let (arrived, noted) = prepared.send_noting(departure.unwrap()).await;
+    let (arrived, noted) = prepared.send_lab_noting(departure.unwrap()).await;
     arrived.settle().await.unwrap();
     let note = serde_json::to_string(&noted.error.unwrap()).unwrap();
     assert_eq!(

@@ -1,15 +1,27 @@
 //! 三步发送态和拒单分类。
 //!
-//! 一次发送只能按这个顺序走，跳步编译不过：
-//!
-//! 1. [`register`]：记下“已登记”。写成了才拿得到 [`Registered`]。
-//! 2. [`Registered::depart`]：记下“可能已出站”。写成了才拿得到 [`Departure`]。
-//! 3. 两条轨都要收走 `Departure` 才肯发，发完交回 [`Arrived`]。
-//! 4. [`Arrived::settle`]：把回执写稳。写成了才拿得到结果。
-//!
+//! 生产发送必须消费运行轻门在写稳后交出的 Departed，返回 [`Returned`]。
+//! 实验台和测试才有旧的三步写账适配器。
 //! 中途取消、断电或强杀，盘上停在哪一步就按哪一步算，见 [`after_restart`]。
+//!
+//! 生产入口不能接受调用方自制的放行条，网关也不能收字符串。
+//! ```compile_fail
+//! fn bypass<T>(p: ai7_model::http::Prepared, d: ai7_model::send::Departure<'_,T>) {
+//!     let _ = p.send(d);
+//! }
+//! ```
+//! ```compile_fail
+//! fn bypass<T>(p: ai7_model::cli::Prepared, d: ai7_model::send::Departure<'_,T>) {
+//!     let _ = p.run_and_watch(d);
+//! }
+//! ```
+//! ```compile_fail
+//! fn redirect(r: &mut ai7_model::http::Request, raw: String) { r.endpoint = raw; }
+//! ```
 
 mod lines;
+mod returned;
+pub use returned::Returned;
 mod outcome;
 mod subscription;
 mod timeouts;
@@ -20,9 +32,8 @@ pub(crate) mod fake_ledger;
 #[cfg(test)]
 mod tests;
 
-use std::{fmt, future::Future, time::Duration};
+use std::fmt;
 
-use ai7_protocol::error::{ErrorKind, StorageFailed};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use lines::Lines;
@@ -31,8 +42,10 @@ pub use outcome::{Answer, Outcome, Refusal, RefusalText, Retry, Text, UnknownRea
 pub use subscription::{Delivery, Subscription, anyone_waiting};
 pub use timeouts::Timeouts;
 pub(crate) use timeouts::{Watch, unix_now};
+pub use usage::Tokens;
 pub(crate) use usage::chars;
-pub use usage::{Ended, Tokens, UsageEntry};
+#[cfg(any(test, feature = "lab-raw-cli"))]
+pub use usage::{Ended, UsageEntry};
 
 /// 防重键。同一个键同一时刻只许有一次发送。
 ///
@@ -69,172 +82,188 @@ pub enum Stage {
     Received(Outcome),
 }
 
-/// 发送记录的落盘接口，由调用方实现。
-///
-/// 几个方法有共同的约定：
-///
-/// - 返回 `Ok` 就表示已经写稳，断电也不丢。只进了队列或缓存不算。
-/// - 拿不准写没写成，返回 [`LedgerError::NotSaved`]。
-/// - 判断和写入在同一个事务里，两处同时抢只能有一处成功。
-pub trait Ledger: Sync {
-    /// 记下“已登记”。
+#[cfg(any(test, feature = "lab-raw-cli"))]
+mod lab {
+    use super::*;
+    use ai7_protocol::error::{ErrorKind, StorageFailed};
+    use std::{future::Future, time::Duration};
+    /// 发送记录的落盘接口，由调用方实现。
     ///
-    /// 同一个键的上一条记录不许再发时，返回 [`LedgerError::Occupied`]，判断用 [`may_register`]。
-    fn register(&self, attempt: &Attempt) -> impl Future<Output = Result<(), LedgerError>> + Send;
-
-    /// 从“已登记”改成“已取消”，把键让出来。对不上时同 [`Ledger::maybe_sent`]。
-    fn cancelled(&self, attempt: &Attempt) -> impl Future<Output = Result<(), LedgerError>> + Send;
-
-    /// 从“已登记”改成“可能已出站”。
+    /// 几个方法有共同的约定：
     ///
-    /// 这个键现在记的不是这次尝试，或者不在“已登记”，返回 [`LedgerError::Occupied`]。
-    fn maybe_sent(&self, attempt: &Attempt)
-    -> impl Future<Output = Result<(), LedgerError>> + Send;
+    /// - 返回 `Ok` 就表示已经写稳，断电也不丢。只进了队列或缓存不算。
+    /// - 拿不准写没写成，返回 [`LedgerError::NotSaved`]。
+    /// - 判断和写入在同一个事务里，两处同时抢只能有一处成功。
+    pub trait Ledger: Sync {
+        /// 记下“已登记”。
+        ///
+        /// 同一个键的上一条记录不许再发时，返回 [`LedgerError::Occupied`]，判断用 [`may_register`]。
+        fn register(
+            &self,
+            attempt: &Attempt,
+        ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-    /// 从“可能已出站”改成“已回执”，连同结果一起存。
-    ///
-    /// 结果里有模型写的文字，只能存进业务库，不能进日志。
-    /// 明确未受理的拒单要排恢复计划时，在这个方法的同一个事务里写。
-    fn receipt(
-        &self,
-        attempt: &Attempt,
-        outcome: &Outcome,
-    ) -> impl Future<Output = Result<(), LedgerError>> + Send;
-}
+        /// 从“已登记”改成“已取消”，把键让出来。对不上时同 [`Ledger::maybe_sent`]。
+        fn cancelled(
+            &self,
+            attempt: &Attempt,
+        ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LedgerError {
-    /// 本机没写成。
-    NotSaved,
-    /// 同样的内容已经在发，或者发过了。
-    Occupied,
-}
+        /// 从“已登记”改成“可能已出站”。
+        ///
+        /// 这个键现在记的不是这次尝试，或者不在“已登记”，返回 [`LedgerError::Occupied`]。
+        fn maybe_sent(
+            &self,
+            attempt: &Attempt,
+        ) -> impl Future<Output = Result<(), LedgerError>> + Send;
 
-impl LedgerError {
-    /// 本机存储故障用全软件统一的错误码。被占用不是故障，去等那一次的结果。
-    pub fn as_error(self) -> Option<ErrorKind> {
-        match self {
-            Self::NotSaved => Some(ErrorKind::StorageFailed(StorageFailed::NothingWritten)),
-            Self::Occupied => None,
+        /// 从“可能已出站”改成“已回执”，连同结果一起存。
+        ///
+        /// 结果里有模型写的文字，只能存进业务库，不能进日志。
+        /// 明确未受理的拒单要排恢复计划时，在这个方法的同一个事务里写。
+        fn receipt(
+            &self,
+            attempt: &Attempt,
+            outcome: &Outcome,
+        ) -> impl Future<Output = Result<(), LedgerError>> + Send;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LedgerError {
+        /// 本机没写成。
+        NotSaved,
+        /// 同样的内容已经在发，或者发过了。
+        Occupied,
+    }
+
+    impl LedgerError {
+        /// 本机存储故障用全软件统一的错误码。被占用不是故障，去等那一次的结果。
+        pub fn as_error(self) -> Option<ErrorKind> {
+            match self {
+                Self::NotSaved => Some(ErrorKind::StorageFailed(StorageFailed::NothingWritten)),
+                Self::Occupied => None,
+            }
         }
     }
-}
 
-/// 已登记，还没发。
-///
-/// 不想发了要调用 [`Registered::cancel`]。光是丢掉也不会发，但键要等重启后才让出来。
-#[derive(Debug)]
-pub struct Registered<'a, L> {
-    ledger: &'a L,
-    attempt: Attempt,
-}
+    /// 已登记，还没发。
+    ///
+    /// 不想发了要调用 [`Registered::cancel`]。光是丢掉也不会发，但键要等重启后才让出来。
+    #[derive(Debug)]
+    pub struct Registered<'a, L> {
+        ledger: &'a L,
+        attempt: Attempt,
+    }
 
-/// 放行条。能拿到它，“可能已出站”就已经写稳。一张只能发一次。
-#[derive(Debug)]
-pub struct Departure<'a, L> {
-    ledger: &'a L,
-    attempt: Attempt,
-}
+    /// 放行条。能拿到它，“可能已出站”就已经写稳。一张只能发一次。
+    #[derive(Debug)]
+    pub struct Departure<'a, L> {
+        ledger: &'a L,
+        attempt: Attempt,
+    }
 
-/// 发完了，回执还没落盘。
-pub struct Arrived<'a, L> {
-    ledger: &'a L,
-    attempt: Attempt,
-    outcome: Outcome,
-    usage: UsageEntry,
-    refusal_text: Option<RefusalText>,
-}
+    /// 发完了，回执还没落盘。
+    pub struct Arrived<'a, L> {
+        ledger: &'a L,
+        attempt: Attempt,
+        outcome: Outcome,
+        usage: UsageEntry,
+        refusal_text: Option<RefusalText>,
+    }
 
-/// 回执已经落盘。
-#[derive(Debug)]
-pub struct Settled {
-    pub outcome: Outcome,
-    /// 只供记账。重试、换线、续做都不许看它。
-    pub usage: UsageEntry,
-    /// 服务商拒单时的原话。不落盘，见 [`RefusalText`]。
-    pub refusal_text: Option<RefusalText>,
-}
+    /// 回执已经落盘。
+    #[derive(Debug)]
+    pub struct Settled {
+        pub outcome: Outcome,
+        /// 只供记账。重试、换线、续做都不许看它。
+        pub usage: UsageEntry,
+        /// 服务商拒单时的原话。不落盘，见 [`RefusalText`]。
+        pub refusal_text: Option<RefusalText>,
+    }
 
-pub async fn register<L: Ledger>(
-    ledger: &L,
-    attempt: Attempt,
-) -> Result<Registered<'_, L>, LedgerError> {
-    ledger.register(&attempt).await?;
-    Ok(Registered { ledger, attempt })
-}
+    pub async fn register<L: Ledger>(
+        ledger: &L,
+        attempt: Attempt,
+    ) -> Result<Registered<'_, L>, LedgerError> {
+        ledger.register(&attempt).await?;
+        Ok(Registered { ledger, attempt })
+    }
 
-impl<'a, L: Ledger> Registered<'a, L> {
-    /// 没写成时原样交还，可以再试，也可以取消。
-    pub async fn depart(self) -> Result<Departure<'a, L>, (LedgerError, Self)> {
-        match self.ledger.maybe_sent(&self.attempt).await {
-            Ok(()) => Ok(Departure {
+    impl<'a, L: Ledger> Registered<'a, L> {
+        /// 没写成时原样交还，可以再试，也可以取消。
+        pub async fn depart(self) -> Result<Departure<'a, L>, (LedgerError, Self)> {
+            match self.ledger.maybe_sent(&self.attempt).await {
+                Ok(()) => Ok(Departure {
+                    ledger: self.ledger,
+                    attempt: self.attempt,
+                }),
+                Err(error) => Err((error, self)),
+            }
+        }
+
+        /// 干净地取消：什么都没发出去。
+        pub async fn cancel(self) -> Result<(), LedgerError> {
+            self.ledger.cancelled(&self.attempt).await
+        }
+    }
+
+    impl<'a, L> Departure<'a, L> {
+        pub(crate) fn arrive(
+            self,
+            outcome: Outcome,
+            sent_chars: u64,
+            elapsed: Duration,
+            tokens: Tokens,
+        ) -> Arrived<'a, L> {
+            let usage = UsageEntry::new(&self.attempt, &outcome, sent_chars, elapsed, tokens);
+            Arrived {
                 ledger: self.ledger,
                 attempt: self.attempt,
-            }),
-            Err(error) => Err((error, self)),
+                outcome,
+                usage,
+                refusal_text: None,
+            }
         }
     }
 
-    /// 干净地取消：什么都没发出去。
-    pub async fn cancel(self) -> Result<(), LedgerError> {
-        self.ledger.cancelled(&self.attempt).await
+    impl<L> Arrived<'_, L> {
+        /// 只有接口直连量得到、读得到的两样。
+        pub(crate) fn heard(
+            mut self,
+            first_byte: Option<Duration>,
+            refusal_text: Option<RefusalText>,
+        ) -> Self {
+            self.usage.first_byte_ms = first_byte.map(usage::millis);
+            self.refusal_text = refusal_text;
+            self
+        }
     }
-}
 
-impl<'a, L> Departure<'a, L> {
-    pub(crate) fn arrive(
-        self,
-        outcome: Outcome,
-        sent_chars: u64,
-        elapsed: Duration,
-        tokens: Tokens,
-    ) -> Arrived<'a, L> {
-        let usage = UsageEntry::new(&self.attempt, &outcome, sent_chars, elapsed, tokens);
-        Arrived {
-            ledger: self.ledger,
-            attempt: self.attempt,
-            outcome,
-            usage,
-            refusal_text: None,
+    impl<'a, L: Ledger> Arrived<'a, L> {
+        /// 没写成时原样交还，可以再写一次，但不能再发一次。
+        pub async fn settle(self) -> Result<Settled, (LedgerError, Box<Self>)> {
+            match self.ledger.receipt(&self.attempt, &self.outcome).await {
+                Ok(()) => Ok(Settled {
+                    outcome: self.outcome,
+                    usage: self.usage,
+                    refusal_text: self.refusal_text,
+                }),
+                Err(error) => Err((error, Box::new(self))),
+            }
+        }
+    }
+
+    impl<L> fmt::Debug for Arrived<'_, L> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("Arrived")
+                .field("attempt", &self.attempt)
+                .field("outcome", &self.outcome)
+                .finish_non_exhaustive()
         }
     }
 }
-
-impl<L> Arrived<'_, L> {
-    /// 只有接口直连量得到、读得到的两样。
-    pub(crate) fn heard(
-        mut self,
-        first_byte: Option<Duration>,
-        refusal_text: Option<RefusalText>,
-    ) -> Self {
-        self.usage.first_byte_ms = first_byte.map(usage::millis);
-        self.refusal_text = refusal_text;
-        self
-    }
-}
-
-impl<'a, L: Ledger> Arrived<'a, L> {
-    /// 没写成时原样交还，可以再写一次，但不能再发一次。
-    pub async fn settle(self) -> Result<Settled, (LedgerError, Box<Self>)> {
-        match self.ledger.receipt(&self.attempt, &self.outcome).await {
-            Ok(()) => Ok(Settled {
-                outcome: self.outcome,
-                usage: self.usage,
-                refusal_text: self.refusal_text,
-            }),
-            Err(error) => Err((error, Box::new(self))),
-        }
-    }
-}
-
-impl<L> fmt::Debug for Arrived<'_, L> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Arrived")
-            .field("attempt", &self.attempt)
-            .field("outcome", &self.outcome)
-            .finish_non_exhaustive()
-    }
-}
+#[cfg(any(test, feature = "lab-raw-cli"))]
+pub use lab::*;
 
 /// 重启后，一条发送记录该怎么办。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

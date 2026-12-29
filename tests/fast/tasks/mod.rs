@@ -27,10 +27,139 @@ fn lane(track: Track) -> Lane {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn guarded_http_saves_the_receipt_once_without_error_text() {
+    use std::io::{Read, Write};
+    let d = desk::Desk::new();
+    let piece = d.whole(&d.open(1));
+    let line = desk::through("m-1");
+    let listener = ai7_tests::local_listener();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = [0; 8192];
+        let n = stream.read(&mut bytes).unwrap();
+        assert!(bytes[..n].starts_with(b"POST /v1/chat/completions "));
+        let body = format!(r#"{{"error":{{"code":"odd_error","message":"{WINDOW}"}}}}"#);
+        write!(stream,"HTTP/1.1 400 Bad\r\nx-request-id: req-7\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let mut input = request();
+    input.endpoint = ai7_model::http::ConfirmedAddress::confirm(&base).unwrap();
+    let prepared = ai7_model::http::prepare(input).unwrap();
+    let departed = d.send(&piece, &line);
+    let id = departed.attempt();
+    let (returned, noted) = prepared.send_noting(departed).await;
+    server.join().unwrap();
+    assert!(!format!("{noted:?}").contains(WINDOW));
+    assert_eq!(noted.error.unwrap().code.as_deref(), Some("odd_error"));
+    d.receive(id, returned.receipt());
+    d.receive(id, returned.receipt());
+    returned.record(&d.store());
+    assert_eq!(d.count("SELECT count(*) FROM attempts WHERE received_at IS NOT NULL AND json_extract(note,'$.request')='req-7'"),1);
+    assert_eq!(
+        d.count(&format!(
+            "SELECT count(*) FROM attempts WHERE instr(receipt||note,'{WINDOW}')>0"
+        )),
+        0
+    );
+    assert_eq!(d.count("SELECT count(*) FROM artifacts"), 0);
+}
+
+#[test]
+fn neither_observation_changes_dispatch_cooling_rotation_or_resume() {
+    use ai7_model::{
+        probe::{Cooling, Member, PoolId, QuotaSnapshot, Recovery, RotationPool, Same},
+        send::{Ended, Outcome, Refusal, Tokens, UsageEntry},
+    };
+    use ai7_tasks::recovery::{self, Ending, Event};
+    let d = desk::Desk::new();
+    let p = d.whole(&d.open(1));
+    let line = desk::through("m-1");
+    let attempt = Attempt {
+        step: "s".into(),
+        number: 1,
+        key: SendKey("k".into()),
+        process: "p".into(),
+    };
+    let decide = || {
+        assert!(matches!(
+            ai7_runtime::guard::look(&d.store().read().unwrap(), &p, &line, &d.now()).unwrap(),
+            ai7_runtime::guard::Answered::Go(_)
+        ));
+        let now = Duration::from_secs(10);
+        let gate = Gate::new();
+        let lane = lane(Track::Direct);
+        let refusal = Refusal::WindowExhausted {
+            resets_at: Some(400),
+        };
+        let outcome = Outcome::Refused(refusal.clone());
+        let next = gate
+            .acquire(&lane, now)
+            .unwrap()
+            .settle(&attempt, &outcome, now);
+        let after = gate.acquire(&lane, now).unwrap_err();
+        let members = ["a", "b"].map(|a| Member {
+            account: a.into(),
+            quota_pool_id: Some(PoolId(a.into())),
+            same: Same {
+                provider: "p".into(),
+                site: "s".into(),
+                recipient: "r".into(),
+                deployment: "m".into(),
+                billing: "payg".into(),
+            },
+        });
+        let pool = RotationPool::new(members.into()).unwrap();
+        let rotation = Recovery::new(&pool).after("a", &refusal, &mut Cooling::default(), 10);
+        let turn = recovery::step(
+            None,
+            "p",
+            &Event::Refused {
+                ending: Ending {
+                    outcome: &outcome,
+                    pool: "a",
+                    exhausted: None,
+                    received_at: 10,
+                },
+                wanted: true,
+                switch_on: true,
+            },
+        );
+        (next, after, rotation, turn)
+    };
+    let baseline = decide();
+    for amount in [0, 100, 1_000_000] {
+        let usage = UsageEntry {
+            attempt: attempt.clone(),
+            ended: Ended::Completed,
+            sent_chars: amount,
+            elapsed_ms: amount,
+            first_byte_ms: None,
+            tokens: Tokens {
+                fresh: Some(amount),
+                ..Default::default()
+            },
+        };
+        let quota = QuotaSnapshot {
+            usable: Some(amount > 0),
+            amounts: vec![],
+            windows: vec![],
+            fetched_at: amount,
+        };
+        d.sql(&format!("INSERT OR REPLACE INTO usage_journal(id,kind,task,work,sent_characters,fresh) VALUES('test','sent','{}','check',{}, {})",p.order.task,usage.sent_chars,usage.tokens.fresh.unwrap()));
+        d.machine.catalog(&format!(
+            "INSERT OR REPLACE INTO quota_snapshots(account,bucket,body) VALUES('{}','test','{}')",
+            line.route.account,
+            serde_json::to_string(&quota).unwrap()
+        ));
+        assert_eq!(decide(), baseline);
+    }
+}
+
 fn request() -> Request {
     Request {
         format: Format::ChatCompletions,
-        endpoint: "http://127.0.0.1:1/v1".into(),
+        endpoint: ai7_model::http::ConfirmedAddress::confirm("http://127.0.0.1/v1").unwrap(),
         key: Secret::new("fake-no-key".into()),
         model: "m-1".into(),
         fixed: String::new(),

@@ -117,7 +117,7 @@ fn error(status: u16, headers: &str, body: &str) -> String {
 fn request(format: Format, endpoint: &str) -> Request {
     Request {
         format,
-        endpoint: endpoint.to_owned(),
+        endpoint: ConfirmedAddress::confirm(endpoint.trim_end_matches("?alt=sse")).unwrap(),
         key: Secret(HEADER_KEY.into()),
         model: MODEL.into(),
         fixed: "找出错字。".into(),
@@ -138,7 +138,7 @@ async fn send(request: Request) -> Settled {
     let prepared = prepare(request).unwrap();
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    prepared.send(departure).await.settle().await.unwrap()
+    prepared.send_lab(departure).await.settle().await.unwrap()
 }
 
 async fn receive(format: Format, reply: impl Into<Vec<u8>>) -> Settled {
@@ -996,7 +996,7 @@ async fn nothing_leaves_before_the_step_is_saved() {
             let prepared = prepare(request(Format::ChatCompletions, &server.address)).unwrap();
             let registered = register(&ledger, attempt("p1", 1)).await?;
             let departure = registered.depart().await.map_err(|(error, _)| error)?;
-            prepared.send(departure).await;
+            prepared.send_lab(departure).await;
             Ok(())
         }
         .await;
@@ -1024,7 +1024,7 @@ async fn cancelling_midway_leaves_it_maybe_sent() {
         }
     };
     tokio::select! {
-        _ = prepared.send(departure) => panic!("不该有结果"),
+        _ = prepared.send_lab(departure) => panic!("不该有结果"),
         () = arrived => {}
     }
     assert_eq!(ledger.stage(&key), Some(Stage::MaybeSent));
@@ -1070,7 +1070,10 @@ async fn requests_match_each_format() {
             }
             Format::Gemini => {
                 assert!(head.contains(&format!("x-goog-api-key: {HEADER_KEY}")));
-                assert!(head.starts_with("POST /v1?alt=sse "), "{head}");
+                assert!(
+                    head.starts_with("POST /v1/v1beta/models/m-1:streamGenerateContent?alt=sse "),
+                    "{head}"
+                );
                 assert_eq!(body["systemInstruction"]["parts"][0]["text"], "找出错字。");
                 assert_eq!(body["contents"][0]["parts"][0]["text"], MANUSCRIPT);
                 assert_eq!(body["generationConfig"]["maxOutputTokens"], 100);
@@ -1096,7 +1099,7 @@ fn unsafe_addresses_and_keys_are_stopped_before_sending() {
         // 账号写在地址里会变成另一个密钥头。
         "https://user:pw@example.com/v1",
     ] {
-        assert_eq!(refused(endpoint, HEADER_KEY), NotSendable::BadAddress);
+        assert_eq!(ConfirmedAddress::confirm(endpoint), Err(AddressError::Bad));
     }
     let broken = refused("https://example.com/v1", "sk\nx: y");
     assert_eq!(broken, NotSendable::BadKey);
@@ -1187,7 +1190,11 @@ fn only_openai_itself_gets_the_new_name_for_the_output_limit() {
         // 域名里带这几个字的别家不算。
         ("https://notopenai.com/v1/chat/completions", "max_tokens"),
     ] {
-        let prepared = prepare(request(Format::ChatCompletions, endpoint)).unwrap();
+        let prepared = prepare(request(
+            Format::ChatCompletions,
+            endpoint.strip_suffix("/chat/completions").unwrap(),
+        ))
+        .unwrap();
         let body: Value = serde_json::from_str(sent_body(&prepared)).unwrap();
         let sent: Vec<_> = ["max_tokens", "max_completion_tokens"]
             .into_iter()
@@ -1336,7 +1343,7 @@ async fn deliver(prepared: Prepared) -> (Settled, Noted) {
     let ledger = FakeLedger::new("p1");
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    let (arrived, noted) = prepared.send_noting(departure).await;
+    let (arrived, noted) = prepared.send_lab_noting(departure).await;
     (arrived.settle().await.unwrap(), noted)
 }
 

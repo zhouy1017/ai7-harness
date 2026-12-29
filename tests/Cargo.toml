@@ -39,7 +39,7 @@ ai7-legacy-import.workspace = true
 ai7-library.workspace = true
 ai7-manuscript.workspace = true
 ai7-marks.workspace = true
-ai7-model.workspace = true
+ai7-model = { workspace = true, features = ["lab-raw-cli"] }
 ai7-protocol.workspace = true
 ai7-reading.workspace = true
 ai7-replay.workspace = true

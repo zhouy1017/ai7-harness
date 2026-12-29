@@ -3,7 +3,7 @@
 //! 现在只有发送前后的闸门：同时发几条、被限流和出错后怎么退、哪些客户端不许给书稿。
 //!
 //! 1. 发之前 [`Gate::acquire`]。拿不到就按 [`Blocked`] 等或者停。
-//! 2. 有了结局 [`Permit::settle`]，照 [`Next`] 办。没发成、取消了，丢掉 [`Permit`] 就行。
+//! 2. 有了结局 [`ThrottleSlot::settle`]，照 [`Next`] 办。没发成、取消了，丢掉 [`ThrottleSlot`] 就行。
 //!
 //! 时间由调用方给，一律是从 Unix 纪元起的时长。记的数只在内存里，重启清零。
 
@@ -100,7 +100,7 @@ pub struct Gate {
 
 /// 占着一个在途名额，丢掉就让出来。
 #[derive(Debug)]
-pub struct Permit {
+pub struct ThrottleSlot {
     state: Arc<Mutex<State>>,
     lane: usize,
     /// 第几张。用来分清是哪一波。
@@ -174,7 +174,7 @@ impl Gate {
     }
 
     /// 要发一条带书稿的请求。不等待，发不了就说为什么。
-    pub fn acquire(&self, lane: &Lane, now: Duration) -> Result<Permit, Blocked> {
+    pub fn acquire(&self, lane: &Lane, now: Duration) -> Result<ThrottleSlot, Blocked> {
         if let Track::Client(client) = lane.track
             && !self.proven.contains(&client)
         {
@@ -217,7 +217,7 @@ impl Gate {
         state.in_flight += 1;
         state.lanes[index].1.in_flight += 1;
         state.issued += 1;
-        Ok(Permit {
+        Ok(ThrottleSlot {
             state: Arc::clone(&self.state),
             lane: index,
             number: state.issued,
@@ -236,7 +236,7 @@ impl Gate {
     }
 }
 
-impl Permit {
+impl ThrottleSlot {
     /// 交回结局。`attempt` 是这次发送的身份，尝试号决定还能不能自动再发。
     pub fn settle(self, attempt: &Attempt, outcome: &Outcome, now: Duration) -> Next {
         let mut state = lock(&self.state);
@@ -296,7 +296,7 @@ impl Permit {
     }
 }
 
-impl Drop for Permit {
+impl Drop for ThrottleSlot {
     fn drop(&mut self) {
         let mut state = lock(&self.state);
         state.in_flight -= 1;

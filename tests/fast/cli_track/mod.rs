@@ -65,7 +65,7 @@ async fn run(home: &Path, prepared: Prepared) -> (Settled, Behaviour) {
     };
     let registered = register(&ledger, attempt).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    let (arrived, behaviour) = prepared.run_and_watch(departure).await;
+    let (arrived, behaviour) = prepared.run_lab_and_watch(departure).await;
     (arrived.settle().await.unwrap(), behaviour)
 }
 

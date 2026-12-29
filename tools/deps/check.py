@@ -78,6 +78,9 @@ def problems(meta):
     for node in meta["resolve"]["nodes"]:
         if node["id"] == packages["ai7-legacy-import"]["id"] and "default-locations" in node["features"]:
             found.append("测试构建里打开了 ai7-legacy-import 的 default-locations，会去扫旧版书库的默认位置")
+    for package, tree in meta.get("production", {}).items():
+        if re.search(r"^ai7-model \S+ .*\blab-raw-cli\b", tree, re.MULTILINE):
+            found.append(f"{package} 带上了实验台的 lab-raw-cli 发送入口")
     return found
 
 
@@ -100,6 +103,9 @@ def counterexamples(meta):
         if "ai7-legacy-import" in node["id"]:
             node["features"].append("default-locations")
     yield "测试扫旧库默认位置", scanning
+    leaked = copy.deepcopy(meta)
+    leaked["production"] = {"ai7-service": "ai7-model v0.9.0 lab-raw-cli"}
+    yield "实验台发送入口进了产品", leaked
 
 
 def forbidden_names():
@@ -121,7 +127,22 @@ def main():
     if result.returncode:
         sys.exit("cargo metadata 失败，见上面的输出")
     meta = json.loads(result.stdout)
+    # metadata 会统一实验台与产品的功能。按每个产品实际的非测试依赖分别解析。
+    meta["production"] = {
+        name: subprocess.check_output(
+            ["cargo", "tree", "--locked", "-p", name, "-e", "normal,build",
+             "--prefix", "none", "--format", "{p} {f}"],
+            cwd=ROOT, encoding="utf-8",
+        ) for name in ("ai7-service", "ai7-desktop")
+    }
     found = problems(meta) + forbidden_names()
+    for folder in ("engine", "recovery"):
+        for path in (ROOT / "crates/ai7-tasks/src" / folder).rglob("*.rs"):
+            if path.name == "tests.rs":
+                continue
+            if re.search(r"\b(UsageEntry|QuotaSnapshot|quota_snapshots|usage_journal|query_quota|QuotaReading)\b",
+                         path.read_text(encoding="utf-8")):
+                found.append(f"{path.name} 自动路径碰到了只读用量或额度")
     if found:
         sys.exit("\n".join(["依赖检查不通过：", *found]))
     missed = [what for what, bad in counterexamples(meta) if not problems(bad)]

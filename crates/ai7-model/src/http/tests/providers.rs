@@ -140,7 +140,7 @@ fn the_three_tried_providers_send_the_same_bytes_as_before() {
         ),
     ];
     for (format, endpoint, model, own, body) in cases {
-        let by_address = prepare(Request {
+        let by_address = prepare_lab(Request {
             model: model.into(),
             ..request(format, endpoint)
         });
@@ -401,7 +401,7 @@ fn only_a_provider_that_asks_gets_the_session() {
     }
     // 照完整地址发的一样：多给了也不带。
     let by_address = |endpoint: &str, session: Option<Session>| {
-        prepare(Request {
+        prepare_lab(Request {
             session,
             ..request(Format::ChatCompletions, endpoint)
         })
@@ -439,7 +439,7 @@ fn the_version_header_goes_to_those_who_document_it() {
         let id = text(&profile["id"]);
         let format = format_of(&endpoint["format"]);
         let by_profile = prepare_for(ask(id, format, "m-1")).unwrap();
-        let by_address = prepare(Request {
+        let by_address = prepare_lab(Request {
             session: Session::new("x-opencode-session", "session-1"),
             ..request(format, by_profile.request.url().as_str())
         });
@@ -480,7 +480,8 @@ fn a_similar_address_is_not_taken_for_a_provider() {
     // 照档案的话是 `max_completion_tokens`。
     let official = "https://api.openai.com/v1/chat/completions";
     let limit = |endpoint: &str| {
-        let prepared = prepare(request(Format::ChatCompletions, endpoint)).unwrap();
+        // 精确匹配的反例包含确认阶段就会被挡下的查询串，直接测底层地址识别。
+        let prepared = prepare_at(request(Format::ChatCompletions, official), endpoint).unwrap();
         sent_body(&prepared).contains("max_completion_tokens")
     };
     assert!(limit(official));
