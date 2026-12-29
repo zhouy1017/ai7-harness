@@ -48,8 +48,8 @@ pub struct Started {
     document: DocumentId,
     grant: i64,
     from: Option<VersionId>,
-    /// 查重起点含旁存。正文和评分仍以 from 为依据。
-    last_at_start: Option<VersionId>,
+    /// 本次开写唯一的交稿号。正文和评分仍以 from 为依据。
+    result: VersionId,
     goal: Goal,
 }
 
@@ -280,19 +280,8 @@ pub fn begin(
         }
     };
     write.touch(book, Area::Documents)?;
-    let last_at_start = write
-        .query_row(
-            "SELECT id FROM document_versions WHERE document=?1 ORDER BY at DESC,seq DESC LIMIT 1",
-            [document.to_string()],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(unreadable)?
-        .as_deref()
-        .map(parse)
-        .transpose()?;
     Ok(Started {
-        last_at_start,
+        result: VersionId::random(),
         book,
         task,
         order: order.0.clone(),
@@ -346,23 +335,12 @@ pub(super) fn finish(
         order,
         document,
         grant: original_grant,
-        last_at_start: _,
+        result,
         from,
         goal,
     } = started;
-    if let Some(found) = result_version(write, started)? {
-        // 已做完的单可重复取回执。取消且撤权后的迟到投递仍答已关闭。
-        let revoked: bool = write
-            .query_row(
-                "SELECT state='cancelled' AND grant_epoch<>?2 FROM tasks WHERE id=?1",
-                params![task.to_string(), original_grant],
-                |r| r.get(0),
-            )
-            .map_err(unreadable)?;
-        if revoked {
-            return Ok(Written::Closed);
-        }
-        return receipt(write, *document, found.version.number, found.beside);
+    if let Some(saved) = prior_receipt(write, started)? {
+        return Ok(saved);
     }
     if grant(write, *document, *task, order)? != Some(*original_grant) {
         return Ok(Written::Closed);
@@ -411,7 +389,7 @@ pub(super) fn finish(
     let id = append(
         write,
         NewVersion {
-            id: None,
+            id: Some(*result),
             document: *document,
             from: *from,
             source: DocumentSource::Ai7,
@@ -815,49 +793,60 @@ pub fn versions(
     Ok(list)
 }
 
-/// 只有一次写入时用任务号重认。多单同篇须由 result_version 带上开写依据。
-pub fn version_for_task(
-    book: &Connection,
-    document: DocumentId,
-    task: TaskId,
-) -> Result<Option<ListedVersion>, ServiceError> {
-    let mut found = versions(book, document)?.into_iter().filter(|one| {
-        one.version
-            .made
-            .as_ref()
-            .is_some_and(|made| made.task == task)
-    });
-    let first = found.next();
-    if found.next().is_some() {
-        return Err(ai7_manuscript::record::refused(
-            "这次任务给同一篇写了多版，请按工单的开写依据查找",
-        ));
-    }
-    Ok(first)
-}
-
-/// 工单回执使用开写时最后一版的 ID（含旁存），合并后现查版号。
+/// 合并可重排版次，工单只认这次开写分配的结果号。
 pub fn result_version(
     book: &Connection,
     started: &Started,
 ) -> Result<Option<ListedVersion>, ServiceError> {
-    let list = versions(book, started.document)?;
-    let base = match started.last_at_start {
-        None if started.from.is_some() => return Err(ErrorKind::NotFound(NotFound::Version).into()),
-        None => 0,
-        Some(id) => {
-            list.iter()
-                .find(|v| v.id == id)
-                .ok_or(ErrorKind::NotFound(NotFound::Version))?
-                .version
-                .number
-        }
+    Ok(versions(book, started.document)?
+        .into_iter()
+        .find(|v| v.id == started.result))
+}
+
+pub(super) fn prior_receipt(
+    book: &Connection,
+    started: &Started,
+) -> Result<Option<Written>, ServiceError> {
+    let Some(found) = result_version(book, started)? else {
+        return Ok(None);
     };
-    Ok(list.into_iter().find(|v| {
-        v.version.number > base
-            && v.version
-                .made
-                .as_ref()
-                .is_some_and(|m| m.task == started.task())
+    let revoked: bool = book
+        .query_row(
+            "SELECT state='cancelled' AND grant_epoch<>?2 FROM tasks WHERE id=?1",
+            params![started.task.to_string(), started.grant],
+            |r| r.get(0),
+        )
+        .map_err(unreadable)?;
+    if revoked {
+        return Ok(Some(Written::Closed));
+    }
+    receipt(book, started.document, found.version.number, found.beside).map(Some)
+}
+
+pub enum Resumed {
+    Finished(Written),
+    Continue(Started),
+}
+
+/// 续做时由任务引擎在同一事务内恢复状态、推进授权代并保存返回的新存盘点。
+/// 拒绝时整笔退回。已存的只交回执；未存的每台各取新号，旧投递由授权代拦下。
+pub fn resume(write: &mut Write<'_>, old: &Started) -> Result<Resumed, ServiceError> {
+    if let Some(done) = prior_receipt(write, old)? {
+        return Ok(Resumed::Finished(done));
+    }
+    can_resume(write, old)?;
+    let grant = grant(write, old.document, old.task, &old.order)?
+        .filter(|g| *g > old.grant)
+        .ok_or_else(|| ai7_manuscript::record::refused("请先恢复这张单并更新授权，再继续写稿"))?;
+    writing_changed(write, old.book)?;
+    Ok(Resumed::Continue(Started {
+        book: old.book,
+        task: old.task,
+        order: old.order.clone(),
+        document: old.document,
+        grant,
+        from: old.from,
+        goal: old.goal.clone(),
+        result: VersionId::random(),
     }))
 }

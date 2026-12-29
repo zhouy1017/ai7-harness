@@ -21,7 +21,8 @@ use crate::{
 
 use super::{
     Made, Notice, PreparedDraft, ScoreReply, Started, Written, itemized_report, read_score,
-    record_score, result_version, screen_draft, spoiler_questions, versions::finish,
+    record_score, result_version, spoiler_questions,
+    versions::{finish, prior_receipt},
 };
 
 pub enum Rating<'a> {
@@ -48,11 +49,13 @@ pub enum Published {
     Missing(Vec<&'static str>),
     ScoreNeeded,
     ScoreCorrection(Vec<Notice>),
+    FactsNeeded(Vec<check::SentenceAt>),
     ReviewNeeded(check::Report),
     Blocked(check::Report),
     Written {
         outcome: Written,
-        checked: check::Report,
+        /// 重投只给原回执，原核查说明由 read_checks 读取。
+        checked: Option<check::Report>,
         notices: Vec<Notice>,
     },
 }
@@ -64,6 +67,13 @@ pub fn publish(
     delivery: Delivery<'_>,
     now: i64,
 ) -> Result<Published, ServiceError> {
+    if let Some(outcome) = prior_receipt(write, started)? {
+        return Ok(Published::Written {
+            outcome,
+            checked: None,
+            notices: vec![],
+        });
+    }
     let (kind, channel) = started.destination(write)?;
     let prepared = delivery.prepared;
     let mut notices = prepared.notices.clone();
@@ -101,7 +111,7 @@ pub fn publish(
             return Ok(Published::Missing(missing));
         }
     }
-    let report = screen_draft(&prepared.draft, context);
+    let (report, reviewable) = super::writing::screened(&prepared.draft, context);
     let questions = spoiler_questions(&prepared.draft, context, &report);
     // 确凿的拦截不允许凭模型答复放行。疑点必须逐条拿到这一稿的复核结果。
     if !report.blocks.is_empty()
@@ -123,6 +133,14 @@ pub fn publish(
             != 1
     }) {
         return Ok(Published::ReviewNeeded(report));
+    }
+    if channel == Channel::External
+        && let Some(sources) = context.sources
+    {
+        let missing = unanswered(&prepared.draft, sources);
+        if !missing.is_empty() {
+            return Ok(Published::FactsNeeded(missing));
+        }
     }
     let previous = started
         .from()
@@ -236,23 +254,34 @@ pub fn publish(
         }
         score.relies = relies;
     }
-    let already = result_version(write, started)?.is_some();
     let outcome = finish(write, started, &prepared.draft, Some(delivery.made), now)?;
-    if !already && !matches!(outcome, Written::Closed) {
+    if !matches!(outcome, Written::Closed) {
         let version =
             result_version(write, started)?.ok_or_else(ai7_manuscript::record::corrupt)?;
-        if let Some(basis) = version.version.manuscript_version {
-            let saved = super::SavedChecks {
-                lines: report.lines(),
-                notices: notices.clone(),
-                spoiler_reviews: questions.len(),
-            };
-            super::checks::stamp(write, version.id, basis, &report, &saved)?;
-        } else if channel == Channel::External {
+        let basis = version.version.manuscript_version;
+        if basis.is_none() && channel == Channel::External {
             return Err(ai7_manuscript::record::refused(
                 "缺少依据稿版本，请重新选择稿件",
             ));
         }
+        let saved = super::SavedChecks {
+            lines: report.lines(),
+            notices: notices.clone(),
+            spoiler_reviews: questions.len(),
+        };
+        let mut passed = report.clone();
+        // 上面已逐条确认每道问题恰有一个“不泄底”。未出题的谜底不适用例外。
+        if reviewable
+            && context
+                .secrets
+                .is_some_and(|s| questions.len() == s.list.len())
+        {
+            passed.items.insert(
+                check::Check::Spoilers,
+                check::State::Done("每条谜底都已复核".into()),
+            );
+        }
+        super::checks::stamp(write, version.id, basis, &passed, &saved)?;
         if let Some(score) = score {
             record_score(
                 write,
@@ -267,9 +296,36 @@ pub fn publish(
     }
     Ok(Published::Written {
         outcome,
-        checked: report,
+        checked: Some(report),
         notices,
     })
+}
+
+fn unanswered(draft: &super::Draft, sources: check::Sources<'_>) -> Vec<check::SentenceAt> {
+    check::factual_sentences(&super::writing::passages(draft))
+        .into_iter()
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let mut claims = sources.claims.iter().filter(|c| c.at == *at);
+            if claims
+                .clone()
+                .any(|c| matches!(c.basis, check::Basis::Opinion))
+                && !claims.any(|c| matches!(c.basis,check::Basis::Grounds(ids) if !ids.is_empty()))
+            {
+                return false;
+            }
+            let mut answers = sources
+                .answers
+                .unwrap_or_default()
+                .iter()
+                .filter(|a| a.at == *at)
+                .map(|a| a.said.trim());
+            let Some(first) = answers.next() else {
+                return true;
+            };
+            !matches!(first, "支持" | "部分" | "不支持") || answers.any(|a| a != first)
+        })
+        .collect()
 }
 
 fn normalize<'a>(

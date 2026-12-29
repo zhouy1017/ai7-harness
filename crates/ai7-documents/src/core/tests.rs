@@ -17,10 +17,7 @@ use ai7_store::{
 };
 use rusqlite::params;
 
-use super::{
-    Draft, Goal, Written, begin, latest, pending, save_edit, version_for_task, versions,
-    versions::finish,
-};
+use super::{Draft, Goal, Written, begin, latest, pending, save_edit, versions, versions::finish};
 
 fn draft(title: &str) -> Draft {
     Draft {
@@ -194,7 +191,7 @@ fn cancelled_or_conflicting_writes_preserve_editor_text() {
         let list = versions(write, document)?;
         assert_eq!(list.last().unwrap().version.at, 60);
         assert!(list.last().unwrap().beside);
-        assert_eq!(version_for_task(write, document, revise)?.unwrap().version.number, 4);
+        assert_eq!(super::result_version(write, &started)?.unwrap().version.number, 4);
         assert_eq!(latest(write, document)?.unwrap().1.title, "合并的手改");
         write.execute("UPDATE tasks SET state = 'cancelled', page = 'finished', grant_epoch = grant_epoch + 1 WHERE id = ?1", [revise.to_string()]).map_err(not_written)?;
         assert_eq!(finish(write, &started, &draft("迟到结果"), None, 70)?, Written::Closed);
@@ -357,7 +354,10 @@ fn merge_two_orders_replay_and_renumber() {
                 }
             );
             assert_eq!(versions(w, d)?.len(), (n + 1) as usize);
-            assert!(version_for_task(w, d, t).is_err());
+            assert_ne!(
+                super::result_version(w, &first)?.unwrap().id,
+                super::result_version(w, &second)?.unwrap().id
+            );
             let title:String=w.query_row("SELECT title FROM document_versions WHERE document=?1 ORDER BY at DESC,seq DESC LIMIT 1",[d.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
             assert_eq!(title, "第二稿");
             Ok(())
@@ -957,7 +957,22 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
         sources: Some(check::Sources {
             grounds: &[],
             claims: &[],
-            answers: Some(&[]),
+            answers: Some(&[
+                check::Answer {
+                    at: check::SentenceAt {
+                        passage: 1,
+                        sentence: 0,
+                    },
+                    said: "支持",
+                },
+                check::Answer {
+                    at: check::SentenceAt {
+                        passage: 1,
+                        sentence: 1,
+                    },
+                    said: "支持",
+                },
+            ]),
         }),
         secrets: Some(check::Secrets {
             list: &[secret],
@@ -1088,7 +1103,15 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
         let saved = super::read_checks(w, id)?.unwrap();
         assert!(saved.lines.iter().any(|s| s.contains("缺揭底章，未查全")));
         assert_eq!(saved.spoiler_reviews, 1);
-        let n:i64=w.query_row("SELECT count(*) FROM checks c JOIN document_versions v ON c.digest=v.digest AND c.version=v.version WHERE v.id=?1",[id.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
+        assert!(matches!(
+            submit(context(), w, &old, &[])?,
+            super::Published::Written {
+                outcome: Written::Saved { version: 1, .. },
+                ..
+            }
+        ));
+        assert!(allowed(w, id, Channel::External)?);
+        let n:i64=w.query_row("SELECT count(*) FROM checks c JOIN document_versions v ON c.digest=v.digest AND c.version=v.version WHERE v.id=?1 AND c.seal NOT LIKE 'note:%'",[id.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
         assert_eq!(n, 3);
         // 同一份正文再查一遍，补齐了揭底章，不应改掉上次检查的说明。
         w.execute(
@@ -1897,4 +1920,251 @@ fn review_rewrite_clears_the_previous_title_marker() {
     let sections = &result.prepared.draft().body.sections;
     assert!(sections[0].title.as_deref() == Some("结构"));
     assert!(sections[1] == old.body.sections[1]);
+}
+
+#[test]
+fn third_interrupted_order_does_not_claim_another_orders_result() {
+    scenario(|w, b, d, t| {
+        initial(w, b, d, TaskId::random())?;
+        let at = latest(w, d)?.unwrap().0;
+        let a = order(w, d, t, "a", 0, "running")?;
+        let first = begin(w, b, t, &a, d, Goal::Revise(at), 25)?;
+        w.execute(
+            "UPDATE work_orders SET state='interrupted' WHERE key='a'",
+            [],
+        )
+        .map_err(not_written)?;
+        let key = order(w, d, t, "b", 1, "running")?;
+        let other = begin(w, b, t, &key, d, Goal::Revise(at), 26)?;
+        assert_eq!(
+            submit(w, &other, "第二单", 27)?,
+            Written::Saved {
+                version: 2,
+                beside: false
+            }
+        );
+        w.execute_batch("UPDATE work_orders SET state='done',receipt='{}' WHERE key='b';UPDATE work_orders SET state='running' WHERE key='a'").map_err(not_written)?;
+        assert!(super::result_version(w, &first)?.is_none());
+        assert!(super::resume(w, &first).is_err());
+        w.execute(
+            "UPDATE tasks SET grant_epoch=grant_epoch+1 WHERE id=?1",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let super::Resumed::Continue(resumed) = super::resume(w, &first)? else {
+            panic!()
+        };
+        assert_eq!(submit(w, &first, "迟到", 28)?, Written::Closed);
+        assert_eq!(
+            submit(w, &resumed, "第一单", 28)?,
+            Written::Saved {
+                version: 3,
+                beside: true
+            }
+        );
+        assert!(
+            matches!(&latest(w,d)?.unwrap().1.body.sections[0].blocks[0], Block::Paragraph{text} if text=="第二单")
+        );
+        assert!(matches!(
+            super::resume(w, &resumed)?,
+            super::Resumed::Finished(Written::Saved {
+                version: 3,
+                beside: true
+            })
+        ));
+        assert_eq!(versions(w, d)?.len(), 3);
+        Ok(())
+    })
+}
+
+fn allowed(w: &Write<'_>, id: VersionId, channel: Channel) -> Result<bool, ServiceError> {
+    use ai7_protocol::work::{
+        order::Work,
+        samples::sample,
+        terms::{Artifact, Operator},
+    };
+    use ai7_runtime::exit::{self, Content};
+    let mut order = sample("normal").order;
+    order.work = Work::DerivedDocument {};
+    order.document = Some(DocumentKind::Press);
+    order.channel = channel;
+    let (body, basis): (String, String) = w
+        .query_row(
+            "SELECT content,coalesce(version,id) FROM document_versions WHERE id=?1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(ai7_store::unreadable)?;
+    Ok(exit::allow(
+        w,
+        &order,
+        Operator::EmitDocument,
+        &[Content {
+            kind: Artifact::DraftDoc,
+            body: &body,
+            version: basis.parse().unwrap(),
+            replaces: false,
+        }],
+    )?
+    .is_ok())
+}
+
+#[test]
+fn third_notes_without_stamps_survive_unchanged_edits() {
+    scenario(|w, b, d, t| {
+        let one = order(w, d, t, "one", 0, "running")?;
+        let started = begin(
+            w,
+            b,
+            t,
+            &one,
+            d,
+            Goal::New {
+                kind: DocumentKind::Press,
+                channel: Channel::Internal,
+                audience: None,
+            },
+            1,
+        )?;
+        let made = super::Made {
+            manuscript: None,
+            used: &MadeWith {
+                task: t,
+                skills: vec![],
+                model: "replay".into(),
+                method: None,
+            },
+        };
+        let doc = prepared(&[("a", "说明")]);
+        let result = super::publish(
+            w,
+            &started,
+            super::Delivery {
+                prepared: &doc,
+                context: check::Article {
+                    manuscript: None,
+                    ..context()
+                },
+                spoiler_answers: &[],
+                rating: super::Rating::Keep,
+                made: &made,
+            },
+            2,
+        )?;
+        assert!(matches!(result, super::Published::Written { .. }));
+        let id = versions(w, d)?[0].id;
+        let saved = super::read_checks(w, id)?.unwrap();
+        assert!(!allowed(w, id, Channel::Internal)?);
+        assert_eq!(
+            w.query_row("SELECT count(*) FROM checks", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        w.execute(
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE task=?1",
+            [t.to_string()],
+        )
+        .map_err(not_written)?;
+        let (at, mut draft, _) = latest(w, d)?.unwrap();
+        draft.title = "另取名".into();
+        let edited = save_edit(w, b, d, at, &draft, 3)?;
+        let copy = super::save_version(w, b, d, edited, None, 4)?;
+        assert!(super::read_checks(w, copy)?.unwrap().lines == saved.lines);
+        draft.body.sections[0].blocks.clear();
+        let edited = save_edit(w, b, d, latest(w, d)?.unwrap().0, &draft, 5)?;
+        let changed = super::save_version(w, b, d, edited, None, 6)?;
+        assert!(super::read_checks(w, changed)?.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn third_unanswered_facts_and_partial_people_do_not_pass_exit() {
+    scenario(|w, b, d, t| {
+        let key = order(w, d, t, "one", 0, "running")?;
+        let first = begin(
+            w,
+            b,
+            t,
+            &key,
+            d,
+            Goal::New {
+                kind: DocumentKind::Press,
+                channel: Channel::External,
+                audience: None,
+            },
+            1,
+        )?;
+        let doc = prepared(&[("a", "前句。后句。")]);
+        let made = super::Made {
+            manuscript: Some((ai7_protocol::ids::RoundId::random(), VersionId::random())),
+            used: &MadeWith {
+                task: t,
+                skills: vec![],
+                model: "replay".into(),
+                method: None,
+            },
+        };
+        let at = |sentence| check::SentenceAt {
+            passage: 1,
+            sentence,
+        };
+        let answers = [
+            check::Answer {
+                at: at(0),
+                said: "支持",
+            },
+            check::Answer {
+                at: at(1),
+                said: "支持",
+            },
+        ];
+        let claims = [
+            check::Claim {
+                at: at(0),
+                basis: check::Basis::Grounds(&["g"]),
+            },
+            check::Claim {
+                at: at(1),
+                basis: check::Basis::Grounds(&["g"]),
+            },
+        ];
+        let run = |w: &mut Write<'_>, answers| {
+            super::publish(
+                w,
+                &first,
+                super::Delivery {
+                    prepared: &doc,
+                    context: check::Article {
+                        sources: Some(check::Sources {
+                            grounds: &[],
+                            claims: &claims,
+                            answers,
+                        }),
+                        secrets: Some(check::Secrets {
+                            list: &[],
+                            chapters: &[],
+                        }),
+                        ..context()
+                    },
+                    spoiler_answers: &[],
+                    rating: super::Rating::Keep,
+                    made: &made,
+                },
+                2,
+            )
+        };
+        assert!(
+            matches!(run(w,Some(&answers[..1]))?,super::Published::FactsNeeded(missing) if missing==[at(1)])
+        );
+        assert!(latest(w, d)?.is_none());
+        assert!(matches!(
+            run(w, Some(&answers))?,
+            super::Published::Written { .. }
+        ));
+        let id = versions(w, d)?[0].id;
+        assert!(super::read_checks(w, id)?.is_some());
+        assert!(!allowed(w, id, Channel::External)?);
+        Ok(())
+    })
 }

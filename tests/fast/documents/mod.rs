@@ -91,10 +91,33 @@ fn review_different_drafts_frozen_by_one_order_survive_real_merge() {
 fn review_detached_draft_kept_once_after_real_merge() {
     let mut here = Machine::with_two_books();
     let doc = seed(&here);
+    let other = here.copy();
     edit(&here, doc, "标题", "正文");
-    let second = VersionId::random();
-    here.edit(0,&format!("INSERT INTO document_versions(id,document,made_by,title,digest,at,content)
-        SELECT '{second}',document,'editor','另存',digest,3,content FROM document_versions WHERE document='{doc}'"));
+    edit(&other, doc, "另一版", "另存");
+    other
+        .shelf()
+        .book(book(0))
+        .run(move |w| {
+            core::save_version(
+                w,
+                book(0),
+                doc,
+                DocumentAt {
+                    version: 1,
+                    edits: 1,
+                },
+                None,
+                3,
+            )
+        })
+        .unwrap();
+    here.merge(&other.backup(Scope::Library), None);
+    let detached = here
+        .shelf()
+        .book(book(0))
+        .run(move |w| Ok(core::latest(w, doc)?.unwrap().2.is_some()))
+        .unwrap();
+    assert!(detached);
     let there = here.copy();
     for m in [&here, &there] {
         m.shelf()
@@ -191,7 +214,13 @@ fn review_structured_publication_keeps_internal_blocks_separate() {
                         sources: Some(check::Sources {
                             grounds: &[],
                             claims: &[],
-                            answers: Some(&[]),
+                            answers: Some(&[check::Answer {
+                                at: check::SentenceAt {
+                                    passage: 1,
+                                    sentence: 0,
+                                },
+                                said: "支持",
+                            }]),
                         }),
                         secrets: Some(check::Secrets {
                             list: &[],
@@ -221,4 +250,262 @@ fn review_structured_publication_keeps_internal_blocks_separate() {
             Ok(())
         })
         .unwrap();
+}
+
+use ai7_documents::{calc, check};
+use ai7_protocol::error::ServiceError;
+use ai7_protocol::{
+    ids::{ParagraphId, RoundId},
+    ops::{
+        documents::{Conclusion, Grade, MadeWith, RiskLevel},
+        manuscript::Paragraph,
+    },
+};
+use ai7_runtime::ops::shown::Shown;
+use ai7_store::queue::Write;
+
+fn start(machine: &Machine, doc: DocumentId, task: TaskId, key: &'static str) -> core::Started {
+    machine.edit(0,&format!(r#"INSERT OR IGNORE INTO tasks(id,kind,title,state,frozen) VALUES('{task}','document','写稿','running','{{}}');
+    INSERT INTO work_orders(task,key,place,kind,target,state,body) VALUES('{task}','{key}',0,'report','{doc}','running','{{"target":{{"on":"document","document":"{doc}"}}}}');"#));
+    machine
+        .shelf()
+        .book(book(0))
+        .run(move |w| {
+            core::begin(
+                w,
+                book(0),
+                task,
+                &OrderKey(key.into()),
+                doc,
+                Goal::Revise(core::latest(w, doc)?.unwrap().0),
+                3,
+            )
+        })
+        .unwrap()
+}
+
+fn file(
+    w: &mut Write<'_>,
+    started: &core::Started,
+    task: TaskId,
+    version: VersionId,
+    text: &str,
+    time: i64,
+) -> Result<core::Written, ServiceError> {
+    let method = calc::Method::builtin();
+    let p = Shown::of(&Paragraph {
+        id: ParagraphId::random(),
+        text: "样段。".into(),
+        level: 0,
+        chapter: None,
+        anchors: vec![],
+        cell: None,
+    });
+    let reply = core::ScoreReply {
+        links: method
+            .items
+            .iter()
+            .map(|i| core::EvidenceLink {
+                item: i.key.clone(),
+                number: 1,
+                origin: core::Origin::New,
+            })
+            .collect(),
+        items: method
+            .items
+            .iter()
+            .map(|i| core::GradeReply {
+                key: i.key.clone(),
+                grade: Some(Grade::Good),
+                fine: calc::Fine::Mid,
+                comment: text.into(),
+                evidence: vec![core::EvidenceReply {
+                    number: 1,
+                    good: true,
+                    says: "依据".into(),
+                    quotes: vec![format!("{{{{quote:{}:s1}}}}", p.paragraph())],
+                }],
+                crucial: vec![],
+            })
+            .collect(),
+        risks: method
+            .risks
+            .iter()
+            .map(|r| core::RiskReply {
+                key: r.key.clone(),
+                level: RiskLevel::Low,
+                note: "说明".into(),
+            })
+            .collect(),
+        conclusion: Some(Conclusion::Recommend),
+    };
+    let draft = core::prepare_draft(
+        core::DraftReply {
+            title: "合并报告".into(),
+            comments: vec![],
+            sections: vec![core::DraftSection {
+                key: "a".into(),
+                title: None,
+                paragraphs: vec![text.into()],
+                relies: Some(Default::default()),
+            }],
+        },
+        &[],
+        true,
+    );
+    let result = core::publish(
+        w,
+        started,
+        core::Delivery {
+            prepared: &draft,
+            spoiler_answers: &[],
+            rating: core::Rating::Rate {
+                method: &method,
+                reply,
+                paragraphs: &[p],
+                stale: &Default::default(),
+            },
+            context: check::Article {
+                channel: ai7_protocol::work::terms::Channel::Internal,
+                passages: &[],
+                people: &[],
+                titles: &[],
+                manuscript: Some(&[]),
+                sources: None,
+                secrets: None,
+                materials: None,
+                examples: None,
+            },
+            made: &core::Made {
+                manuscript: Some((RoundId::random(), version)),
+                used: &MadeWith {
+                    task,
+                    skills: vec![],
+                    model: "replay".into(),
+                    method: None,
+                },
+            },
+        },
+        time,
+    )?;
+    let core::Published::Written { outcome, .. } = result else {
+        panic!("没有交稿")
+    };
+    Ok(outcome)
+}
+
+#[test]
+fn third_remote_first_order_cannot_swallow_second_order() {
+    let mut here = Machine::with_two_books();
+    let doc = seed(&here);
+    let there = here.copy();
+    let t = TaskId::random();
+    let basis = VersionId::random();
+    let mut starts = Vec::new();
+    for (machine, at) in [(&here, 4), (&there, 6)] {
+        let first = start(machine, doc, t, "one");
+        starts.push(serde_json::to_string(&first).unwrap());
+        machine
+            .shelf()
+            .book(book(0))
+            .run(move |w| file(w, &first, t, basis, "同一篇", at))
+            .unwrap();
+        machine.edit(
+            0,
+            "UPDATE work_orders SET state='done',receipt='{}' WHERE key='one'",
+        );
+    }
+    let second = start(&here, doc, t, "two");
+    here.merge(&there.backup(Scope::Library), None);
+
+    let expected = core::Written::Saved {
+        version: 4,
+        beside: true,
+    };
+    let (written, again, firsts, count, score, body, notes) = here
+        .shelf()
+        .book(book(0))
+        .run(move |w| {
+            let written = file(w, &second, t, basis, "第二单", 7)?;
+            let list = core::versions(w, doc)?;
+            let id = list.last().unwrap().id;
+            let score =
+                core::read_score(w, id)?.is_some_and(|s| s.sheet.items[0].comment == "第二单");
+            let body: String = w
+                .query_row(
+                    "SELECT content FROM document_versions WHERE id=?1",
+                    [id.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut firsts = Vec::new();
+            let mut notes = 0;
+            for s in &starts {
+                let first = serde_json::from_str(s).unwrap();
+                firsts.push(file(w, &first, t, basis, "同一篇", 8)?);
+                if let Some(v) = core::result_version(w, &first)?
+                    && core::read_checks(w, v.id)?.is_some()
+                {
+                    notes += 1;
+                }
+            }
+            let again = file(w, &second, t, basis, "第二单", 9)?;
+            Ok((
+                written,
+                again,
+                firsts,
+                core::versions(w, doc)?.len(),
+                score,
+                body.contains("第二单"),
+                notes,
+            ))
+        })
+        .unwrap();
+    assert_eq!(written, expected);
+    assert_eq!(again, expected);
+    assert_eq!(count, 4);
+    assert!(score && body);
+    assert_eq!(
+        firsts,
+        [
+            core::Written::Saved {
+                version: 2,
+                beside: false
+            },
+            core::Written::Saved {
+                version: 3,
+                beside: false
+            }
+        ]
+    );
+    assert_eq!(notes, 2);
+}
+
+#[test]
+fn third_two_machines_resume_same_checkpoint_and_keep_both_results() {
+    let mut here = Machine::with_two_books();
+    let doc = seed(&here);
+    let t = TaskId::random();
+    let basis = VersionId::random();
+    let started = start(&here, doc, t, "one");
+    let checkpoint = serde_json::to_string(&started).unwrap();
+    here.edit(0,"UPDATE tasks SET state='interrupted',page='needs_editor' WHERE kind='document';UPDATE work_orders SET state='interrupted' WHERE key='one'");
+    let there = here.copy();
+    for (machine, text) in [(&here, "续写甲"), (&there, "续写乙")] {
+        let old = serde_json::from_str(&checkpoint).unwrap();
+        machine.shelf().book(book(0)).run(move|w|{
+            w.execute_batch("UPDATE tasks SET state='running',page='running',grant_epoch=grant_epoch+1 WHERE kind='document';UPDATE work_orders SET state='running' WHERE key='one'").map_err(ai7_store::not_written)?;
+            let core::Resumed::Continue(now)=core::resume(w,&old)? else{panic!()};
+            file(w,&now,t,basis,text,6)
+        }).unwrap();
+    }
+    here.merge(&there.backup(Scope::Library), None);
+    assert_eq!(here.in_book(0,"SELECT CAST(count(DISTINCT content) AS TEXT) FROM document_versions WHERE task IS NOT NULL"),["2"]);
+    assert_eq!(
+        here.in_book(
+            0,
+            "SELECT CAST(count(*) AS TEXT) FROM checks WHERE seal LIKE 'note:%'"
+        ),
+        ["2"]
+    );
 }

@@ -432,12 +432,20 @@ pub(super) fn section_passages(section: &Section) -> Vec<check::Passage<'_>> {
 
 /// 每次修改以后对新文字重查，不接收上一版的章。
 pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report {
+    screened(draft, context).0
+}
+
+/// 第二项只在程序原本查全、仅因揭底章或人物表不完整才降为部分核查时成立。
+pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Report, bool) {
     let passages = passages(draft);
     let Some(secrets) = context.secrets else {
-        return check::check_article(&check::Article {
-            passages: &passages,
-            ..context
-        });
+        return (
+            check::check_article(&check::Article {
+                passages: &passages,
+                ..context
+            }),
+            false,
+        );
     };
     // 以归并后的人物表补齐每一个人的叫法，重名而无法唯一认人的不擅自合并。
     let mut incomplete = context.people.is_empty();
@@ -477,6 +485,7 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
         }),
         ..context
     });
+    let mut reviewable = false;
     if context.channel == Channel::External {
         for block in &mut report.blocks {
             if matches!(block.why, check::BlockWhy::Spoiler { .. })
@@ -504,6 +513,11 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
             details.push("缺揭底章，未查全");
         }
         if !details.is_empty() {
+            reviewable = !list.is_empty()
+                && matches!(
+                    report.items.get(&check::Check::Spoilers),
+                    Some(check::State::Done(_))
+                );
             if let Some(check::State::Partly(s) | check::State::Done(s)) =
                 report.items.get(&check::Check::Spoilers)
             {
@@ -515,7 +529,7 @@ pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report
             );
         }
     }
-    report
+    (report, reviewable)
 }
 
 /// 更新请求的原文只取差异，旧文新文成对标号。
