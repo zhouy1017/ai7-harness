@@ -440,6 +440,15 @@ fn quoted_spans(text: &str) -> Vec<&str> {
 
 /// 把 `draft` 里的占位换成 `source` 里的原话，对不上的和写坏的拿掉，再核一遍剩下带引号的话。
 pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, false)
+}
+
+/// 模型交稿时只许用占位。旧稿核对仍可用 fill 检查已写出的直接引文。
+pub(crate) fn placeholders(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, true)
+}
+
+fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) -> Filled {
     let draft = draft.replace(MARK, "");
     let mut text = String::new();
     // 和 `text` 一样，只是原话处换成记号。
@@ -502,7 +511,7 @@ pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
-        if !known {
+        if strict || !known {
             unverified.push(said);
         }
     }

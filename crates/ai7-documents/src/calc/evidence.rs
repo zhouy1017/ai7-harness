@@ -204,6 +204,7 @@ pub(super) struct Carried {
     pub retired: Vec<PriorEvidence>,
     /// 认上了的：旧的一条，这一次写成了什么样。
     pub moved: Vec<(Cited, Cited)>,
+    pub recognized: Vec<(u32, Option<u32>)>,
     /// 要请编辑看一眼的，按编号。
     pub unsure: Vec<Uncertain>,
 }
@@ -345,6 +346,11 @@ pub(super) fn carry(
         }
     }
 
+    let recognized = evidence
+        .iter()
+        .zip(&found)
+        .map(|(one, hit)| (one.number, hit.and_then(|at| known[at].0.number)))
+        .collect();
     let moved = found
         .iter()
         .zip(&cited)
@@ -376,6 +382,7 @@ pub(super) fn carry(
         rejected,
         former,
         moved,
+        recognized,
         unsure,
         retired,
     }

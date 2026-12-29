@@ -174,3 +174,44 @@ fn category_name(category: FindingCategory) -> &'static str {
         FindingCategory::Other => "其他",
     }
 }
+
+/// 正文只引用发现号，详情保留在同一节的依据里。冲突各方、孤证都按原号查，不拿归并标题替换它们。
+pub fn group_findings(
+    mut prepared: super::PreparedDraft,
+    known: &[FindingId],
+    groups: &[crate::calc::Point<FindingId>],
+) -> Result<super::PreparedDraft, crate::calc::PlacedTwice<FindingId>> {
+    let merged = crate::calc::merge(known, groups)?;
+    let sections = &mut prepared.draft.body.sections;
+    let mut missing = merged.other;
+    for group in merged.points {
+        if let Some(section) = sections.iter_mut().find(|one| one.key == group.title) {
+            section
+                .entry
+                .get_or_insert_default()
+                .findings
+                .extend(group.ids);
+        } else {
+            missing.extend(group.ids);
+        }
+    }
+    if !missing.is_empty() {
+        let mut key = String::from("other");
+        while sections.iter().any(|one| one.key == key) {
+            key.push('_');
+        }
+        sections.push(Section {
+            key,
+            title: Some("其他（归并时漏列）".into()),
+            set_by: SetBy::Ai7,
+            blocks: vec![Block::Paragraph {
+                text: format!("还有 {} 条发现未归入要点，见本节依据。", missing.len()),
+            }],
+            entry: Some(EntryDetail {
+                findings: missing,
+                ..EntryDetail::default()
+            }),
+        });
+    }
+    Ok(prepared)
+}

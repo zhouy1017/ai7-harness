@@ -96,7 +96,7 @@ impl<'a> Source<'a> {
     }
 
     pub fn fill(&self, text: &str) -> calc::Filled {
-        let mut filled = calc::fill(text, &self.texts);
+        let mut filled = calc::placeholders(text, &self.texts);
         let before = filled.quotes.len();
         filled.quotes.retain_mut(|quote| {
             let at = quote.at;
@@ -225,6 +225,67 @@ pub fn calculate(
         conclusion: reply.conclusion,
     };
     calc::score(method, &answer, previous)
+}
+
+/// 模板可以换。模型只看本次评估项、风险说明和三种评分材料，拿不到起草请求。
+pub fn score_request(instructions: &str, method: &Method, input: ScoreInput<'_>) -> Value {
+    let items: Vec<_> = method
+        .items
+        .iter()
+        .map(|one| json!({"key":one.key,"name":one.name}))
+        .collect();
+    let risks: Vec<_> = method
+        .risks
+        .iter()
+        .map(|one| json!({"key":one.key,"name":one.name}))
+        .collect();
+    json!({"instructions":instructions,"items":items,"risks":risks,"material":score_material(input)})
+}
+
+/// 报告起草自报的来历。“新增”也要明说，不能把漏答当成新增。
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Origin {
+    New,
+    Previous(u32),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceLink {
+    pub item: String,
+    pub number: u32,
+    pub origin: Origin,
+}
+
+pub(super) fn reconcile(score: &mut Scored, links: &[EvidenceLink]) -> bool {
+    if score.origins.len() != links.len() {
+        return false;
+    }
+    for (item, number, recognized) in &score.origins {
+        let mut answers = links
+            .iter()
+            .filter(|one| one.item == *item && one.number == *number);
+        let Some(one) = answers.next() else {
+            return false;
+        };
+        if answers.next().is_some() {
+            return false;
+        }
+        let claimed = match one.origin {
+            Origin::New => None,
+            Origin::Previous(old) => Some(old),
+        };
+        if claimed != *recognized {
+            score.notes.push(calc::Note::OriginMismatch {
+                item: item.clone(),
+                number: *number,
+                claimed,
+                recognized: *recognized,
+            });
+        }
+    }
+    true
 }
 
 #[cfg(test)]

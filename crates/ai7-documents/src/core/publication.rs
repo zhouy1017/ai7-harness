@@ -34,9 +34,10 @@ pub enum Rating<'a> {
 pub struct Delivery<'a> {
     pub prepared: &'a PreparedDraft,
     pub context: check::Article<'a>,
-    /// 序号照本次 spoiler_questions 的结果。true 表示已核实会泄底。
-    pub spoiler_answers: &'a [(usize, bool)],
+    /// 问题号照本次 spoiler_questions 的结果。true 表示已核实会泄底。
+    pub spoiler_answers: &'a [(String, bool)],
     pub made: &'a Made<'a>,
+    pub links: &'a [super::EvidenceLink],
     pub rating: Rating<'a>,
 }
 
@@ -60,32 +61,37 @@ pub fn publish(
 ) -> Result<Published, ServiceError> {
     let (kind, channel) = started.destination(write)?;
     let prepared = delivery.prepared;
-    if prepared.retry_title || !prepared.retry.is_empty() {
+    if prepared.draft.body.sections.is_empty() || prepared.retry_title || !prepared.retry.is_empty()
+    {
         return Ok(Published::RewriteNeeded);
     }
-    let report = screen_draft(
-        &prepared.draft,
-        check::Article {
-            channel,
-            ..delivery.context
-        },
-    );
-    if !report.blocks.is_empty() {
-        return Ok(Published::Blocked(report));
+    if kind == DocumentKind::ItemizedReport || delivery.made.used.task != started.task() {
+        return Err(ai7_manuscript::record::refused(
+            "请核对文档种类和这次写稿任务",
+        ));
     }
-    let questions = spoiler_questions(&report);
-    if delivery
-        .spoiler_answers
-        .iter()
-        .any(|(id, yes)| *id < questions.len() && *yes)
+    let context = check::Article {
+        channel,
+        ..delivery.context
+    };
+    let report = screen_draft(&prepared.draft, context);
+    let questions = spoiler_questions(&prepared.draft, context, &report);
+    // 确凿的拦截不允许凭模型答复放行。疑点必须逐条拿到这一稿的复核结果。
+    if !report.blocks.is_empty()
+        || questions.iter().any(|q| {
+            delivery
+                .spoiler_answers
+                .iter()
+                .any(|(id, yes)| id == &q.id && *yes)
+        })
     {
         return Ok(Published::Blocked(report));
     }
-    if (0..questions.len()).any(|id| {
+    if questions.iter().any(|q| {
         delivery
             .spoiler_answers
             .iter()
-            .filter(|answer| answer.0 == id)
+            .filter(|(id, _)| id == &q.id)
             .count()
             != 1
     }) {
@@ -103,20 +109,43 @@ pub fn publish(
             reply,
             paragraphs,
             stale,
-        } => Some(calculate(
-            method,
-            reply,
-            paragraphs,
-            stale,
-            previous.as_ref(),
-        )),
+        } => {
+            let mut scored = calculate(method, reply, paragraphs, stale, previous.as_ref());
+            if !super::scoring::reconcile(&mut scored, delivery.links)
+                || method.risks.iter().any(|spec| {
+                    !scored
+                        .sheet
+                        .risks
+                        .iter()
+                        .any(|r| r.key == spec.key && !r.note.trim().is_empty())
+                })
+            {
+                return Ok(Published::ScoreNeeded);
+            }
+            Some(scored)
+        }
     };
     if matches!(
         kind,
         DocumentKind::EditorialReport | DocumentKind::AuthorReport
-    ) && score.is_none()
-    {
-        return Ok(Published::ScoreNeeded);
+    ) {
+        let Some(score) = &score else {
+            return Ok(Published::ScoreNeeded);
+        };
+        let sheet = &score.sheet;
+        if sheet.total.is_none()
+            || sheet.conclusion.is_none()
+            || sheet.items.iter().any(|i| i.comment.trim().is_empty())
+        {
+            return Ok(Published::ScoreNeeded);
+        }
+        if sheet.conclusion != Some(ai7_protocol::ops::documents::Conclusion::Recommend)
+            && super::writing::passages(&prepared.draft)
+                .iter()
+                .any(|one| one.text.replace("不推荐出版", "").contains("推荐出版"))
+        {
+            return Ok(Published::RewriteNeeded);
+        }
     }
     let outcome = finish(write, started, &prepared.draft, Some(delivery.made), now)?;
     if !matches!(outcome, Written::Closed)

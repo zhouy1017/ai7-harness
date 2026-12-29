@@ -19,6 +19,7 @@ pub use evidence::{Cited, PriorEvidence, Seen};
 pub use itemized::{Itemized, itemize};
 pub use judge::{ItemState, KeptCrucial};
 pub use merge::{Merged, PlacedTwice, Point, merge};
+pub(crate) use quotes::placeholders;
 pub use quotes::{Filled, fill};
 pub use rewrite::{
     Changed, Relies, Spliced, Update, Updated, affected, changed, recomment, splice, updated,

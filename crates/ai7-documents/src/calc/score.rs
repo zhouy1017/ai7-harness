@@ -156,6 +156,13 @@ pub enum Note {
         current: Cited,
         prior: Vec<PriorEvidence>,
     },
+    /// 起草时自报的来历和认法不同，只作记录，不凭模型自报改动推翻状态。
+    OriginMismatch {
+        item: String,
+        number: u32,
+        claimed: Option<u32>,
+        recognized: Option<u32>,
+    },
     /// 旧版未复核的高风险，这次没再报为高风险。
     PriorHighRisk { key: String, name: String },
     /// 高风险或风险没标全，撤掉了“推荐出版”。
@@ -171,6 +178,9 @@ pub struct Scored {
     /// 还没处置的“看一眼”。另存，重写时不拿旧的当新提醒。
     #[serde(default)]
     pub pending: Vec<Note>,
+    /// 本次编号和程序认到的上次编号，按项取。
+    #[serde(default)]
+    pub origins: Vec<(String, u32, Option<u32>)>,
 }
 
 impl Scored {
@@ -181,6 +191,7 @@ impl Scored {
             states: Vec::new(),
             notes: Vec::new(),
             pending: Vec::new(),
+            origins: Vec::new(),
         }
     }
 
@@ -261,6 +272,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
     let mut notes = Vec::new();
     let mut items = Vec::new();
     let mut states = Vec::new();
+    let mut origins = Vec::new();
 
     for spec in &method.items {
         let mut given = answer.items.iter().filter(|one| one.key == spec.key);
@@ -272,6 +284,12 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         let elsewhere = previous.map(|one| struck_elsewhere(one, &spec.key));
         let elsewhere = elsewhere.unwrap_or_default();
         let carried = carry(&spec.key, &mut evidence, before, record, &elsewhere);
+        origins.extend(
+            carried
+                .recognized
+                .into_iter()
+                .map(|(number, from)| (spec.key.clone(), number, from)),
+        );
         notes.extend(carried.unsure.into_iter().map(|one| Note::Unsure {
             item: spec.key.clone(),
             number: one.number,
@@ -449,6 +467,7 @@ pub fn score(method: &Method, answer: &Answer, previous: Option<&Scored>) -> Sco
         states,
         notes,
         pending,
+        origins,
     };
     settle(method, &mut scored);
     scored

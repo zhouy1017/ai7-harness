@@ -1,25 +1,27 @@
 //! 文档的结构、版本和防泄底。
 
 mod publication;
+mod revision;
 mod scan;
+pub use revision::{Refresh, Revision, refresh, revise, rewrite_comments};
 mod scores;
 mod scoring;
 mod versions;
 mod writing;
 
-pub use scan::{commit_window, dispose_finding, itemized_report, register_volumes};
+pub use scan::{commit_window, dispose_finding, group_findings, itemized_report, register_volumes};
 pub use scores::{read_score, record_score};
 pub use scoring::{
-    CrucialReply, EvidenceReply, GradeReply, RiskReply, SCORE_INSTRUCTIONS, ScoreInput, ScoreReply,
-    calculate, score_material,
+    CrucialReply, EvidenceLink, EvidenceReply, GradeReply, Origin, RiskReply, SCORE_INSTRUCTIONS,
+    ScoreInput, ScoreReply, calculate, score_material, score_request,
 };
 pub use versions::{
     Draft, Goal, Latest, ListedVersion, Made, Started, Written, begin, can_resume, latest, pending,
     result_version, save_edit, save_version, version_for_task, versions, writing_changed,
 };
 pub use writing::{
-    ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, PreparedDraft, WritingInput,
-    WritingMaterial, prepare_draft, screen_draft, spoiler_questions, update_material,
+    ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, PreparedDraft, SpoilerQuestion,
+    WritingInput, WritingMaterial, prepare_draft, screen_draft, spoiler_questions, update_material,
     writing_material,
 };
 

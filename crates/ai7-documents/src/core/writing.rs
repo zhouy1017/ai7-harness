@@ -20,6 +20,9 @@ use crate::{
     check,
 };
 
+/// 文章和判档各一份文字，跟随 core 编译，离线重放不依赖工作目录。
+/// T-419 可直接替换 article-default.md，或把选用的技能正文传给 WritingInput.directions。
+/// 两份审稿报告沿用 assets/skills/report.*.md。写法变动不改组装、核对和存版。
 /// 出厂初稿写法，须同样例复核。【待验】
 pub const ARTICLE_DIRECTIONS: &str = include_str!("article-default.md");
 
@@ -42,6 +45,7 @@ pub struct WritingInput<'a> {
     pub read_through: bool,
     pub materials: &'a [WritingMaterial<'a>],
     pub old: Option<&'a Scored>,
+    pub current: Option<&'a Scored>,
     pub findings: &'a [FindingId],
 }
 
@@ -77,6 +81,8 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
         "read_through": input.read_through,
         "materials": materials,
         "previous_evidence": previous,
+        "current_evidence":input.current.into_iter().flat_map(|s|&s.sheet.items).flat_map(|item|item.evidence.iter().map(|one|json!({"item":item.key,"number":one.number}))).collect::<Vec<_>>(),
+        "conclusion":input.current.and_then(|s|s.sheet.conclusion),
         "findings": input.findings,
     })
 }
@@ -121,13 +127,17 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
     let mut sections = Vec::new();
     let mut keys = BTreeSet::new();
     let check = |text: &str| {
-        let filled = source.fill(text);
+        let filled = source.fill(&text.replace("\r\n", "\n").replace('\r', "\n"));
         let valid = filled.dropped == 0
             && filled.unverified.is_empty()
             && calc::absence_claims(&filled.text, read_through).is_empty();
         valid.then_some(filled)
     };
     for one in reply.sections {
+        if one.paragraphs.iter().all(|s| s.trim().is_empty()) {
+            retry.push(one.key);
+            continue;
+        }
         let title = match one.title.as_deref().map(check) {
             Some(None) => {
                 retry.push(one.key);
@@ -143,7 +153,16 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
             let blocks = filled
                 .into_iter()
                 .map(|part| {
-                    entry.seen.extend(part.quotes);
+                    entry.seen.extend(part.quotes.iter().cloned());
+                    if let [quote] = part.quotes.as_slice()
+                        && part.text == quote.quote
+                    {
+                        return Block::Quote {
+                            text: part.text,
+                            at: Some(quote.at),
+                            verified: true,
+                        };
+                    }
                     Block::Paragraph { text: part.text }
                 })
                 .collect();
@@ -158,7 +177,7 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
             retry.push(one.key);
         }
     }
-    let title = check(&reply.title);
+    let title = check(&reply.title).filter(|one| !one.text.trim().is_empty());
     let retry_title = title.is_none();
     PreparedDraft {
         draft: Draft {
@@ -170,22 +189,62 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
     }
 }
 
-/// T-441 返回的语义疑点，交由模型对照这些位置复核。确凿的程序拦截已经在 report.blocks 里。
-pub fn spoiler_questions(report: &check::Report) -> Vec<(usize, &[check::Spot])> {
-    report
-        .hints
+/// 语义复核只供内部，用成稿和谜底共同标识这次问题。改写后旧答复作废。
+pub struct SpoilerQuestion<'a> {
+    pub id: String,
+    pub secret: usize,
+    pub spots: Vec<&'a check::Spot>,
+}
+
+pub fn spoiler_questions<'a>(
+    draft: &Draft,
+    context: check::Article<'_>,
+    report: &'a check::Report,
+) -> Vec<SpoilerQuestion<'a>> {
+    if context.channel != Channel::External {
+        return Vec::new();
+    }
+    let Some(secrets) = context.secrets else {
+        return Vec::new();
+    };
+    let digest = check::article_digest(context.channel, &passages(draft));
+    let chapter = |id| secrets.chapters.iter().position(|one| *one == id);
+    secrets
+        .list
         .iter()
-        .filter_map(|hint| {
-            if let check::HintWhy::MaybeSpoiler { secret } = hint.why {
-                Some((secret, hint.at.as_slice()))
-            } else {
-                None
+        .enumerate()
+        .filter_map(|(secret, one)| {
+            // 即使关键词全换，仍交语义复核；已在揭底章以前写明的除外。
+            let reveal = chapter(one.reveal.chapter)?;
+            if one
+                .told_in
+                .iter()
+                .filter_map(|id| chapter(*id))
+                .any(|at| at < reveal)
+            {
+                return None;
             }
+            let hints = report
+                .hints
+                .iter()
+                .filter(|h| h.why == check::HintWhy::MaybeSpoiler { secret })
+                .flat_map(|h| &h.at);
+            let blocks = report
+                .blocks
+                .iter()
+                .filter(|b| b.why == check::BlockWhy::Spoiler { secret })
+                .flat_map(|b| &b.at);
+            let key = format!("{digest}/{secret}/{one:?}/{:?}", context.people);
+            Some(SpoilerQuestion {
+                id: format!("{:032x}", ai7_text::fingerprint(&key)),
+                secret,
+                spots: hints.chain(blocks).collect(),
+            })
         })
         .collect()
 }
 
-fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
+pub(super) fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
     let mut found = vec![check::Passage::title(&draft.title)];
     for section in &draft.body.sections {
         found.extend(section.title.as_deref().map(check::Passage::title));
@@ -215,10 +274,61 @@ fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
 /// 每次修改以后对新文字重查，不接收上一版的章。
 pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report {
     let passages = passages(draft);
-    check::check_article(&check::Article {
+    let Some(secrets) = context.secrets else {
+        return check::check_article(&check::Article {
+            passages: &passages,
+            ..context
+        });
+    };
+    // 以归并后的人物表补齐每一个人的叫法，重名而无法唯一认人的不擅自合并。
+    let people: Vec<Vec<_>> = secrets
+        .list
+        .iter()
+        .map(|one| {
+            one.who
+                .iter()
+                .map(|who| {
+                    let mut matched = context
+                        .people
+                        .iter()
+                        .filter(|person| who.names.iter().any(|name| person.names.contains(name)));
+                    match (matched.next(), matched.next()) {
+                        (Some(person), None) => *person,
+                        _ => *who,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let list: Vec<_> = secrets
+        .list
+        .iter()
+        .zip(&people)
+        .map(|(one, who)| check::Secret { who, ..*one })
+        .collect();
+    let mut report = check::check_article(&check::Article {
         passages: &passages,
+        secrets: Some(check::Secrets {
+            list: &list,
+            ..secrets
+        }),
         ..context
-    })
+    });
+    if context.channel == Channel::External
+        && list
+            .iter()
+            .any(|s| !secrets.chapters.contains(&s.reveal.chapter))
+    {
+        let detail = match report.items.get(&check::Check::Spoilers) {
+            Some(check::State::Done(s) | check::State::Partly(s)) => s.as_str(),
+            _ => "",
+        };
+        report.items.insert(
+            check::Check::Spoilers,
+            check::State::Partly(format!("{detail}。缺揭底章，未查全。")),
+        );
+    }
+    report
 }
 
 /// 更新请求的原文只取差异，旧文新文成对标号。
