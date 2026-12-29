@@ -205,6 +205,85 @@ fn stored(d: &Draft, a: Value) -> ai7_archive::Reconciliation {
 }
 
 #[test]
+fn a_malformed_event_cannot_put_a_dead_person_at_the_scene() {
+    let d = Draft::new(&["1937年小林死了，1938年小林出门。"]);
+    let mut death = life();
+    death["value"] = json!("死了");
+    death["quote"] = json!("死了");
+    death["time"] = absolute(1937);
+    for (field, bad) in [("p", json!("1")), ("quote", json!(""))] {
+        let mut e = event("出门");
+        e["time"] = absolute(1938);
+        e[field] = bad;
+        let reply = answer(vec![death.clone()], vec![e]);
+        let parsed = read_chapter_answer(&d.chapter(), &reply.to_string()).unwrap();
+        assert_eq!(parsed.receipt.invalid, 1);
+        let data = stored(&d, reply);
+        let e = &data.events[0];
+        assert_eq!(e.time.text.as_deref(), Some("1938年"));
+        assert_eq!(e.gist, "一件事");
+        let report = reconcile(&Input {
+            facts: &data.facts,
+            events: &data.events,
+            people: &data.people,
+            ..Default::default()
+        });
+        assert!(report.candidates.is_empty());
+        assert!(e.time.from.is_none() && e.time.to.is_none());
+    }
+}
+
+#[test]
+fn unrelated_unresolved_facts_do_not_change_an_existing_candidate_key() {
+    let d = Draft::new(&["另有一人。甲死在乙死后三天，乙死在甲死后三天。"]);
+    let unknown = |subject: &str, quote: &str| {
+        let mut f = life();
+        f["who"] = json!("");
+        f["subject"] = json!(subject);
+        f["quote"] = json!(quote);
+        f["value"] = json!(quote);
+        f
+    };
+    let extra = unknown("丙", "另有一人");
+    let check = |mut facts: Vec<Value>| {
+        let mut a = unknown("甲", "甲死在乙死后三天");
+        let mut b = unknown("乙", "乙死在甲死后三天");
+        a["time"] = relative(&format!("f{}", facts.len() + 2));
+        b["time"] = relative(&format!("f{}", facts.len() + 1));
+        facts.extend([a, b]);
+        let data = stored(&d, answer(facts, vec![]));
+        let ids: std::collections::BTreeSet<_> =
+            data.facts.iter().map(|f| f.mention.number).collect();
+        assert_eq!(ids.len(), data.facts.len());
+        assert!(ids.iter().all(|&id| id > 2));
+        let item = |r| match r {
+            Reference::Fact(i) => Item::Fact(i),
+            Reference::Event(i) => Item::Event(i),
+        };
+        let since: Vec<_> = data
+            .since
+            .iter()
+            .map(|&(a, b)| (item(a), item(b)))
+            .collect();
+        let report = reconcile(&Input {
+            facts: &data.facts,
+            people: &data.people,
+            since: &since,
+            ..Default::default()
+        });
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(
+            report.candidates[0].rule,
+            ai7_reading::candidates::Rule::Order
+        );
+        report.candidates[0].key.clone()
+    };
+    let key = check(vec![]);
+    assert_eq!(key, check(vec![extra.clone()]));
+    assert_eq!(key, check(vec![extra.clone(), extra]));
+}
+
+#[test]
 fn unresolved_mentions_never_create_a_posthumous_appearance() {
     let d = Draft::new(&["1937年小林死了，1938年小江在上海。"]);
     let mut death = life();

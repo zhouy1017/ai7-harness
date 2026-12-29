@@ -106,7 +106,9 @@ fn only_the_latest_active_editor_decision_for_the_pair_reaches_requests() {
 
 #[test]
 fn rejected_corrections_are_not_storage_failures() {
-    use ai7_protocol::error::{EditInvalid, ErrorKind, NextStep, UndoRefused};
+    use ai7_protocol::error::{
+        EditInvalid, ErrorKind, NextStep, NotFound, UndoRefused, WriteIdReused,
+    };
     let (b, _, r) = setup();
     let apply = |req: CorrectArchive| b.store.run(move |w| correct(w, 10, &req));
     let missing = UndoCorrection {
@@ -126,10 +128,21 @@ fn rejected_corrections_are_not_storage_failures() {
     let mut wrong = r.clone();
     wrong.source.conflict = Some("b".into());
     let mismatch = apply(wrong).unwrap_err();
+    let mut absent = r.clone();
+    absent.source.mark = Some(MarkId::random());
+    assert_eq!(
+        apply(absent).unwrap_err().kind,
+        ErrorKind::NotFound(NotFound::Mark)
+    );
     apply(r.clone()).unwrap();
     let mut changed = r.clone();
     changed.reason.push('改');
     let clash = apply(changed).unwrap_err();
+    assert_eq!(
+        clash.kind,
+        ErrorKind::WriteIdReused(WriteIdReused::DifferentParams)
+    );
+    assert_ne!(clash.kind, mismatch.kind);
     for e in [&clash, &mismatch] {
         assert!(!matches!(e.kind, ErrorKind::StorageFailed(_)));
         assert_eq!(e.next, NextStep::RefreshCompare);

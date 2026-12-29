@@ -92,7 +92,8 @@ impl Anchors {
             }
             _ => None,
         };
-        if valid_time {
+        // 事实的值和时间分开核。事件本身写坏时，时间原话仍留着，但不能据此认定在场。
+        if valid_time && (attr.is_some() || !invalid) {
             match self.range(&raw["time"], kind, index) {
                 Ok(Some((a, b))) => {
                     time.from = Some(a.to_string());

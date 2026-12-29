@@ -1,6 +1,6 @@
 //! 把同一份现稿的章条目和归并结果交给对账。序号指下面两张扁平表，从 0 数。
 use crate::{
-    AgeBasis, Attribute, BookTime, Entry, EntryKind, Layer, MentionKey, Place, Table,
+    AgeBasis, Attribute, BookTime, Entry, EntryKind, Layer, MentionKey, Place, Structured, Table,
     names::{NameKind, classify, normal_name},
     normalize::location,
 };
@@ -8,7 +8,7 @@ use ai7_protocol::work::{
     archive as wire,
     norm::{Moment, Norm, Said},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 调用方按同名分支换成 candidates::Item，档案不反向依赖读稿包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +106,8 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
             }
         }
         // 库里的 0 只表示未对上人。对账按键认人，逐条借一个本章没用过的号，绝不写回。
-        let used: std::collections::HashSet<_> = entry.people.iter().map(|p| p.number).collect();
-        let mut unused = (1..=u32::MAX).rev().filter(|n| !used.contains(n));
+        let used: HashSet<_> = entry.people.iter().map(|p| p.number).collect();
+        let mut temporary = HashSet::new();
         let mut positions = HashMap::new();
         let mut pending = Vec::new();
         let mut record = |kind, reference, at: Option<&Place>, t: &BookTime| {
@@ -125,7 +125,14 @@ pub fn reconciliation(entries: &[Entry], table: &Table) -> Reconciliation {
             let index = result.facts.len();
             let mut who = mention(f.mention);
             if !used.contains(&who.number) || who.number == 0 {
-                who.number = unused.next().expect("一章的事实与人物数不超过可用序号");
+                // 号码会进候选键，按位置和内容取，只有撞号（含完全重复的事实）才顺延。
+                let at = f.at.as_ref().map(|p| location('f', p));
+                let seed = serde_json::to_string(&(at, f.content())).expect("事实内容可序列化");
+                let mut number = ai7_text::fingerprint(&seed) as u32;
+                while number == 0 || used.contains(&number) || !temporary.insert(number) {
+                    number = number.wrapping_add(1);
+                }
+                who.number = number;
             }
             record('f', Reference::Fact(index), f.at.as_ref(), &f.time);
             let attribute = f.attribute.protocol();

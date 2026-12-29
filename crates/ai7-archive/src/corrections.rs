@@ -5,6 +5,7 @@ use crate::{
 use ai7_protocol::{
     error::{
         EditInvalid, EditStale, ErrorKind, NotFound, ServiceError, StorageFailed, UndoRefused,
+        WriteIdReused,
     },
     ids::{BookId, CorrectionId, ManuscriptId},
     message::{Area, DataVersion},
@@ -227,7 +228,7 @@ pub fn correct(
             || request.decision != c.receipt.recorded
             || request.reason != c.reason
         {
-            return Err(invalid("这个编号已经记过另一条更正，请刷新列表核对。"));
+            return Err(ErrorKind::WriteIdReused(WriteIdReused::DifferentParams).into());
         }
         return Ok(c.receipt);
     }
