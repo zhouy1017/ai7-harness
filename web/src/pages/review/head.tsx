@@ -10,9 +10,9 @@ import { useApp } from "../../shell/context";
 import { useLatest } from "../../shell/tasks";
 import {
   gapWords,
+  stateWords,
   stoppedWords,
   TASK_ACTIONS,
-  TASK_STATES,
 } from "../../features/why/words";
 import type { Session } from "../manuscript/session";
 import { timeOf } from "../versions/state";
@@ -90,6 +90,17 @@ export function Head(props: Props) {
   );
 }
 
+/** 几月几日。不是今年的带上年份。 */
+function dayOf(seconds: number): string {
+  const at = new Date(seconds * 1000);
+  const year = at.getFullYear() !== new Date().getFullYear();
+  return at.toLocaleDateString("zh-CN", {
+    ...(year && { year: "numeric" }),
+    month: "long",
+    day: "numeric",
+  });
+}
+
 function Segments({
   chapters,
   now,
@@ -103,7 +114,11 @@ function Segments({
   if (all.length === 0) return null;
   const few = all.length <= 16;
   return (
-    <ol class="ai7-segments" aria-label="各章进度">
+    <ol
+      class="ai7-segments"
+      data-many={few ? undefined : ""}
+      aria-label="各章进度"
+    >
       {all.map((chapter, nth) => {
         const state = chapterState(chapter);
         const word =
@@ -179,7 +194,7 @@ function Running({
     at("正在审", now) ||
     at("停在", stopped) ||
     at("上一次看是停在", before) ||
-    TASK_STATES[state];
+    stateWords(task);
   const [sure, setSure] = useState(false);
   const change = (
     kind:
@@ -221,9 +236,14 @@ function Running({
           {progressWords(chapters)} · {where}
         </h2>
         <span class="ai7-pill" data-state={state}>
-          {TASK_STATES[state]}
+          {stateWords(task)}
         </span>
       </div>
+      {finished && (
+        <p>
+          上次：{task.title}，{dayOf(task.changed_at)}。
+        </p>
+      )}
       <Say got={chapters} of="chapters" quiet />
       <Segments chapters={chapters} now={now} stopped={stopped} />
       {halted && <Say got={orders} of="orders" />}

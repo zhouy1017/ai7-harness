@@ -101,6 +101,11 @@ export function useGot<Name extends ReadOp["name"]>(
   }, [value, version, error]);
 }
 
+/** 从头读到底、也核对过了。有几条读不出来的另外说，不算没读全。 */
+export const whole = (got: Got<unknown>): boolean =>
+  got.state === "sure" ||
+  (got.state === "unsure" && got.doubts.every(({ why }) => why === "lost"));
+
 export interface List<Item> {
   items: readonly Item[];
   /** 读不出来的有几条，不在 `items` 里。 */
