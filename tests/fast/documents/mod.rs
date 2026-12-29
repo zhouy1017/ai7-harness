@@ -509,3 +509,126 @@ fn third_two_machines_resume_same_checkpoint_and_keep_both_results() {
         ["2"]
     );
 }
+
+#[test]
+fn fourth_new_order_interrupted_then_merged_keeps_the_late_draft() {
+    use ai7_protocol::work::terms::{Channel, DocumentKind};
+    for editor_first in [false, true] {
+        let mut here = Machine::with_two_books();
+        let doc = DocumentId::random();
+        let t = TaskId::random();
+        let basis = VersionId::random();
+        here.edit(0,&format!(r#"INSERT INTO tasks(id,kind,title,state,frozen) VALUES('{t}','document','写稿','running','{{}}');
+            INSERT INTO work_orders(task,key,place,kind,target,state,body) VALUES('{t}','one',0,'report','{doc}','running','{{"target":{{"on":"document","document":"{doc}"}}}}');"#));
+        let opened = here
+            .shelf()
+            .book(book(0))
+            .run(move |w| {
+                core::begin(
+                    w,
+                    book(0),
+                    t,
+                    &OrderKey("one".into()),
+                    doc,
+                    Goal::New {
+                        kind: DocumentKind::EditorialReport,
+                        channel: Channel::Internal,
+                        audience: None,
+                    },
+                    1,
+                )
+            })
+            .unwrap();
+        let stop = "UPDATE tasks SET state='interrupted',page='needs_editor' WHERE kind='document';
+            UPDATE work_orders SET state='interrupted' WHERE key='one'";
+        here.edit(0, stop);
+        let there = here.copy();
+        let resume = |machine: &Machine, old: core::Started| {
+            let epoch = old.grant_epoch();
+            machine.shelf().book(book(0)).run(move|w|{
+                w.execute("UPDATE tasks SET state='running',page='running',grant_epoch=max(grant_epoch,?1)+1 WHERE id=?2",
+                    rusqlite::params![epoch,t.to_string()]).map_err(ai7_store::not_written)?;
+                w.execute("UPDATE work_orders SET state='running' WHERE key='one' AND task=?1",[t.to_string()]).map_err(ai7_store::not_written)?;
+                core::resume(w,&old)
+            }).unwrap()
+        };
+        let checkpoint = serde_json::to_string(&opened).unwrap();
+        let core::Resumed::Continue(local) = resume(&here, opened) else {
+            panic!()
+        };
+        if editor_first {
+            let first = VersionId::random();
+            there.edit(0,&format!(r#"INSERT INTO documents(id,kind,channel,at) VALUES('{doc}','editorial_report','internal',2);
+                INSERT INTO document_versions(id,document,made_by,title,digest,at,content)
+                VALUES('{first}','{doc}','editor','编辑先建',x'01',2,'{{"sections":[]}}');"#));
+        } else {
+            let core::Resumed::Continue(remote) =
+                resume(&there, serde_json::from_str(&checkpoint).unwrap())
+            else {
+                panic!()
+            };
+            let outcome = there
+                .shelf()
+                .book(book(0))
+                .run(move |w| file(w, &remote, t, basis, "先到稿", 3))
+                .unwrap();
+            assert_eq!(
+                outcome,
+                core::Written::Saved {
+                    version: 1,
+                    beside: false
+                }
+            );
+        }
+        here.edit(0, stop);
+        here.merge(&there.backup(Scope::Library), None);
+        let old = serde_json::from_str(&serde_json::to_string(&local).unwrap()).unwrap();
+        let core::Resumed::Continue(active) = resume(&here, local) else {
+            panic!()
+        };
+        let (revoked, outcome, head, checks, scores) = here
+            .shelf()
+            .book(book(0))
+            .run(move |w| {
+                let revoked = file(w, &old, t, basis, "过期稿", 4)?;
+                let outcome = file(w, &active, t, basis, "后到稿", 5)?;
+                let head = core::latest(w, doc)?.unwrap().1;
+                let mut checks = 0;
+                let mut scores = Vec::new();
+                for version in core::versions(w, doc)? {
+                    checks += usize::from(core::read_checks(w, version.id)?.is_some());
+                    if let Some(score) = core::read_score(w, version.id)? {
+                        scores.push(score.sheet.items[0].comment.clone());
+                    }
+                }
+                Ok((revoked, outcome, head, checks, scores))
+            })
+            .unwrap();
+        assert_eq!(revoked, core::Written::Closed);
+        assert_eq!(
+            outcome,
+            core::Written::Saved {
+                version: 2,
+                beside: true
+            }
+        );
+        assert_eq!(
+            here.in_book(
+                0,
+                "SELECT CAST(count(DISTINCT content) AS TEXT) FROM document_versions"
+            ),
+            ["2"]
+        );
+        assert_eq!(here.in_book(0,"SELECT CAST(count(*) AS TEXT) FROM document_versions WHERE beside AND content LIKE '%后到稿%'"),["1"]);
+        if editor_first {
+            assert!(head.title == "编辑先建" && scores == ["后到稿"]);
+            assert_eq!(checks, 1);
+        } else {
+            assert!(
+                matches!(&head.body.sections[0].blocks[0],Block::Paragraph{text} if text=="先到稿")
+            );
+            assert!(scores == ["先到稿", "后到稿"]);
+            assert_eq!(checks, 2);
+        }
+    }
+}

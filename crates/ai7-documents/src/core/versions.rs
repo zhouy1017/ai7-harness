@@ -76,6 +76,11 @@ impl Started {
         }
     }
 
+    /// 续做时由任务引擎把授权代推进到库中和存盘点两者的较大者再加一。
+    pub fn grant_epoch(&self) -> i64 {
+        self.grant
+    }
+
     pub(super) fn book(&self) -> BookId {
         self.book
     }
@@ -352,14 +357,16 @@ pub(super) fn finish(
             channel,
             audience,
         } => {
+            // 另一台先写成了头一稿，或编辑先建了这一篇。保留原稿，迟到的结果旁存。
             if head.is_some() {
-                return Ok(Written::Closed);
+                true
+            } else {
+                write.execute(
+                    "INSERT INTO documents (id, kind, channel, audience, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![document.to_string(), spelling(kind), spelling(channel), audience, now],
+                ).map_err(not_written)?;
+                false
             }
-            write.execute(
-                "INSERT INTO documents (id, kind, channel, audience, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![document.to_string(), spelling(kind), spelling(channel), audience, now],
-            ).map_err(not_written)?;
-            false
         }
         Goal::Revise(_) => {
             let changed = head
