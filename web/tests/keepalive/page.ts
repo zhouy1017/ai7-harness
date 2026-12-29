@@ -326,6 +326,8 @@ class Service extends FakeService {
       }
     });
     this.on("library.shelve_book", () => {});
+    // 收下就算，字不动：用例只看交没交。
+    this.on("manuscript.undo", () => {});
     this.on("marks.decisions", none);
     this.on("marks.replies", ({ mark }) => ({
       items: [...(this.kept.replies[mark] ?? [])],
@@ -352,6 +354,19 @@ class Service extends FakeService {
       quote: text.slice(0, 2),
       body,
       source: { from: "author", name: "作者" },
+    });
+    this.#remember(summary.id);
+    this.change("marks", summary.id);
+  }
+
+  /** 这本书的这一段上有一条还没有处理的修改建议，把开头两个字换掉。 */
+  suggest(book: number, nth: number, replacement: string): void {
+    const { summary } = this.books[book]!;
+    this.comment(book, nth, "");
+    Object.assign(this.#marksOf(summary.manuscript).at(-1)!, {
+      kind: "suggestion",
+      body: null,
+      replacement,
     });
     this.#remember(summary.id);
     this.change("marks", summary.id);

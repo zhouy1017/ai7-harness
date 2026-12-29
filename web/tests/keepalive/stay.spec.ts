@@ -26,6 +26,7 @@ import {
   reply,
   saved,
   settledAs,
+  slowClear,
   slowDisk,
   status,
   written,
@@ -39,20 +40,6 @@ const answers = (page: Page) =>
 const release = (page: Page) =>
   page.evaluate(() => window.library.release("manuscript.commit_edit"));
 
-/** 本机清的时候慢这么久，做成了才算完。 */
-const slowClear = (page: Page, ms: number) =>
-  page.evaluate((ms) => {
-    const real = IDBObjectStore.prototype.delete;
-    IDBObjectStore.prototype.delete = function (key) {
-      IDBObjectStore.prototype.delete = real;
-      const until = performance.now() + ms;
-      const wait = (): void => {
-        if (performance.now() < until) this.count().onsuccess = wait;
-      };
-      wait();
-      return real.call(this, key);
-    };
-  }, ms);
 /** 下一次清本机清不掉。 */
 const failClear = (page: Page) =>
   page.evaluate(() => {
@@ -611,6 +598,22 @@ test.describe("清掉以后", () => {
       };
     });
 
+  /** 清掉的那一刻，编辑到乙书里打了几个字。 */
+  const typeElsewhereOnClear = (page: Page) =>
+    page.evaluate(() => {
+      const { app, library } = window;
+      const session = app.current!;
+      const real = session.leave.bind(session);
+      session.leave = async () => {
+        const cleared = await real();
+        app.open(library.books[1]!.summary, "manuscript");
+        await new Promise((done) => setTimeout(done, 100));
+        app.current!.focus();
+        document.execCommand("insertText", false, "刚打的");
+        return cleared;
+      };
+    });
+
   /** 第 3 段有不要的字，光标在第 5 段，关窗口正问着。 */
   const asked = async (page: Page) => {
     await open(page);
@@ -655,23 +658,44 @@ test.describe("清掉以后", () => {
     await close(page);
     await expect(button(page, "不保存，直接关")).toBeVisible({ timeout: 8000 });
     await disk(page, { fail: "刚打的" });
-    await page.evaluate(() => {
-      const { app, library } = window;
-      const session = app.current!;
-      const real = session.leave.bind(session);
-      session.leave = async () => {
-        const cleared = await real();
-        app.open(library.books[1]!.summary, "manuscript");
-        await new Promise((done) => setTimeout(done, 100));
-        app.current!.focus();
-        document.execCommand("insertText", false, "刚打的");
-        return cleared;
-      };
-    });
+    await typeElsewhereOnClear(page);
     await button(page, "不保存，直接关").click();
     await expect(line(page, 1)).toContainText("刚打的");
     await expect(notice(page)).toContainText("窗口先不关了");
     expect(await answers(page)).toEqual([false]);
+  });
+
+  /** 停手以前页面就没了，也不能靠它来记。 */
+  test("清的时候又打的，本机记下了：答应关的当刻没了，再开还在", async ({
+    page,
+  }) => {
+    await asked(page);
+    await page.evaluate(() => {
+      // 清掉的那一刻没有停手，字还没有交给本机。
+      window.library.endsOnClose = true;
+    });
+    const next = await gone(page, () => button(page, "不保存，直接关").click());
+    await expect.poll(() => saved(next, 0, 5)).toMatch(/^刚打的甲书/);
+    await expect(notice(next)).toBeHidden();
+  });
+
+  test("清的时候在另一本书里打的，本机记下了：答应关的当刻没了，再开还在", async ({
+    page,
+  }) => {
+    await open(page);
+    await openBook(page, "乙书");
+    await openBook(page, "甲书");
+    await caret(page, 3);
+    await away(page);
+    await page.keyboard.type("一二");
+    await close(page);
+    await expect(button(page, "不保存，直接关")).toBeVisible({ timeout: 8000 });
+    await typeElsewhereOnClear(page);
+    const next = await gone(page, () => button(page, "不保存，直接关").click());
+    await openBook(next, "乙书");
+    await expect(line(next, 0)).toContainText("刚打的");
+    await expect(status(next)).toHaveText("已保存");
+    expect(await saved(next, 0, 3)).toMatch(/^甲书/);
   });
 
   test("答应了关，窗口没关掉，又打了字：接着存，再点关闭也不丢", async ({

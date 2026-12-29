@@ -171,8 +171,10 @@ export class Session {
   #tellBy: number | undefined;
   /** 正把几份换成合好的。合不了的那几处一会儿才接过去，这时看着像都存好了，不能当真。 */
   #merging = false;
-  /** 上回另存成文件的字。 */
+  /** 上回另存成文件的字。改过稿件就没有了。 */
   #copy: string | undefined;
+  /** 撤销、采纳这一类，点了还没有做完的有几步。 */
+  #performing = 0;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
@@ -272,11 +274,25 @@ export class Session {
     ]);
   }
 
-  /** 编辑在这本书上又打了字，稿件里的、批注里的都是。每按一下都叫，叫以前先让 `kept` 知道。 */
+  /**
+   * 编辑又改了这本书。改稿的每一条路都从这里过：打的、组着的、粘的、分段删段、换级别，撤销、采纳
+   * 这一类要服务做的，写批注的也算。每改一下都叫，叫以前先让 `kept` 知道。
+   */
   typed(): void {
     this.app.edited();
     this.#unrecorded.goOn();
-    this.#unrecorded.begin();
+    // 编辑选了用草稿的，盘上本来就有，换成新的是一次做完的，不算没记下。
+    const onDisk =
+      !!this.#swap && (this.#asking?.kept ?? "stored") === "stored";
+    if (!onDisk) this.#unrecorded.begin();
+    this.tellKept();
+  }
+
+  /** 窗口不关了。答应过关的话，那时没记下来的又都要算数。 */
+  goOn(): void {
+    if (this.#unrecorded.goOn() && this.kept !== "stored") {
+      this.#unrecorded.begin();
+    }
     this.tellKept();
   }
 
@@ -288,8 +304,11 @@ export class Session {
     const old = this.#toldKept;
     const now = { text: this.#kept, cards: modelOf(this).kept };
     // 正在写的不动那一笔：可能是新打的，也可能是盘上本来就有、再写一遍的。
-    if (this.kept === "stored") this.#unrecorded.end();
-    else if (this.kept === "lost") this.#unrecorded.begin();
+    // 点了还没轮到做的，本机不记，做完以前也算没记下。
+    if (this.kept === "lost") this.#unrecorded.begin();
+    else if (this.kept === "stored" && this.#performing === 0) {
+      this.#unrecorded.end();
+    }
     this.#toldKept = now;
     clearTimeout(this.#settled);
     const worse = (which: "text" | "cards") =>
@@ -614,10 +633,17 @@ export class Session {
   ): Promise<WriteReceipt | undefined> {
     const open = this.#open;
     if (!open) return undefined;
-    this.app.edited();
-    open.editor.flush();
-    if (open.editor.hasPending) await open.editor.settle();
-    return open.drafts.perform(make, () => this.#followOwn(open, toChange));
+    this.#performing += 1;
+    this.typed();
+    try {
+      open.editor.flush();
+      if (open.editor.hasPending) await open.editor.settle();
+      const done = () => this.#followOwn(open, toChange);
+      return await open.drafts.perform(make, done);
+    } finally {
+      this.#performing -= 1;
+      this.tellKept();
+    }
   }
 
   /** 做不成的说清楚。正显示着更要紧的事，就不盖掉它。 */
@@ -884,12 +910,12 @@ export class Session {
 
   /** 窗口不关了：当什么都没有丢，字和写到一半的批注都接着来。 */
   stay(): void {
-    modelOf(this).stay();
-    if (!this.#leaving) return;
-    this.#leaving = false;
-    // 本机的可能清掉了，都记回去以前也算没记下。
+    // 本机的可能清掉了，正文、批注都记回去以前，算没记下。
     this.#unrecorded.goOn();
     this.#unrecorded.begin();
+    modelOf(this).stay();
+    if (!this.#leaving) return this.tellKept();
+    this.#leaving = false;
     const { drafts } = this.#open!;
     drafts.stay();
     // 等着选的可能也清掉了，重新记一遍。
@@ -959,15 +985,14 @@ export class Session {
     const events: EditorEvents = {
       onEdit: (edit, goesOn) => {
         this.app.edited();
-        // 打的字一打就记过那一笔，`drafts` 先记过一份的多半已经擦了，交出来时再写一遍不算新的。
-        // 编辑选了用草稿的，盘上也本来就有，换成新的是一次做完的。
-        if (!this.#swap && !drafts.sketching) this.#unrecorded.begin();
         drafts.add(edit, goesOn, this.#swap);
         this.#swap = undefined;
       },
-      onTyped: () => {
-        // 又改过了，不用等到要问的时候再拿整部稿件去比。
-        this.#copy = undefined;
+      onChanged: () => {
+        if (this.#copy !== undefined) {
+          this.#copy = undefined;
+          this.#tellUncopied();
+        }
         this.typed();
       },
       onSketch: (edit, goesOn) => {
@@ -1224,36 +1249,43 @@ export class Session {
     }
   }
 
+  /** 书顶那一句：服务连着时，存得怎么样了。 */
+  #saveWords({ kind }: SaveState): string {
+    if (this.#restarted) {
+      return this.#unsent ? "还没存好，正在核对稿件…" : "正在核对稿件…";
+    }
+    if (kind === "saving") return "正在保存…";
+    if (kind === "held") return "还没存好";
+    if (kind === "conflict") return "没有存进去，草稿还在";
+    if (this.#open?.editor.hasPending) return "有改动，马上保存…";
+    return this.#asking ? "有几处要你选，选好才算存好" : "已保存";
+  }
+
+  /** 另存过以后又改了，书顶不能还说已另存。 */
+  #tellUncopied(): void {
+    const ready = this.app.client.link.state === "ready";
+    this.status.set(
+      ready
+        ? this.#saveWords(this.#open!.drafts.state)
+        : "另存以后又改过，后改的不在文件里",
+    );
+  }
+
   #showSaveState(state: SaveState): void {
     if (this.app.client.link.state !== "ready") return;
-    if (this.#restarted) {
-      this.status.set(
-        this.#unsent ? "还没存好，正在核对稿件…" : "正在核对稿件…",
-      );
-      return;
-    }
+    this.status.set(this.#saveWords(state));
+    if (this.#restarted) return;
     switch (state.kind) {
       case "saved":
-        this.status.set(
-          this.#open?.editor.hasPending
-            ? "有改动，马上保存…"
-            : this.#asking
-              ? "有几处要你选，选好才算存好"
-              : "已保存",
-        );
-        break;
       case "saving":
-        this.status.set("正在保存…");
         break;
       case "held": {
-        this.status.set("还没存好");
         this.notice.set(
           this.#saveCopyInstead(errorNotice(state.error, this.#steps())),
         );
         break;
       }
       case "conflict":
-        this.status.set("没有存进去，草稿还在");
         this.#showNotice(
           errorNotice(state.error, {}).text,
           [
@@ -1337,7 +1369,9 @@ export class Session {
       const saved = await this.app.host.saveCopy(`${title}.txt`, text);
       if (saved) {
         this.#copy = text;
-        this.status.set("已另存成文件");
+        // 存的时候可能又改过了。
+        if (this.copied) this.status.set("已另存成文件");
+        else this.#tellUncopied();
         this.app.tellLeft();
       }
       return saved;

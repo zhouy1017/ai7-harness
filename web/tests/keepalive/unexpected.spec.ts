@@ -17,9 +17,11 @@ import {
   order,
   painted,
   puts,
+  rail,
   reopen,
   saved,
   settledAs,
+  slowClear,
   status,
   written,
 } from "./support";
@@ -287,6 +289,115 @@ test("答应了关，窗口没关掉，又打字：没记下来就没了，也�
   await page.keyboard.insertText("没来得及记的字");
   const next = await crash(page);
   await expect(notice(next)).toContainText(SAID);
+});
+
+test("只剩批注，清了 5 秒没清掉，又说先不关：重新记的途中没了，也说", async ({
+  page,
+}) => {
+  await begin(page, "记下了的批注");
+  await written(page, "记下了的批注");
+  await close(page);
+  await expect(button(page, "先关，下次接着写")).toBeVisible();
+  await slowClear(page, 5600);
+  await button(page, "不要这些字，直接关").click();
+  await expect(notice(page)).toContainText("还没有清掉", { timeout: 9000 });
+  // 迟到的删除真做完了，本机一条也没有。
+  await expect.poll(() => drafts(page), { timeout: 8000 }).toBe(0);
+  await disk(page, { held: true });
+  await button(page, "先不关").click();
+  await expect.poll(() => puts(page)).toBe(1);
+  const next = await crash(page);
+  await expect(notice(next)).toContainText(SAID);
+});
+
+test.describe("改稿的每一条路，没记下来就没了都要说", () => {
+  const paste = (page: Page, words: string) =>
+    page.evaluate((words) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", words);
+      document.querySelector(".ai7-editor")!.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, words);
+  const WAYS: Record<string, (page: Page) => Promise<unknown>> = {
+    打字: (page) => page.keyboard.insertText("新的"),
+    粘贴一段: (page) => paste(page, "粘的一段"),
+    粘贴几段: (page) => paste(page, "粘的一段\n粘的又一段"),
+    回车分段: (page) => page.keyboard.press("Enter"),
+    删掉选中的: async (page) => {
+      await page.keyboard.press("Shift+ArrowRight");
+      await page.keyboard.press("Backspace");
+    },
+    改标题级别: (page) =>
+      page.evaluate(() => window.app.current!.editor!.setLevel(1)),
+    替换一处: (page) =>
+      page.evaluate(() => {
+        const editor = window.app.current!.editor!;
+        const { id: paragraph } = editor.paragraphs()[1]!;
+        editor.replace({ paragraph, start: 0, end: 2 }, "换的");
+      }),
+    输入法上屏: async (page) => {
+      const { write, choose } = await composing(page);
+      await write("guihua");
+      await choose("桂花");
+    },
+    撤销: (page) => button(page, "撤销").click(),
+    重做: (page) => button(page, "重做").click(),
+    采纳建议: (page) => button(page, "接受").first().click(),
+  };
+
+  for (const [way, act] of Object.entries(WAYS)) {
+    test(`答应了关，窗口没关掉，${way}`, async ({ page }) => {
+      if (way === "采纳建议") {
+        await page.evaluate(() => window.library.suggest(0, 1, "改成这样"));
+        await rail(page);
+        await expect(button(page, "接受").first()).toBeVisible();
+      }
+      await close(page);
+      await closed(page);
+      await caret(page, 1);
+      await order(page, "stop");
+      await expect(status(page)).toHaveText("后台服务已停下");
+      await disk(page, { held: true });
+      await act(page);
+      // 改动到了手里，或者那一步排上了队。
+      await expect
+        .poll(() => page.evaluate(() => window.app.current!.unsaved))
+        .toBe(true);
+      const next = await crash(page);
+      await expect(notice(next)).toContainText(SAID);
+    });
+  }
+
+  test("拖放不收，稿件没有变：不用说", async ({ page }) => {
+    await close(page);
+    await closed(page);
+    const before = await line(page, 1).textContent();
+    await caret(page, 1);
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "拖来的字");
+      const at = document.querySelectorAll(".ai7-editor p")[1]!;
+      const { x, y } = at.getBoundingClientRect();
+      at.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer: data,
+          clientX: x + 5,
+          clientY: y + 5,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await expect(line(page, 1)).toHaveText(before!);
+    const next = await crash(page);
+    await expect(status(next)).toHaveText("已保存");
+    await expect(notice(next)).toBeHidden();
+  });
 });
 
 test.describe("只有批注没有记下来，要放掉这本书", () => {

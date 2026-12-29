@@ -93,8 +93,11 @@ export interface EditorEvents extends Pick<WidgetsHost, "image"> {
   /** 手头还没交出去的有了变化。组字没有结束时不会叫。空的是又改回去了。 */
   onSketch(edit: Unsaved | undefined, goesOn: boolean): void;
   onRefused(what: Refusal): void;
-  /** 又打了字，正在组的也算。每按一下都叫，要快。 */
-  onTyped(): void;
+  /**
+   * 编辑又改了稿件：打的、正在组的、粘的、分段删段、换级别，都在这里说，在 `onEdit` 前面。换成服务里的
+   * 内容不算。每按一下都叫，要快。
+   */
+  onChanged(): void;
   /** 手头有没有还没交出去的编辑，变了就叫。 */
   onPending(pending: boolean): void;
   onHistory(which: "undo" | "redo"): void;
@@ -472,6 +475,9 @@ export class Editor {
     this.#ahead = this.#placeAhead(tr.selection, caret?.ahead ?? !!this.#ahead);
     this.#apply(tr, changes);
     this.#last = undefined;
+    this.#handed = false;
+    this.#events.onChanged();
+    this.#handed = true;
     this.#events.onEdit({ changes, before }, false);
     const left = pointed.filter((note) => this.#numbers.heads.has(note));
     const gone = pointed.filter((note) => !left.includes(note));
@@ -946,7 +952,7 @@ export class Editor {
     const { composing } = this.#view;
     this.#last = { edit: this.#pending.at(-1)!.edit, at: now, composing };
     this.#handed = false;
-    this.#events.onTyped();
+    this.#events.onChanged();
     if (fresh) this.#events.onPending(true);
     if (alone) {
       this.#submit();

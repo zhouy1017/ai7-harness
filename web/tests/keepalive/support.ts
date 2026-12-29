@@ -189,6 +189,20 @@ export const disk = (
     };
   }, how);
 
+/** 本机清的时候慢这么久，做成了才算完。 */
+export const slowClear = (page: Page, ms: number) =>
+  page.evaluate((ms) => {
+    const real = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      IDBObjectStore.prototype.delete = real;
+      const until = performance.now() + ms;
+      const wait = (): void => {
+        if (performance.now() < until) this.count().onsuccess = wait;
+      };
+      wait();
+      return real.call(this, key);
+    };
+  }, ms);
 /** 等到手头打的都收下了，这本书的字和批注在本机是这个样子。 */
 export const settledAs = (page: Page, kept: "stored" | "lost") =>
   expect

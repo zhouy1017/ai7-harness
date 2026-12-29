@@ -14,6 +14,7 @@ import {
   order,
   settledAs,
   status,
+  written,
 } from "./support";
 
 // 关窗口的问话摆在眼前时，字又存好了、又没写成：这句话跟着改口，不另弹一条。
@@ -242,6 +243,167 @@ test.describe("问着的时候又写了批注，马上点“另存后关闭”",
     await expect(notice(page)).toContainText(LOST);
     await expect(notice(page)).toContainText("还有文字没有保存");
     expect(await answers(page)).toEqual([false]);
+  });
+});
+
+test("另存的时候又打了字，本机记下了：答应关的当刻没了，再开还在", async ({
+  page,
+}) => {
+  await stoppedTyping(page, "没存的字");
+  await expect(notice(page)).toContainText(SAFE);
+  await page.evaluate(() => {
+    const { library } = window;
+    const real = library.saveCopy.bind(library);
+    library.saveCopy = async (name, text) => {
+      const saved = await real(name, text);
+      document.querySelector<HTMLElement>(".ai7-editor")!.focus();
+      document.execCommand("insertText", false, "后打的字");
+      return saved;
+    };
+  });
+  const next = await gone(page, () => button(page, "另存后关闭").click());
+  await expect(line(next, 1)).toContainText("没存的字");
+  await expect(line(next, 1)).toContainText("后打的字");
+  await expect(status(next)).toHaveText("已保存");
+});
+
+test.describe("等着的时候改了主意，点“先不关”：只答一次不关，窗口接着用", () => {
+  /** 等的都有了结果以后，还是只答过一次不关，也没有再弹出来问。 */
+  const stays = async (page: Page) => {
+    await page.waitForTimeout(500);
+    expect(await answers(page)).toEqual([false]);
+    await expect(notice(page)).not.toContainText(ASKED);
+  };
+
+  test("另存后关闭，正等批注记下来", async ({ page }) => {
+    await stoppedTyping(page, "没存的字");
+    await expect(notice(page)).toContainText(SAFE);
+    await disk(page, { held: true });
+    await begin(page, "后写的批注");
+    await button(page, "另存后关闭").click();
+    await expect
+      .poll(() => page.evaluate(() => window.library.saved.length))
+      .toBe(1);
+    await button(page, "先不关").click();
+    await disk(page, {});
+    await settledAs(page, "stored");
+    await stays(page);
+    // 接着写、再关，照平常的来。
+    await box(page).fill("后写的批注，接着写");
+    await written(page, "接着写");
+    await close(page);
+    await expect(notice(page)).toContainText(ASKED);
+  });
+
+  test("另存后关闭，存文件的那一步还没有完", async ({ page }) => {
+    await stoppedTyping(page, "没存的字");
+    await page.evaluate(() => {
+      const { library } = window;
+      const real = library.saveCopy.bind(library);
+      library.saveCopy = async (name, text) => {
+        await new Promise<void>((go) => (window.go = go));
+        return real(name, text);
+      };
+    });
+    await button(page, "另存后关闭").click();
+    await expect.poll(() => page.evaluate(() => !!window.go)).toBe(true);
+    await button(page, "先不关").click();
+    await page.evaluate(() => window.go!());
+    await stays(page);
+  });
+
+  test("又点了一次关闭，正等着存", async ({ page }) => {
+    await page.evaluate(() => window.library.hold("manuscript.commit_edit"));
+    await caret(page, 1);
+    await page.keyboard.insertText("等着存的字");
+    await close(page);
+    await expect(notice(page)).toContainText(ASKED);
+    await close(page);
+    await button(page, "先不关").click();
+    await page.evaluate(() => window.library.release("manuscript.commit_edit"));
+    await expect(status(page)).toHaveText("已保存");
+    // 又点的那一次也要有个答复，答的也是不关。
+    await expect.poll(() => answers(page)).toEqual([false, false]);
+    await page.waitForTimeout(500);
+    expect(await answers(page)).toEqual([false, false]);
+    await expect(notice(page)).toBeHidden();
+  });
+});
+
+test("问着的时候服务接上了：问话还在，存好了改口，能直接关", async ({
+  page,
+}) => {
+  await caret(page, 1);
+  await away(page);
+  await page.keyboard.insertText("断开时的字");
+  await close(page);
+  await expect(notice(page)).toContainText(ASKED);
+  await order(page, "comeBack");
+  await linked(page);
+  await expect(notice(page)).toContainText("都存好了");
+  await button(page, "关闭窗口").click();
+  expect(await answers(page)).toEqual([false, true]);
+});
+
+test.describe("另存时、另存后又改了稿件，书顶不能还说已另存", () => {
+  const COPIED = "已另存成文件";
+  const paste = (page: Page, words: string) =>
+    page.evaluate((words) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", words);
+      document.querySelector(".ai7-editor")!.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }, words);
+
+  for (const [what, act] of Object.entries({
+    打字: (page: Page) => page.keyboard.insertText("后来的"),
+    粘贴: (page: Page) => paste(page, "后来的"),
+    分段: (page: Page) => page.keyboard.press("Enter"),
+  })) {
+    test(`另存好以后又${what}`, async ({ page }) => {
+      await stoppedTyping(page, "没存的字");
+      await button(page, "把文字另存成文件").click();
+      await expect(status(page)).toHaveText(COPIED);
+      await disk(page, { fail: "" });
+      await caret(page, 1);
+      await act(page);
+      await expect(status(page)).toHaveText("另存以后又改过，后改的不在文件里");
+      await button(page, "把文字另存成文件").click();
+      await expect(status(page)).toHaveText(COPIED);
+    });
+  }
+
+  test("正另存着又打了字", async ({ page }) => {
+    await stoppedTyping(page, "没存的字");
+    await disk(page, { fail: "" });
+    await page.evaluate(() => {
+      const { library } = window;
+      const real = library.saveCopy.bind(library);
+      library.saveCopy = async (name, text) => {
+        document.querySelector<HTMLElement>(".ai7-editor")!.focus();
+        document.execCommand("insertText", false, "后打的字");
+        return real(name, text);
+      };
+    });
+    await button(page, "把文字另存成文件").click();
+    await expect(status(page)).toHaveText("另存以后又改过，后改的不在文件里");
+  });
+
+  test("服务连着、存不进去：又改了就说还没存好", async ({ page }) => {
+    await page.evaluate(() => window.library.hold("manuscript.commit_edit"));
+    await caret(page, 1);
+    await page.keyboard.insertText("等着存的字");
+    await close(page);
+    await button(page, "把文字另存成文件").click();
+    await expect(status(page)).toHaveText(COPIED);
+    await caret(page, 1);
+    await paste(page, "后来的");
+    await expect(status(page)).toHaveText("正在保存…");
   });
 });
 

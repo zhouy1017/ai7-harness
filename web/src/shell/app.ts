@@ -65,6 +65,13 @@ interface Unread {
   notice: Notice;
 }
 
+/** 一次关窗口的问话。照最新的情形重说时换 `notice`，还是这一次。 */
+interface Asked {
+  notice: Notice;
+  /** 点了“另存后关闭”，正做着。 */
+  closing: boolean;
+}
+
 interface Leaving {
   sessions: ReadonlySet<Session>;
   cleared: boolean;
@@ -128,8 +135,11 @@ export class App {
   /** 拖进来的稿件，第几份。 */
   #droppedIn = 0;
   #closing = false;
-  /** 眼前正问着关不关窗口的那一条。情形变了照最新的重说，收起来就算了。 */
-  #asked: Notice | undefined;
+  /**
+   * 眼前正问着关不关窗口。收起来了、给别的话盖掉了，就是撤销了，不再有。凡是等过一会儿才答应关的，
+   * 答以前都要核对还是不是原来那一次。
+   */
+  #asked: Asked | undefined;
   /**
    * 编辑说了不要，窗口正要关：清掉了没有。没清掉，问他怎么办的那条提示是 `asked`；
    * 它一收起来，不管是点了“先不关”、又改了稿件，还是给别的话盖掉，就是不关了。
@@ -139,6 +149,7 @@ export class App {
   constructor(host: Host) {
     this.host = host;
     this.notice.subscribe((now) => {
+      if (now !== this.#asked?.notice) this.#asked = undefined;
       const asked = this.#leaving?.asked;
       if (!asked || now === asked) return;
       this.#stay();
@@ -434,7 +445,9 @@ export class App {
     if (link.state !== "ready" && this.#saying) this.notice.set(undefined);
     if (link.state === "ready") {
       this.#linked += 1;
-      if (!this.#leaving && !this.#lasts(this.notice.value)) {
+      // 正问着关不关窗口的也留着，照接上以后的情形重说。
+      const asking = this.#leaving ?? this.#asked;
+      if (!asking && !this.#lasts(this.notice.value)) {
         this.notice.set(undefined);
       }
       if (this.#connected) {
@@ -689,9 +702,14 @@ export class App {
     try {
       const sessions = [...this.#sessions.values()];
       for (const session of sessions) session.remember();
+      const asked = this.#leaving ?? this.#asked;
       await Promise.all(
         sessions.map((session) => session.settle(CLOSE_WAIT_MS)),
       );
+      // 又点关闭时本来就问着的：等的这会儿编辑点了“先不关”，或者另选了怎么办，就照后点的来。
+      if (asked && asked !== (this.#leaving ?? this.#asked)) {
+        return await this.host.answerClose(false);
+      }
       // 说了不要、正在清的，清完自己会关；没清掉的正问着他。都不另问一遍，也不能没清完就关。
       const leaving = this.#leaving;
       if (leaving) {
@@ -709,8 +727,7 @@ export class App {
         const at = current && left.includes(current) ? current : left[0]!;
         this.open(at.book.value, "manuscript");
       }
-      this.#asked = this.#question();
-      this.notice.set(this.#asked);
+      this.#ask();
     } finally {
       this.#closing = false;
     }
@@ -722,17 +739,26 @@ export class App {
     return this.host.answerClose(true);
   }
 
+  /** 问关不关窗口。本来就问着的，还是那一次。 */
+  #ask(): void {
+    const notice = this.#question();
+    if (this.#asked) this.#asked.notice = notice;
+    else this.#asked = { notice, closing: false };
+    this.notice.set(notice);
+  }
+
   /** 正问着关不关窗口：照最新的情形重说这一条，不另弹一条。话没变就不动。 */
   #askAgain(): void {
-    const old = this.#asked;
-    if (!old || this.notice.value !== old) {
-      this.#asked = undefined;
-      return;
+    if (this.#asked && this.#question().text !== this.#asked.notice.text) {
+      this.#ask();
     }
-    const now = this.#question();
-    if (now.text === old.text) return;
-    this.#asked = now;
-    this.notice.set(now);
+  }
+
+  /** 编辑说了先不关：窗口接着用，字照平常的来记，没记下来就没了的下次要说。 */
+  #keepOpen(): void {
+    if (this.#leaving) this.#stay();
+    for (const session of this.#sessions.values()) session.goOn();
+    this.notice.set(undefined);
   }
 
   /** 关窗口以前问什么：照现在手里还有什么没存好来定。按下去也照按的那一刻来做。 */
@@ -762,7 +788,7 @@ export class App {
               ? this.#askAgain()
               : this.#leave(),
         ],
-        ["先不关", () => this.notice.set(undefined)],
+        ["先不关", () => this.#keepOpen()],
       ],
     };
   }
@@ -789,7 +815,7 @@ export class App {
         [
           "回去接着写",
           () => {
-            this.notice.set(undefined);
+            this.#keepOpen();
             this.open(at.book.value, "manuscript");
             at.resumeWriting();
           },
@@ -837,6 +863,8 @@ export class App {
     if (leaving.edited && !(all && (await this.#recorded()))) {
       return this.#goOn();
     }
+    // 等的时候已经不算在清了，就不能再答应关。
+    if (this.#leaving !== leaving) return;
     if (all) {
       leaving.cleared = true;
       await this.#leave();
@@ -847,13 +875,7 @@ export class App {
       buttons: [
         ["再清一次", () => this.#clearAndClose(left, half)],
         ["就这样关", () => this.#leave()],
-        [
-          "先不关",
-          () => {
-            this.#stay();
-            this.notice.set(undefined);
-          },
-        ],
+        ["先不关", () => this.#keepOpen()],
       ],
     };
     this.notice.set(leaving.asked);
@@ -904,20 +926,28 @@ export class App {
     };
     /**
      * 文件里有了正文，窗口还不一定能关：批注不在里面，要本机记下了；存的时候又打的字也不在里面。
-     * 正在记的等一等，没记成就不关，这条话照最新的重说。
+     * 正在记的等一等，没记成就不关，这条话照最新的重说。等的时候点了“先不关”，就不关了。
      */
     const saveAndClose = async (): Promise<void> => {
-      const uncopied = this.#left.filter((session) => !session.copied);
-      for (const session of uncopied) {
-        if (!(await session.saveCopy())) return;
+      const asked = this.#asked;
+      if (!asked || asked.closing) return;
+      asked.closing = true;
+      try {
+        const uncopied = this.#left.filter((session) => !session.copied);
+        for (const session of uncopied) {
+          if (!(await session.saveCopy()) || this.#asked !== asked) return;
+        }
+        await this.#recorded();
+        if (this.#asked !== asked) return;
+        const lost = this.#left.some(
+          ({ copied, left }) => !copied && left!.kept !== "stored",
+        );
+        if (lost || keptOf(this.#half) !== "stored") return this.#askAgain();
+        // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
+        await this.#leave();
+      } finally {
+        asked.closing = false;
       }
-      await Promise.all(this.#half.map((session) => session.settle(0)));
-      const lost = this.#left.some(
-        ({ copied, left }) => !copied && left!.kept !== "stored",
-      );
-      if (lost || keptOf(this.#half) !== "stored") return this.#askAgain();
-      // 本机记着的那份不删：编辑没有说不要，下次打开接着存进去。
-      await this.#leave();
     };
     const copied = half.length > 0 && left.every((session) => session.copied);
     const how: Record<Kept, string> = {
@@ -936,7 +966,7 @@ export class App {
         ["另存后关闭", saveAndClose],
         ["把文字另存成文件", saveAll],
         ["不保存，直接关", () => this.#clearAndClose(this.#left, this.#half)],
-        ["先不关", () => this.notice.set(undefined)],
+        ["先不关", () => this.#keepOpen()],
       ],
     };
   }

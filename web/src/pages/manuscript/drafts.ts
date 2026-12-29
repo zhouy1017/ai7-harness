@@ -116,11 +116,6 @@ export class Drafts {
     return ids.some((id) => this.#writing.has(id)) ? "storing" : "stored";
   }
 
-  /** 还在打的字，先在本机记过一份没有。 */
-  get sketching(): boolean {
-    return !!this.#sketch;
-  }
-
   /** 有没有等着交的编辑。撤销这些不算。 */
   get hasEdits(): boolean {
     return this.#drafts.length > 0;

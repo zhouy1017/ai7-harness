@@ -34,9 +34,11 @@ export class Unrecorded {
     if (!this.#on) this.#erase();
   }
 
-  /** 又打了字，或者窗口不关了：以前定的不算数了。 */
-  goOn(): void {
+  /** 又改了稿件，或者窗口不关了：以前定的不算数了。原来定过没有。 */
+  goOn(): boolean {
+    const settled = this.#settled;
     this.#settled = false;
+    return settled;
   }
 
   /** 又打了字，或者有字没记成。 */
