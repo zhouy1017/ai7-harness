@@ -67,8 +67,10 @@ function Choosing({
     name: "versions.list",
     params: { manuscript, round: null, after: null },
   } as const;
-  const { whole, error } = useWhole(useRead(op), (after) =>
-    client.read({ name: op.name, params: { ...op.params, after } }),
+  const { whole, error, again } = useWhole(
+    useRead(op),
+    (after) => client.read({ name: op.name, params: { ...op.params, after } }),
+    manuscript,
   );
   const versions = whole?.items ?? [];
   const { options } = choice;
@@ -113,7 +115,7 @@ function Choosing({
         </select>
       </label>
       {error && error.code !== "NOT_IMPLEMENTED" && (
-        <ReadFailed op={op} error={error} />
+        <ReadFailed op={op} error={error} again={again} />
       )}
       {box("suggestions", "修改建议（在 Word 里是修订）")}
       {box("comments", "批注")}

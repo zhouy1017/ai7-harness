@@ -226,3 +226,64 @@ test("没有书时到书库，不会停在空白页", async ({ page }) => {
   await expect(page.getByText("还没有书。")).toBeVisible();
   await expect(page.locator(".ai7-bar h1")).toHaveText("书库");
 });
+
+test("提示收起来，下面的不往上挪：连点第二下点不到别的按钮", async ({
+  page,
+}) => {
+  for (const at of ["稿件", "书库"]) {
+    if (at === "书库") await button(page, "书库").click();
+    const below =
+      at === "稿件"
+        ? page.getByRole("toolbar")
+        : page.locator(".ai7-sheet:visible").first();
+    const top = async () => (await below.boundingBox())!.y;
+    await page.evaluate(() => {
+      window.app.fail(
+        window.failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "nothing_written" },
+        }),
+      );
+      document.title = "没点到";
+      // 提示自己的按钮不算。
+      const seen = ({ target }: Event) => {
+        const hit = target instanceof Element && target.closest("button");
+        if (hit && !hit.closest(".ai7-notice")) document.title = "点到别的了";
+      };
+      // 抢在按钮自己收走提示以前看。
+      document.addEventListener("click", seen, { capture: true });
+    });
+    const notice = page.getByRole("alert");
+    await expect(notice).toBeVisible();
+    const before = await top();
+    await notice.getByRole("button", { name: "知道了" }).dblclick();
+    await expect(notice).toBeHidden();
+    expect(await top()).toBe(before);
+    await expect(page).toHaveTitle("没点到");
+  }
+  // 换一页就不留空了。
+  await button(page, "设置").click();
+  const bar = (await page.locator(".ai7-bar").boundingBox())!;
+  const sheet = (await page.locator(".ai7-settings").boundingBox())!;
+  expect(sheet.y).toBe(bar.y + bar.height);
+});
+
+test("点不动的按钮看得出来，指上去也不变样", async ({ page }) => {
+  await button(page, "书库").click();
+  await button(page, "新建一本书").click();
+  const create = button(page, "建这本书");
+  const look = () =>
+    create.evaluate((one) => {
+      const { opacity, cursor, backgroundColor } = getComputedStyle(one);
+      return { opacity: Number(opacity), cursor, backgroundColor };
+    });
+  await expect(create).toBeDisabled();
+  const off = await look();
+  expect(off.opacity).toBeLessThan(0.7);
+  expect(off.cursor).toBe("default");
+  await create.hover({ force: true });
+  expect(await look()).toEqual(off);
+  await page.getByLabel("书名").fill("新来的书");
+  await expect(create).toBeEnabled();
+  expect((await look()).opacity).toBe(1);
+});

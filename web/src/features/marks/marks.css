@@ -1,20 +1,25 @@
-/* 稿件里的底色。颜色只用主题里的变量。 */
+/* 稿件里的标记：平常只画线，选中的那一条才铺底；高亮本来就是底色。颜色只用主题里的变量。 */
 .ai7-mark {
+  --fill: var(--mark-annotation-fill);
   border-bottom: 2px solid var(--mark-annotation);
-  background: var(--mark-annotation-fill);
 }
 
 .ai7-mark-suggestion {
+  --fill: var(--mark-suggestion-fill);
   border-color: var(--mark-suggestion);
-  background: var(--mark-suggestion-fill);
 }
 
 .ai7-mark-note {
+  --fill: var(--mark-note-fill);
   border-color: var(--mark-note);
-  background: var(--mark-note-fill);
 }
 
-.ai7-mark-highlight {
+.ai7-mark.ai7-mark-current {
+  background: var(--fill);
+}
+
+.ai7-mark-highlight,
+.ai7-mark-highlight.ai7-mark-current {
   border-color: transparent;
   background: var(--highlight-1);
 }

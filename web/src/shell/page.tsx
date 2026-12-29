@@ -65,7 +65,9 @@ function Frame() {
   );
 }
 
-function useDeveloper(enabled: boolean) {
+/** 开发者模式开着。那一块还收着时（`showsUnfinished`）不算开，也不去问。 */
+function useDeveloper(asked: boolean) {
+  const enabled = useStore(useApp().showsUnfinished) && asked;
   const settings = useRead<"settings.read">(
     enabled ? { name: "settings.read" } : undefined,
   );
@@ -189,10 +191,15 @@ function LinkStatus() {
 const NOTHING = new Store<Notice | undefined>(undefined);
 const UNCOVERED = new Store<ComponentChildren>(undefined);
 
-/** 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。 */
+/**
+ * 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。
+ *
+ * 收起来以后原处留着空，下面的不往上挪：连点两下时，第二下落在空处，点不到下面的按钮。空处跟着页面
+ * 滚走，换一页、来了新的提示才收。
+ */
 export function NoticePlace() {
   const app = useApp();
-  useStore(app.route);
+  const route = useStore(app.route);
   const { current } = app;
   const ours = useStore(app.notice);
   const outage = useStore(app.outage);
@@ -200,6 +207,14 @@ export function NoticePlace() {
   const covered = !!useStore(current?.cover ?? UNCOVERED);
   const notice: Notice | undefined = ours ?? outage ?? theirs;
   const had = useRef(false);
+  const place = useRef<HTMLElement>(null);
+  const room = useRef({ height: 0, page: "" });
+  const page = route ? keyOf(route) : "";
+  if (notice || room.current.page !== page) room.current = { height: 0, page };
+  // 这时还没有收，量得到它多高。
+  if (!notice && had.current) {
+    room.current.height = place.current!.getBoundingClientRect().height;
+  }
   useLayoutEffect(() => {
     // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
     const lost = document.activeElement === document.body;
@@ -207,9 +222,17 @@ export function NoticePlace() {
     had.current = !!notice;
   });
   return (
-    <section class="ai7-notice" role="alert" hidden={!notice}>
-      {notice && <NoticeBody {...notice} covered={covered} />}
-    </section>
+    <>
+      <section class="ai7-notice" role="alert" hidden={!notice} ref={place}>
+        {notice && <NoticeBody {...notice} covered={covered} />}
+      </section>
+      {room.current.height > 0 && (
+        <div
+          class="ai7-notice-room"
+          style={{ height: `${room.current.height}px` }}
+        />
+      )}
+    </>
   );
 }
 

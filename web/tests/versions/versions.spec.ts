@@ -746,3 +746,146 @@ test("正在恢复版本时点关闭：说得出是哪一步，算改稿", async
   await page.evaluate(() => window.book.release("versions.restore"));
   await expect(page.getByRole("alert")).toContainText("都存好了");
 });
+
+/** 每次读一稿的版本清单，问的是从哪里往后。 */
+const pagesAsked = async (page: Page) =>
+  (await calls(page, "versions.list"))
+    .filter(({ round }) => round !== null)
+    .map(({ after }) => after as unknown);
+
+test("版本清单重读没读成：手里的照旧摆着，也说没读成；重试成了收走", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { book, failure } = window;
+    const list = book.versions.map(({ shown }) => shown).reverse();
+    let failing = true;
+    book.on("versions.list", ({ round }) => {
+      if (failing && round !== null) {
+        throw failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "nothing_written" },
+        });
+      }
+      const items = list.filter((one) => !round || one.round === round);
+      return { items, unreadable: [], next: null };
+    });
+    book.change("versions", "first");
+    (window as { fixed?: () => void }).fixed = () => (failing = false);
+  });
+  const failed = panel(page).locator(".ai7-failed");
+  await expect(failed).toHaveCount(2);
+  await expect(button(page, /^收到第 2 稿/)).toBeVisible();
+  await page.evaluate(() => (window as { fixed?: () => void }).fixed!());
+  await failed.first().getByRole("button", { name: "再试一次" }).click();
+  await expect(failed).toHaveCount(1);
+  await failed.getByRole("button", { name: "再试一次" }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(button(page, /^收到第 2 稿/)).toBeVisible();
+});
+
+test("版本清单有两页：重读时不先变空；后一页没读成，重试只读那一页", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { book, failure } = window;
+    const [one, two] = book.versions.map(({ shown }) => shown);
+    const state = { fails: false };
+    (window as { state?: typeof state }).state = state;
+    book.on("versions.list", ({ round, after }) => {
+      const page = (items: unknown[], next: string | null) =>
+        ({ items, unreadable: [], next }) as never;
+      if (round !== two!.round) return page(round ? [] : [two, one], null);
+      if (!after) return page([two], "后面");
+      if (state.fails) {
+        throw failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "nothing_written" },
+        });
+      }
+      return page(
+        [
+          {
+            ...two,
+            id: "00000000-0000-4000-8000-0000000000aa",
+            name: "后一页的",
+          },
+        ],
+        null,
+      );
+    });
+    book.change("versions", "first");
+  });
+  const first = button(page, /^收到第 2 稿/);
+  const later = button(page, /^后一页的/);
+  await expect(later).toBeVisible();
+
+  // 重读的途中一刻也不许变空。
+  await page.evaluate(() => {
+    const gone = new MutationObserver(() => {
+      if (!document.body.innerText.includes("后一页的"))
+        document.title = "空过";
+    });
+    gone.observe(document.body, { childList: true, subtree: true });
+    window.book.change("versions", "first");
+  });
+  const before = (await pagesAsked(page)).length;
+  await expect
+    .poll(async () => (await pagesAsked(page)).slice(before))
+    .toContain("后面");
+  await sent(page);
+  await expect(first).toBeVisible();
+  await expect(later).toBeVisible();
+  await expect(page).not.toHaveTitle("空过");
+
+  // 后一页没读成。
+  await page.evaluate(() => {
+    (window as unknown as { state: { fails: boolean } }).state.fails = true;
+    window.book.change("versions", "first");
+  });
+  const failed = panel(page).locator(".ai7-failed");
+  await expect(failed).toHaveCount(1);
+  await expect(first).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { state: { fails: boolean } }).state.fails = false;
+  });
+  const asked = (await pagesAsked(page)).length;
+  await failed.getByRole("button", { name: "再试一次" }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(later).toBeVisible();
+  await expect
+    .poll(async () => (await pagesAsked(page)).slice(asked))
+    .toEqual(["后面"]);
+  await sent(page);
+  expect((await pagesAsked(page)).slice(asked)).toEqual(["后面"]);
+});
+
+test("空书的版本清单没读成：同一句原因只说一遍", async ({ page }) => {
+  await page.evaluate(() => {
+    const { book, failure } = window;
+    book.on("versions.rounds", () => ({
+      items: [],
+      unreadable: [],
+      next: null,
+    }));
+    let failing = true;
+    book.on("versions.list", () => {
+      if (failing) {
+        throw failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "nothing_written" },
+        });
+      }
+      return { items: [], unreadable: [], next: null };
+    });
+    (window as { fixed?: () => void }).fixed = () => (failing = false);
+  });
+  await openOther(page);
+  const failed = page.locator(".ai7-versions:visible .ai7-failed");
+  await expect(failed).toHaveCount(1);
+  await sent(page);
+  await expect(failed).toHaveCount(1);
+  await page.evaluate(() => (window as { fixed?: () => void }).fixed!());
+  await failed.getByRole("button", { name: "再试一次" }).click();
+  await expect(failed).toHaveCount(0);
+});

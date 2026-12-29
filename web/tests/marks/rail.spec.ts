@@ -61,6 +61,38 @@ test("只画视野附近的标记，滚过去了再画那里的", async ({ page 
   await expect(line(page, 0).locator("[data-mark]")).toHaveCount(0);
 });
 
+test("没选中的标记只画线，选中的那一条才铺底；高亮本来就是底色", async ({
+  page,
+}) => {
+  await open(page, [
+    comment(1),
+    suggestion(2),
+    { ...comment(3), kind: "note", body: "第3条备注" },
+    { ...comment(4), kind: "highlight" },
+  ]);
+  const look = (nth: number) =>
+    line(page, nth)
+      .locator("[data-mark]")
+      .evaluate((one) => {
+        const { backgroundColor, borderBottomWidth, borderBottomColor } =
+          getComputedStyle(one);
+        const clear = (color: string) => color === "rgba(0, 0, 0, 0)";
+        return {
+          filled: !clear(backgroundColor),
+          lined: borderBottomWidth !== "0px" && !clear(borderBottomColor),
+        };
+      });
+  await expect(card(page, "第2条建议")).toBeVisible();
+  const only = { filled: false, lined: true };
+  for (const nth of [1, 2, 3]) {
+    expect(await look(nth), `第 ${nth} 段`).toEqual(only);
+  }
+  expect((await look(4)).filled).toBe(true);
+  await card(page, "第2条建议").click();
+  await expect.poll(() => look(2)).toEqual({ filled: true, lined: true });
+  expect(await look(1)).toEqual(only);
+});
+
 test("全书列表只给视野内的段画底色，编辑、撤销和来回滚动后仍对准原字", async ({
   page,
 }) => {
@@ -346,13 +378,21 @@ test("走到头了接着找视野外的下一条", async ({ page }) => {
 test("选中一段字加批注，跨两段的连成一组", async ({ page }) => {
   await open(page);
   await line(page, 1).click();
-  await page.evaluate(() => {
-    const [first, second] = [1, 2].map(
-      (nth) => document.querySelectorAll(".ai7-editor p")[nth]!.firstChild!,
-    );
-    getSelection()!.setBaseAndExtent(first!, 4, second!, 3);
-  });
-  await page.waitForTimeout(100);
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const [first, second] = [1, 2].map(
+          (nth) => document.querySelectorAll(".ai7-editor p")[nth]!.firstChild!,
+        );
+        // 编辑器要等浏览器说选区变了才知道，最多再拖 50 毫秒去读。慢的机器上固定等会抢在前面。
+        document.addEventListener(
+          "selectionchange",
+          () => setTimeout(done, 100),
+          { once: true },
+        );
+        getSelection()!.setBaseAndExtent(first!, 4, second!, 3);
+      }),
+  );
   await press(page, "加批注").click();
   await rail(page)
     .getByRole("textbox", { name: "批注内容" })
