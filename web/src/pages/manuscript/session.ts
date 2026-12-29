@@ -3,7 +3,6 @@ import type { BookSummary } from "../../generated/BookSummary";
 import type { DataVersion } from "../../generated/DataVersion";
 import type { EditChange } from "../../generated/EditChange";
 import type { LocalDraft } from "../../generated/LocalDraft";
-import type { Paragraph } from "../../generated/Paragraph";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Part } from "../../generated/Part";
 import type { PartitionVersion } from "../../generated/PartitionVersion";
@@ -34,9 +33,11 @@ import { versionsOf } from "../versions/state";
 import { applyAll, beginning, changed, idsOf, type Shown } from "./document";
 import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
-import { LocalDrafts } from "./localDrafts";
+import { type Kept, LocalDrafts, worst } from "./localDrafts";
 import { type Conflict, mergeAll, type Unsaved } from "./merging";
+import { type PageRead, readWhole, type Saved } from "./reading";
 import { headsOfNotes, leftNotes } from "./structure";
+import { Unrecorded } from "./unrecorded";
 
 const REFUSALS: Record<Refusal, string> = {
   table: "表格在这里只能看，不能改，选中的文字里也不能带着表格。稿件没有变。",
@@ -62,19 +63,14 @@ export interface Notice extends Plain {
 export type Side = "marks" | "versions" | "outline";
 const SIDES: readonly Side[] = ["marks", "versions", "outline"];
 
-interface Saved {
-  all: Shown[];
-  version: DataVersion;
-}
-
 /** 两边都改过、等编辑来定的，一次问一处。 */
 interface Asking {
   conflicts: Conflict[];
   /** 本机还留着的那几份，定完才删。 */
   drafts: readonly LocalDraft[];
   total: number;
-  /** 那几份在本机存好了没有。没存好的，窗口一关就没了。 */
-  stored: boolean;
+  /** 那几份在本机记得怎么样。没记好的，窗口一关就没了。 */
+  kept: Kept;
   storing: Promise<void>;
 }
 
@@ -85,6 +81,14 @@ const RECHECK_MS = 1000;
 const RECHECK_AT_MOST_MS = 30_000;
 /** 读到哪里、右栏和筛选，停下来多久才记。关窗口、放掉这一页时马上记。 */
 const REMEMBER_MS = 1000;
+/**
+ * 字记好了，等这么久没有又打的，才改口说记着：打一下记一次，话不能跟着一闪一闪。
+ * 一直不停手的，最多拖到 `TELL_AT_MOST_MS`。
+ */
+const SETTLED_MS = 300;
+const TELL_AT_MOST_MS = 1000;
+/** 关窗口以前，等本机记完最多等多久。比 `localDrafts.ts` 里写一次的时限长。 */
+const RECORD_MS = 1500;
 
 interface Opened {
   editor: Editor;
@@ -153,10 +157,30 @@ export class Session {
   #abandoned = false;
   /** 编辑说了没存的都不要、窗口正要关。手里的字不动，也不往本机添。 */
   #leaving = false;
+  /** 手里还有没记下来的字，另记着的那一笔。 */
+  readonly #unrecorded: Unrecorded;
+  /** 上次突然没了，还没有告诉编辑，或者他还没有收起来。 */
+  #crashed = false;
+  /** 说这件事的那条提示。真摆到眼前了才算说过。 */
+  #crashNotice: Notice | undefined;
+  readonly #unwatch: (() => void)[] = [];
+  /** 正文和批注，上回各是怎么告诉窗口的。分开比：一样没写成时，另一样变了也要改口。 */
+  #toldKept: { text: Kept; cards: Kept } = { text: "stored", cards: "stored" };
+  /** 等着改口的，和最晚拖到什么时候。 */
+  #settled: ReturnType<typeof setTimeout> | undefined;
+  #tellBy: number | undefined;
+  /** 正把几份换成合好的。合不了的那几处一会儿才接过去，这时看着像都存好了，不能当真。 */
+  #merging = false;
+  /** 上回另存成文件的字。 */
+  #copy: string | undefined;
 
   constructor(app: App, book: BookSummary) {
     this.app = app;
+    this.#unrecorded = new Unrecorded(book.id);
     this.book = new Store(book);
+    for (const one of [this.notice, app.notice, app.outage, app.route]) {
+      this.#unwatch.push(one.subscribe(() => this.#seeCrashed()));
+    }
     this.#recall();
     void this.#load(() => this.#openEditor());
   }
@@ -215,7 +239,75 @@ export class Session {
 
   /** 还有没存好的字。正等编辑来定的，本机没有存下也算：窗口一关就没了。 */
   get unsaved(): boolean {
-    return this.#unsent || this.#asking?.stored === false;
+    return this.#unsent || (!!this.#asking && this.#asking.kept !== "stored");
+  }
+
+  /** 现在放掉这一页就会丢字：没存好的，和写到一半、本机还没有记下的批注。 */
+  get holds(): boolean {
+    return this.unsaved || modelOf(this).kept !== "stored";
+  }
+
+  /** 眼前的字都在另存的那份文件里，之后没有再改过。 */
+  get copied(): boolean {
+    return this.#copy !== undefined && this.#copy === this.#copyText();
+  }
+
+  /** 还有几处等编辑选留哪一份。 */
+  get choices(): number {
+    return this.#asking?.conflicts.length ?? 0;
+  }
+
+  /** 手里没交上去的，正文和批注都算，本机记得怎么样。 */
+  get kept(): Kept {
+    return worst([this.#kept, modelOf(this).kept]);
+  }
+
+  /** 没交上去的字，本机记得怎么样。刚打的、还没有开始记的，也是正在记。 */
+  get #kept(): Kept {
+    const open = this.#open;
+    return worst([
+      open?.drafts.kept ?? "stored",
+      open?.editor.unhanded ? "storing" : "stored",
+      this.#asking?.kept ?? "stored",
+    ]);
+  }
+
+  /** 编辑在这本书上又打了字，稿件里的、批注里的都是。每按一下都叫，叫以前先让 `kept` 知道。 */
+  typed(): void {
+    this.app.edited();
+    this.#unrecorded.goOn();
+    this.#unrecorded.begin();
+    this.tellKept();
+  }
+
+  /**
+   * 本机记得怎么样有了变化，写到一半的批注也来说。没记好的马上改口，记好了的稍等一等再说。
+   */
+  tellKept(): void {
+    if (this.#gone || this.#merging) return;
+    const old = this.#toldKept;
+    const now = { text: this.#kept, cards: modelOf(this).kept };
+    // 正在写的不动那一笔：可能是新打的，也可能是盘上本来就有、再写一遍的。
+    if (this.kept === "stored") this.#unrecorded.end();
+    else if (this.kept === "lost") this.#unrecorded.begin();
+    this.#toldKept = now;
+    clearTimeout(this.#settled);
+    const worse = (which: "text" | "cards") =>
+      now[which] !== "stored" && now[which] !== old[which];
+    if (worse("text") || worse("cards")) return this.#tellNow();
+    this.#tellBy ??= performance.now() + TELL_AT_MOST_MS;
+    const wait = Math.min(SETTLED_MS, this.#tellBy - performance.now());
+    this.#settled = setTimeout(() => this.#tellNow(), wait);
+  }
+
+  #tellNow(): void {
+    this.#tellBy = undefined;
+    this.app.tellLeft();
+  }
+
+  /** 窗口答应关了：没记下来的也是编辑定的，下次不说是意外。 */
+  closing(): void {
+    this.#unrecorded.settle();
   }
 
   /**
@@ -292,10 +384,25 @@ export class Session {
     await this.#asking?.storing;
   }
 
-  /** 放掉。没存的字要先存好，见 `App.release`。 */
+  /** 刚打的先记在本机，等有了结果，最多等 `RECORD_MS`。记下了没有，看 `kept`。 */
+  async record(): Promise<void> {
+    await this.#open?.editor.settle();
+    const until = Date.now() + RECORD_MS;
+    while (this.kept === "storing" && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  /**
+   * 放掉。没存的字要先存好，见 `App.release`。没记下来的批注也跟着没了的，编辑没有说过不要：
+   * 那一笔留着，下次打开说一声。
+   */
   destroy(): void {
     this.#gone = true;
     clearTimeout(this.#recheck);
+    clearTimeout(this.#settled);
+    for (const stop of this.#unwatch) stop();
+    if (modelOf(this).kept === "stored") this.#unrecorded.settle();
     if (this.#changed) this.remember();
     this.#open?.editor.destroy();
   }
@@ -328,8 +435,8 @@ export class Session {
     }
   }
 
-  /** 没保存的有几段，头几段是怎么开头的，本机记下没有。没有就是都存好了。 */
-  get left(): { count: number; begins: string[]; stored: boolean } | undefined {
+  /** 没保存的有几段，头几段是怎么开头的，本机记得怎么样。没有就是都存好了。 */
+  get left(): { count: number; begins: string[]; kept: Kept } | undefined {
     if (!this.unsaved) return undefined;
     const { editor, drafts } = this.#open!;
     const all = [...drafts.waiting, ...(this.#asking?.drafts ?? [])];
@@ -342,8 +449,7 @@ export class Session {
       .filter(({ id, text }) => ids.has(id) && text.trim())
       .slice(0, 3)
       .map(({ text }) => beginning(text));
-    const stored = drafts.stored && this.#asking?.stored !== false;
-    return { count: ids.size, begins, stored };
+    return { count: ids.size, begins, kept: this.#kept };
   }
 
   /** 这本书的某个分区变了。 */
@@ -596,6 +702,7 @@ export class Session {
     editor.load(done.all);
     const left = remaining(wanted, done.conflicts);
     const merged = done.merged.values();
+    this.#merging = true;
     drafts.rebase(
       saved.version,
       waiting.map((one) =>
@@ -603,7 +710,9 @@ export class Session {
       ),
       left,
     );
+    this.#merging = false;
     this.#askAlso(done.conflicts, left);
+    this.tellKept();
     this.#hideNotice();
     return true;
   }
@@ -630,17 +739,25 @@ export class Session {
   ): void {
     this.#asking = undefined;
     const { drafts: open } = this.#open!;
-    if (conflicts.length === 0) return this.#showSaveState(open.state);
+    if (conflicts.length === 0) {
+      this.tellKept();
+      return this.#showSaveState(open.state);
+    }
     const asking: Asking = {
       conflicts,
       drafts,
       total,
-      stored: false,
-      storing: this.#local.change(drafts).then((stored) => {
-        asking.stored = stored;
-      }),
+      kept: "storing",
+      storing: this.#local
+        .change(drafts, [], () => tell("stored"))
+        .then((stored) => tell(stored ? "stored" : "lost")),
+    };
+    const tell = (kept: Kept): void => {
+      asking.kept = kept;
+      this.tellKept();
     };
     this.#asking = asking;
+    this.tellKept();
     this.#showSaveState(open.state);
   }
 
@@ -756,7 +873,13 @@ export class Session {
     if (!this.#open) return true;
     this.#open.editor.flush();
     this.#leaving = true;
-    return this.#open.drafts.leave();
+    // 等着他选的那几处已经不在队里，本机还记着，也要清。
+    const asked = this.#asking?.drafts.map((one) => one.write_id) ?? [];
+    const cleared = await Promise.all([
+      this.#open.drafts.leave(),
+      this.#local.clear(asked),
+    ]);
+    return cleared.every((one) => one);
   }
 
   /** 窗口不关了：当什么都没有丢，字和写到一半的批注都接着来。 */
@@ -764,12 +887,21 @@ export class Session {
     modelOf(this).stay();
     if (!this.#leaving) return;
     this.#leaving = false;
+    // 本机的可能清掉了，都记回去以前也算没记下。
+    this.#unrecorded.goOn();
+    this.#unrecorded.begin();
     const { drafts } = this.#open!;
     drafts.stay();
+    // 等着选的可能也清掉了，重新记一遍。
+    if (this.#asking) {
+      const { conflicts, drafts: asked, total } = this.#asking;
+      this.#askNext(conflicts, asked, total);
+    }
     // 这期间换过服务进程的，还没有核对。
     if (this.#restarted) void this.refresh();
     // 原来没写进去、等着编辑点的，这时也再试一次。
     else if (drafts.state.kind === "held") this.#retry();
+    this.tellKept();
     this.#checkAgain();
   }
 
@@ -807,9 +939,9 @@ export class Session {
           this.#showSaveState(state);
           this.#checkAgain();
           if (state.kind === "saved") this.#maybeLeave();
-          this.app.tellLeft();
+          this.tellKept();
         },
-        onUnstored: () => this.app.tellLeft(),
+        onKept: () => this.tellKept(),
         merge: () => this.#merge(this.#open!, false),
       },
       this.#local,
@@ -817,7 +949,7 @@ export class Session {
     const pending = (has: boolean): void => {
       if (has) this.app.edited();
       this.#showSaveState(drafts.state);
-      this.app.tellLeft();
+      this.tellKept();
       this.#checkAgain();
     };
     /** 正显示着更要紧的事，就不盖掉它。 */
@@ -827,10 +959,21 @@ export class Session {
     const events: EditorEvents = {
       onEdit: (edit, goesOn) => {
         this.app.edited();
+        // 打的字一打就记过那一笔，`drafts` 先记过一份的多半已经擦了，交出来时再写一遍不算新的。
+        // 编辑选了用草稿的，盘上也本来就有，换成新的是一次做完的。
+        if (!this.#swap && !drafts.sketching) this.#unrecorded.begin();
         drafts.add(edit, goesOn, this.#swap);
         this.#swap = undefined;
       },
-      onSketch: (edit, goesOn) => drafts.sketch(edit, goesOn),
+      onTyped: () => {
+        // 又改过了，不用等到要问的时候再拿整部稿件去比。
+        this.#copy = undefined;
+        this.typed();
+      },
+      onSketch: (edit, goesOn) => {
+        drafts.sketch(edit, goesOn);
+        this.tellKept();
+      },
       onPending: pending,
       onHistory: (which) => void this.history(which),
       onLevel: (level) => this.level.set(level),
@@ -859,7 +1002,8 @@ export class Session {
       this.#mergeInto(this.#open, saved, { ask: true });
     }
     if (place) editor.resume(place);
-    if (this.#unread) this.#hideNotice();
+    this.#crashed = this.#unrecorded.owed;
+    if (this.#unread || this.#crashed) this.#hideNotice();
     if (this.shown) editor.focus();
   }
 
@@ -1003,6 +1147,7 @@ export class Session {
     try {
       await work();
     } catch (caught) {
+      if (this.#gone) return;
       // 断开时没读成的，重新连上以后会再读。
       if (this.app.client.link.state !== "ready") return;
       if (this.#open && this.#restarted) this.#tellUnchecked();
@@ -1029,6 +1174,7 @@ export class Session {
   async #readNew({ editor, drafts }: Opened): Promise<Saved | undefined> {
     const { manuscript } = this.book.value;
     const since = drafts.version;
+    const links = this.#links;
     const first = await this.#readPage("body", 0, since);
     if (!first) return undefined;
     try {
@@ -1048,7 +1194,8 @@ export class Session {
     } catch {
       // 说不出改了哪几段，就从头读。
     }
-    return this.#readAll(first);
+    // 途中断开又接上过，头一页可能是换掉的那个库的。
+    return this.#readAll(links === this.#links ? first : undefined);
   }
 
   #readPage(part: Part, skip: number, known?: DataVersion) {
@@ -1060,32 +1207,20 @@ export class Session {
   }
 
   /**
-   * 读一部稿件的全部段落。脚注、尾注每次都读：正文里没有号码，也可能有留下的注文。
+   * 读一份全的，见 `readWhole`。读的途中稿件变了、断开又接上过，就从头再读；书放掉了就不读了。
    * `first` 是已经读到的第一页。
    */
   async #readAll(first?: PageRead): Promise<Saved> {
     for (;;) {
-      const all: Shown[] = [];
-      let version: DataVersion | undefined;
-      let torn = false;
-      for (const part of ["body", "footnote", "endnote"] as const) {
-        let count = 0;
-        let total = 0;
-        do {
-          const page: PageRead = first ?? (await this.#readPage(part, count))!;
-          first = undefined;
-          version ??= page.version;
-          // 读到一半稿件变了，前后两页对不上，从头再读。
-          torn = page.version !== version;
-          if (torn) break;
-          ({ total } = page.value);
-          const { paragraphs } = page.value;
-          count += paragraphs.length;
-          for (const one of paragraphs) all.push(shown(one, part));
-        } while (count < total);
-        if (torn) break;
-      }
-      if (!torn) return { all, version: version! };
+      const links = this.#links;
+      const saved = await readWhole(
+        async (part, skip) => (await this.#readPage(part, skip))!,
+        () => this.#gone || links !== this.#links,
+        first,
+      );
+      if (this.#gone) throw toFailure("这本书已经放掉了");
+      if (saved) return saved;
+      first = undefined;
     }
   }
 
@@ -1196,21 +1331,29 @@ export class Session {
 
   /** 让编辑选个地方，把现在的全部文字存成文本文件，不经过服务。存下了返回真。 */
   async saveCopy(): Promise<boolean> {
-    const lines = this.#open!.editor.paragraphs().map(({ text }) => text);
-    // 正等着定的，我的那份不在稿件里，另写在后面。
-    for (const { draft } of this.#asking?.conflicts ?? []) {
-      lines.push("", "〔没有存进去的草稿〕", draft);
-    }
-    const text = lines.map((line) => `${line}\n`).join("");
+    const text = this.#copyText();
     try {
       const { title } = this.book.value.info;
       const saved = await this.app.host.saveCopy(`${title}.txt`, text);
-      if (saved) this.status.set("已另存成文件");
+      if (saved) {
+        this.#copy = text;
+        this.status.set("已另存成文件");
+        this.app.tellLeft();
+      }
       return saved;
     } catch (caught) {
       this.app.fail(caught, { save_copy: () => this.saveCopy() });
       return false;
     }
+  }
+
+  #copyText(): string {
+    const lines = this.#open!.editor.paragraphs().map(({ text }) => text);
+    // 正等着定的，我的那份不在稿件里，另写在后面。
+    for (const { draft } of this.#asking?.conflicts ?? []) {
+      lines.push("", "〔没有存进去的草稿〕", draft);
+    }
+    return lines.map((line) => `${line}\n`).join("");
   }
 
   /** 点了的一步没有做，不能悄悄地算了。 */
@@ -1223,6 +1366,40 @@ export class Session {
       "刚才点的那一步没有做：轮到它以前，稿件换过了。看一下现在的样子，还要做就再点一次。",
       [["知道了", seen]],
     );
+  }
+
+  /** 上次最后打的几个字，本机那一份也未必有。不拦着做别的，说过一次就算。 */
+  #tellCrashed(): void {
+    const seen = (): void => {
+      this.#crashed = false;
+      this.#hideNotice();
+    };
+    this.#showNotice(
+      "页面刚才意外关了，已经接着打开。最后打的几个字可能没有记下来，请看一眼。",
+      [["知道了", seen]],
+    );
+    this.#crashNotice = this.notice.value;
+    this.#seeCrashed();
+  }
+
+  /** 那句话现在真摆在编辑眼前没有：书在后台装完的、给别的提示盖住的，都还没有看到。 */
+  get #seesCrashed(): boolean {
+    const { app } = this;
+    return (
+      !!this.#crashNotice &&
+      this.notice.value === this.#crashNotice &&
+      app.current === this &&
+      !app.notice.value &&
+      !app.outage.value
+    );
+  }
+
+  /** 画出来那一帧还摆着，才算说过。 */
+  #seeCrashed(): void {
+    if (!this.#unrecorded.owed || !this.#seesCrashed) return;
+    requestAnimationFrame(() => {
+      if (!this.#gone && this.#seesCrashed) this.#unrecorded.told();
+    });
   }
 
   #showNotice(
@@ -1239,21 +1416,10 @@ export class Session {
     else if (this.#asking) this.#ask(this.#asking);
     else if (this.#unread) this.#tellUnread();
     else if (this.#abandoned) this.#tellAbandoned();
+    else if (this.#crashed) this.#tellCrashed();
     else if (this.#leftNotes.length > 0) this.#askNotes();
     else this.notice.set(undefined);
   }
-}
-
-type PageRead = {
-  value: { total: number; paragraphs: Paragraph[] };
-  version: DataVersion;
-};
-
-function shown(
-  { id, text, level, anchors, cell }: Paragraph,
-  part: Part,
-): Shown {
-  return { id, text, level, anchors, cell, part };
 }
 
 /** 这几份依次做在 `all` 上是什么样子。有一份改之前的字对不上，或者做不上去，就没有。 */

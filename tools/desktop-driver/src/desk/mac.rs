@@ -674,14 +674,17 @@ pub fn kill(pid: u32) -> Done {
 }
 
 /// 这些进程一共占多少兆内存，和“活动监视器”里的“内存”一栏同一个口径。
-pub fn memory_mb(pids: &[Process]) -> u64 {
+/// 有一个读不到，加起来就少了，整次不算，返回空的。
+pub fn memory_mb(pids: &[Process]) -> Option<u64> {
     let of = |pid: u32| {
         // 系统头文件里的 `rusage_info_v0`，第十个数是 `ri_phys_footprint`。
         let mut usage = [0u64; 12];
         let read = unsafe { proc_pid_rusage(pid as i32, 0, usage.as_mut_ptr()) };
         (read == 0).then_some(usage[9])
     };
-    pids.iter().filter_map(|one| of(one.pid)).sum::<u64>() / 1024 / 1024
+    let each: Option<Vec<_>> = pids.iter().map(|one| of(one.pid)).collect();
+    each.filter(|all| !all.is_empty())
+        .map(|all| all.iter().sum::<u64>() / 1024 / 1024)
 }
 
 #[cfg(test)]
@@ -749,7 +752,7 @@ mod tests {
         assert_eq!((one.pid, one.parent, one.name.as_str()), (501, 1, "C D"));
         let own = family(std::process::id());
         assert!(own[0].alive());
-        assert!(memory_mb(&own) > 0);
+        assert!(memory_mb(&own).is_some_and(|all| all > 0));
     }
 
     #[test]
