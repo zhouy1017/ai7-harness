@@ -2604,7 +2604,12 @@
         "tests/fast/score/**",
         "tests/fast/skills/mod.rs",
         "crates/ai7-documents/src/check/quotes.rs",
-        "crates/ai7-documents/src/check/mod.rs"
+        "crates/ai7-documents/src/check/mod.rs",
+        "crates/ai7-runtime/src/gate/labels.rs",
+        "crates/ai7-runtime/src/gate/tests/labels.rs",
+        "crates/ai7-skills/src/core/skill.rs",
+        "crates/ai7-skills/src/core/recipe.rs",
+        "crates/ai7-skills/src/convert/request.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
@@ -2618,9 +2623,9 @@
         "docs/0.9/research/07-other-key-functions.md#§3.4 审稿报告打分",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast documents:: -- score:: skills::",
+      "acceptance_cmd": "cargo test --locked -p ai7-documents -p ai7-runtime -p ai7-skills && cargo test --locked -p ai7-tests --test fast documents:: -- score:: skills:: gate:: store::bypass::",
       "card_path": "tasks/cards/T-415.md",
-      "status": "done"
+      "status": "in_progress"
     },
     {
       "id": "T-416",
