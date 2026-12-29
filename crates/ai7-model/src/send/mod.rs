@@ -265,7 +265,7 @@ pub fn after_restart(stage: &Stage, sender_is_gone: bool) -> AfterRestart {
 ///
 /// 只有四种情况放行：从没登记过；没发就取消了；登记了没发，发它的进程已经不在；服务商明确没受理。
 /// 订阅全撤了也不放行：迟到的回执照样落盘，留着复用。
-/// 编辑明确要求重发时换一个新键，不靠这里放行。
+/// 编辑明确要求重发时，运行轻门沿用原键并用 `resends` 指明替哪一次，不靠这里放行。
 pub fn may_register(last: Option<&Stage>, sender_is_gone: bool) -> bool {
     match last {
         None | Some(Stage::Cancelled) => true,

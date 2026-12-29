@@ -7,6 +7,8 @@
 //!
 //! 时间由调用方给，一律是从 Unix 纪元起的时长。记的数只在内存里，重启清零。
 
+mod book;
+pub use book::{Delivery, Restart, cancel, deliver, restart, withdraw};
 mod limits;
 #[cfg(test)]
 mod tests;

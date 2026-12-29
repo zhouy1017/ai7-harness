@@ -1,5 +1,8 @@
 //! 闸门接上回放走一遍全程：登记、出站、回执，六种故障各一次。
 
+mod desk;
+mod restart;
+
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ai7_lab::ledger::FileLedger;
