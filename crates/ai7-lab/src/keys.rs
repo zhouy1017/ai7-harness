@@ -145,7 +145,7 @@ pub(crate) mod tests {
         let vault = vault_with("opencode-go").await;
         let request = Request {
             format: Format::ChatCompletions,
-            endpoint: "http://127.0.0.1:1/v1".into(),
+            endpoint: http::ConfirmedAddress::confirm("http://127.0.0.1/v1").unwrap(),
             key: secret(&vault, "opencode-go").await.unwrap(),
             model: "m".into(),
             fixed: String::new(),

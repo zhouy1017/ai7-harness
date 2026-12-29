@@ -1,3 +1,4 @@
+use ai7_protocol::error::{ErrorKind, StorageFailed};
 use std::time::Duration;
 
 use super::{
@@ -184,15 +185,15 @@ fn a_reset_time_is_trusted_only_within_31_days() {
     assert_eq!(reset(None), None);
 
     assert_eq!(
-        Refusal::wait(Some(600), 1_000),
+        Refusal::wait(Some(120), 1_000),
         Refusal::RateLimited {
-            wait_seconds: Some(600)
+            wait_seconds: Some(120)
         }
     );
     assert_eq!(
-        Refusal::wait(Some(601), 1_000),
+        Refusal::wait(Some(121), 1_000),
         Refusal::WindowExhausted {
-            resets_at: Some(1_601)
+            resets_at: Some(1_121)
         }
     );
 }

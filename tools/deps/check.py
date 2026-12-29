@@ -78,6 +78,12 @@ def problems(meta):
     for node in meta["resolve"]["nodes"]:
         if node["id"] == packages["ai7-legacy-import"]["id"] and "default-locations" in node["features"]:
             found.append("测试构建里打开了 ai7-legacy-import 的 default-locations，会去扫旧版书库的默认位置")
+    for package, tree in meta.get("production", {}).items():
+        if re.search(r"^ai7-model \S+ .*\blab-raw-cli\b", tree, re.MULTILINE):
+            found.append(f"{package} 带上了实验台的 lab-raw-cli 发送入口")
+    for path, source in meta.get("automatic", {}).items():
+        if re.search(r"\b(UsageEntry|QuotaSnapshot|quota_snapshots|usage_journal|query_quota|QuotaReading)\b", source):
+            found.append(f"{path} 自动路径碰到了只读用量或额度")
     return found
 
 
@@ -100,6 +106,15 @@ def counterexamples(meta):
         if "ai7-legacy-import" in node["id"]:
             node["features"].append("default-locations")
     yield "测试扫旧库默认位置", scanning
+    leaked = copy.deepcopy(meta)
+    # 保留这台机器 cargo tree 的版本、路径、重复标记和其他功能，只加上要抓的功能。
+    leaked["production"]["ai7-service"] = re.sub(
+        r"^ai7-model [^\n]+", lambda m: m[0].removesuffix(" (*)").rstrip() + " default,lab-raw-cli",
+        meta["production"]["ai7-service"], flags=re.MULTILINE,
+    )
+    yield "实验台发送入口进了产品", leaked
+    for word in ("QuotaSnapshot", "UsageEntry", "usage_journal", "quota_snapshots"):
+        yield f"自动派发读取 {word}", {**meta, "automatic": {"engine.rs": word}}
 
 
 def forbidden_names():
@@ -121,6 +136,20 @@ def main():
     if result.returncode:
         sys.exit("cargo metadata 失败，见上面的输出")
     meta = json.loads(result.stdout)
+    # metadata 会统一实验台与产品的功能。按每个产品实际的非测试依赖分别解析。
+    meta["production"] = {
+        name: subprocess.check_output(
+            ["cargo", "tree", "--locked", "-p", name, "-e", "normal,build",
+             "--prefix", "none", "--format", "{p} {f}"],
+            cwd=ROOT, encoding="utf-8",
+        ) for name in ("ai7-service", "ai7-desktop")
+    }
+    meta["automatic"] = {
+        str(path.relative_to(ROOT)): path.read_text(encoding="utf-8")
+        for folder in ("engine", "recovery")
+        for path in (ROOT / "crates/ai7-tasks/src" / folder).rglob("*.rs")
+        if path.name != "tests.rs"
+    }
     found = problems(meta) + forbidden_names()
     if found:
         sys.exit("\n".join(["依赖检查不通过：", *found]))

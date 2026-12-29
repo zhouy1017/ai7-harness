@@ -20,8 +20,6 @@ pub(super) const GROW_AFTER_TIMES: u32 = 2;
 pub(super) const JITTER: Duration = secs(5);
 /// 没给等待时间时，在这两个数之间随机取。
 pub(super) const UNTOLD_WAIT: (Duration, Duration) = (secs(2), secs(16));
-/// 要等得比这久，就不算短时限流。
-pub(super) const LONGEST_SHORT_WAIT: Duration = secs(120);
 /// 明确未受理的最多自动再发几次。
 pub(super) const AUTOMATIC_RETRIES: u32 = 1;
 

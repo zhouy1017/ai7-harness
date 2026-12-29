@@ -56,20 +56,30 @@ impl Reader {
         self.model(response)?;
         self.usage = response["usage"].clone();
         let mut whole = String::new();
+        let mut provided = false;
         for item in response["output"].as_array().into_iter().flatten() {
+            if !item.is_object() || item.get("content").is_some_and(|v| !v.is_array()) {
+                return Err(UnknownReason::Malformed);
+            }
             for part in item["content"].as_array().into_iter().flatten() {
+                if !part.is_object() {
+                    return Err(UnknownReason::Malformed);
+                }
                 match part["type"].as_str() {
-                    Some("output_text") => whole.push_str(part["text"].as_str().unwrap_or("")),
+                    Some("output_text") => {
+                        provided = true;
+                        whole.push_str(part["text"].as_str().ok_or(UnknownReason::Malformed)?);
+                    }
                     Some("refusal") => self.declined = true,
                     _ => {}
                 }
             }
         }
+        // 写到上限同样不能接受在路上丢字的答复。
+        if provided && whole != self.text {
+            return Err(UnknownReason::Malformed);
+        }
         self.ended = Some(if status == "completed" {
-            // 终态带了全文就核对，对不上说明路上丢了一截。
-            if !whole.is_empty() && whole != self.text {
-                return Err(UnknownReason::Malformed);
-            }
             Ok(true)
         } else if response["incomplete_details"]["reason"] == "max_output_tokens" {
             Ok(false)
