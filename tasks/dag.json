@@ -3034,6 +3034,7 @@
         "web/src/pages/settings/**",
         "web/src/pages/versions/**",
         "web/src/pages/library/**",
+        "web/src/pages/import/unsaved.ts",
         "web/tests/shell/**",
         "web/tests/tasks/**",
         "web/tests/review/**",
