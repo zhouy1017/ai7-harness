@@ -2,6 +2,10 @@
   font-size: 15px;
 }
 
+.ai7-import-form {
+  display: contents;
+}
+
 .ai7-import-title {
   display: flex;
   gap: 8px;
