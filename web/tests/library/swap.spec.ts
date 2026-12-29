@@ -2,7 +2,15 @@
 
 import { expect, type Page, test } from "@playwright/test";
 import { disk, slowClear } from "../keepalive/support";
-import { button, HELD, ONLY, openLibrary, sent, shelfOf } from "./open";
+import {
+  button,
+  HELD,
+  lookFirst,
+  ONLY,
+  openLibrary,
+  sent,
+  shelfOf,
+} from "./open";
 
 /** 一份整个书库的备份包，恢复做得成。 */
 function withPackage() {
@@ -357,6 +365,38 @@ async function confirmInRestoreOnly(page: Page) {
   await button(page, "确认恢复").click();
 }
 
+test("书目填到一半总库坏了：恢复完先看结果，再回去，填的还在，照恢复回来的对一遍", async ({
+  page,
+}) => {
+  await openWithPackage(page);
+  await page.evaluate(() =>
+    window.fake.on("library.book", ({ book }) => ({
+      summary: window.fake.books.find(({ summary }) => summary.id === book)!
+        .summary,
+      people: [],
+      credits: null,
+      created_at: 0,
+    })),
+  );
+  await button(page, "书库").click();
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await restart(page, "restore_only");
+  await confirmInRestoreOnly(page);
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await page.evaluate(() => {
+    const { summary } = window.fake.books[1]!;
+    summary.info = { ...summary.info, number: "恢复回来的书号" };
+  });
+  await restart(page, "ready");
+  await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
+  await button(page, "返回书库").click();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await button(page, "存好修改").click();
+  await expect(page.getByText("这几栏在别处变过：本社书号")).toBeVisible();
+  expect(await sent(page, "library.change_book")).toEqual([]);
+});
+
 test("总库坏了：只给从备份恢复，恢复完回到书库看得到结果", async ({ page }) => {
   await openWithPackage(page, { broken: true });
   const why = page.getByText("总目录坏了或者不见了");
@@ -710,6 +750,7 @@ for (const [how, act, words] of [
     await expect(alert(page)).toContainText("刚才又有变化");
     await expect(alert(page)).toContainText(words);
     expect(await sent(page, "backup.restore")).toEqual([]);
+    await lookFirst(page);
     await button(page, "另存成文件，再恢复").click();
     await expect(shelfOf(page)).toContainText("恢复好了，1 本书。");
     expect(await sent(page, "backup.restore")).toHaveLength(1);

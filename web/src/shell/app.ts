@@ -84,6 +84,8 @@ export interface Unstored {
   readonly what: string;
   /** 回到哪一页能接着填。 */
   readonly route: Route;
+  /** 到了那一页，把填着它的那一块摆出来。 */
+  readonly open?: () => void;
 }
 
 /** 一页里眼前这一块要换掉了，见 `App.leavePart`。 */
@@ -545,7 +547,11 @@ export class App {
         if (this.current) this.#voided.delete(this.current);
         this.makeRoom();
       }
-      void this.#lookAtData(!this.#connected).then(() => this.#resend());
+      void this.#lookAtData(!this.#connected).then(() => {
+        this.#resend();
+        // 书库打不打得开，这时才知道。
+        this.#askAgain();
+      });
       this.#connected = true;
       if (!this.route.value) void this.#openLast();
     }
@@ -600,7 +606,6 @@ export class App {
     const now = this.notice.value;
     const kept = this.#lasts(now) ? now!.text : "";
     const before = this.#saying ? this.#unread!.before : kept;
-    const left = this.#left;
     // 书库没打开成的，服务不会再开第二次；被别的程序占着的，再读也是一样。都要重开软件。
     const shut = this.#shut;
     const held =
@@ -612,10 +617,10 @@ export class App {
       void this.#openLast();
     };
     const notice: Notice = {
-      text: `${before}${shut ? unopened(error) : errorNotice(error, {}).text}${left.length > 0 ? tellOf(left, this.#laterWords) : ""}${this.#aboutUnstored}`,
+      text: `${before}${shut ? unopened(error) : errorNotice(error, {}).text}${this.#aboutHeld}`,
       buttons: [
         ...(held ? [] : [["再试一次", again] satisfies Button]),
-        ...copyButtons(left),
+        ...copyButtons(this.#left),
       ],
     };
     this.#unread = { error, before, notice };
@@ -646,19 +651,18 @@ export class App {
     };
     const left = this.#left;
     const reopening = this.reopening.value;
-    const unstored = this.#aboutUnstored;
-    // 换库重启，没有没存的字就用不着另说。
-    if (reopening && left.length === 0 && !unstored) {
-      return this.outage.set(undefined);
-    }
-    const words =
-      left.length > 0 || !unstored ? tellOf(left, this.#laterWords) : "";
+    // 换库重启，没有会丢的字就用不着另说。
+    const safe =
+      left.length + this.#unstored.size === 0 &&
+      keptOf(this.#half) === "stored";
+    if (reopening && safe) return this.outage.set(undefined);
+    const words = this.#aboutHeld || "没有还没保存的字。";
     const { current } = this;
     const saving = left.length > 0 || !current?.editor ? left : [current];
     this.outage.set({
       text: reopening
-        ? `正在重新打开。${words}${unstored}`
-        : `${what}稿件照样能看、能改，窗口也能关。${words}${unstored}${action}`,
+        ? `正在重新打开。${words}`
+        : `${what}稿件照样能看、能改，窗口也能关。${words}${action}`,
       buttons: copyButtons(saving),
     });
   }
@@ -677,7 +681,7 @@ export class App {
   /**
    * 哪一页填了东西还没有存、本机又没有记着，就来登记，存好了、不要了就收走（`one` 空着）。关窗口以前
    * 问到它，断开时也说到它。`at` 是哪一处；每改一下都要拿新的一份来，才分得出哪些是问过以后又改的。
-   * 组件里用 `useUnstored`。
+   * 平常不用直接叫它，填着的放进 `Held` 就登记上了。
    */
   holdUnstored(at: object, one: Unstored | undefined): void {
     if (one) {
@@ -685,6 +689,17 @@ export class App {
       this.edited();
     } else if (!this.#unstored.delete(at)) return;
     this.tellLeft();
+  }
+
+  /**
+   * 手里还没有存好的，一样一样都说出来：稿件的字和没做成的几步、写到一半的批注、各页登记的。
+   * 没有就是空的。关窗口时问的也是这几样，两处不能说得不一样。
+   */
+  get #aboutHeld(): string {
+    const [left, half] = [this.#left, this.#half];
+    const words = left.length > 0 ? tellOf(left, this.#laterWords) : "";
+    const cards = half.length > 0 ? tellOfHalf(half) : "";
+    return `${words}${cards}${this.#aboutUnstored}`;
   }
 
   /** 各页登记的没存的东西，说给编辑听。没有就是空的。 */
@@ -699,13 +714,13 @@ export class App {
   }
 
   /**
-   * 页面里眼前这一块要换成别的，填着的会跟着拆掉：这一页登记着没存的先问，没有就直接走。
-   * 只是去别的页不用叫它，那一页收着，填的都在。
+   * 页面里眼前这一块要换成别的，填着的就不要了：`part` 里有登记着没存的先问，没有就直接走。
+   * 收走填着的由 `go` 来做。只是去别的页不用叫它，那一页收着，填的都在。
    */
-  leavePart(page: Route, { go, save, words }: Parting): void {
+  leavePart(part: readonly object[], { go, save, words }: Parting): void {
     const ask = (): void => {
-      const all = [...this.#unstored.values()].filter(
-        ({ route }) => keyOf(route) === keyOf(page),
+      const all = [...this.#unstored].flatMap(([at, one]) =>
+        part.includes(at) ? one : [],
       );
       // 问着的时候存好了、改回去了，问话收走，不替编辑走。
       if (all.length === 0) return this.withdraw(this.#parting?.notice);
@@ -973,16 +988,18 @@ export class App {
     const { page } = this.route.value!;
     const all = [...this.#unstored.values()];
     const at = all.find(({ route }) => route.page === page) ?? all[0]!;
+    // 书库打不开、只能恢复的时候，那几页摆不出来，没有地方接着填。
+    const { data } = this.operations.system.value ?? {};
+    const shut = data === "unavailable" || data === "restore_only";
+    const back = (): void => {
+      this.#keepOpen();
+      this.go(at.route);
+      at.open?.();
+    };
     return {
-      text: `${this.#aboutUnstored}窗口先没有关。`,
+      text: `${this.#aboutUnstored}${shut ? "书库现在打不开，这些先存不进去。" : ""}窗口先没有关。`,
       buttons: [
-        [
-          "回去接着填",
-          () => {
-            this.#keepOpen();
-            this.go(at.route);
-          },
-        ],
+        ...(shut ? [] : [["回去接着填", back] satisfies Button]),
         [
           "不要这些改动，直接关",
           () =>
@@ -1021,11 +1038,6 @@ export class App {
     const { current } = this;
     const at = current && half.includes(current) ? current : half[0]!;
     const kept = keptOf(half);
-    const how: Record<Kept, string> = {
-      stored: "这台电脑上记着，关了下次打开还在原处。",
-      storing: STORING,
-      lost: "这台电脑上没有记下来，关了这些字就没了。",
-    };
     /** 刚又打了字、还没来得及改口的，先改口，不能照旧话就关了。 */
     const unless =
       (changed: () => boolean, act: () => unknown): (() => unknown) =>
@@ -1033,7 +1045,7 @@ export class App {
         changed() ? this.#askAgain() : act();
     const more = (): boolean => this.#left.length > 0;
     return {
-      text: `${half.map(tellOfCards).join("")}窗口先没有关。${how[kept]}${this.#aboutUnstored}`,
+      text: `${tellOfHalf(half)}${this.#aboutUnstored}窗口先没有关。`,
       buttons: [
         [
           "回去接着写",
@@ -1214,6 +1226,16 @@ const STORING = "这台电脑上正在记，还没有记完。";
 const keptOf = (sessions: readonly Session[]): Kept =>
   worst(sessions.map(({ halfWritten }) => halfWritten.kept));
 
+/** 哪几本书的批注写到一半，本机记得怎么样。 */
+function tellOfHalf(half: readonly Session[]): string {
+  const how: Record<Kept, string> = {
+    stored: "这台电脑上记着，关了下次打开还在原处。",
+    storing: STORING,
+    lost: "这台电脑上没有记下来，关了这些字就没了。",
+  };
+  return `${half.map(tellOfCards).join("")}${how[keptOf(half)]}`;
+}
+
 /** 每本书有哪些没保存，本机记得怎么样。`later` 是记下的什么时候存进去。 */
 function tellOf(sessions: readonly Session[], later: string): string {
   const books = sessions.flatMap((session) => {
@@ -1237,5 +1259,5 @@ function tellOf(sessions: readonly Session[], later: string): string {
     const words = `《${title}》有 ${count} 段还没保存${which && `：${which}${more}`}。${safe}`;
     return undoneYet ? `${words}另外${undoneYet}` : words;
   });
-  return books.join("") || "没有还没保存的字。";
+  return books.join("");
 }

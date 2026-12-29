@@ -27,17 +27,17 @@ export class Told {
   withdraw(): void {
     for (const one of this.#all.splice(0)) this.app.withdraw(one);
   }
+
+  /** 编辑离开了这一处。 */
+  leave(): void {
+    this.gone = true;
+    this.withdraw();
+  }
 }
 
 export function useTold(): Told {
   const app = useApp();
   const [told] = useState(() => new Told(app));
-  useEffect(
-    () => () => {
-      told.gone = true;
-      told.withdraw();
-    },
-    [],
-  );
+  useEffect(() => () => told.leave(), []);
   return told;
 }

@@ -268,6 +268,107 @@ test("提示收起来，下面的不往上挪：连点第二下点不到别的�
   expect(sheet.y).toBe(bar.y + bar.height);
 });
 
+/** 摆一条提示；`outage` 是断开那一处的，压在平常的下面。按过的记在 `window.pressed`。 */
+const tell = (page: Page, name: string, at: "notice" | "outage" = "notice") =>
+  page.evaluate(
+    ([name, at]) => {
+      const seen = window as unknown as { pressed: string[] };
+      seen.pressed ??= [];
+      const store = window.app[at];
+      const close = () => {
+        seen.pressed.push(name);
+        store.set(undefined);
+      };
+      store.set({ text: `说的是${name}。`, buttons: [["知道了", close]] });
+    },
+    [name, at] as const,
+  );
+const pressed = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { pressed: string[] }).pressed ?? [],
+  );
+
+/** 真的鼠标在同一处连点两下，隔 40 毫秒，第二下时画面已经换过了。 */
+async function twice(page: Page, name: string): Promise<void> {
+  const one = page.getByRole("alert").getByRole("button", { name }).first();
+  const { x, y, width, height } = (await one.boundingBox())!;
+  await page.mouse.click(x + width / 2, y + height / 2);
+  await page.waitForTimeout(40);
+  await page.mouse.click(x + width / 2, y + height / 2);
+}
+
+test("窄窗滚下去以后连点两下“知道了”：第二下不点到后面的按钮", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 630, height: 680 });
+  await page.evaluate(() => {
+    const seen = window as unknown as { printed: string[] };
+    seen.printed = [];
+    window.print = () => seen.printed.push("打印");
+    for (const kind of ["mousedown", "click"]) {
+      document.addEventListener(
+        kind,
+        ({ target }) => {
+          const hit = target instanceof Element && target.closest("button");
+          if (hit && !hit.closest(".ai7-notice")) {
+            seen.printed.push(`${kind} ${hit.textContent}`);
+          }
+        },
+        { capture: true },
+      );
+    }
+    scrollTo(0, 520);
+  });
+  await expect.poll(() => scrolled(page)).toBeGreaterThan(400);
+  // 字的长短不一样，按钮收起来以后底下是工具栏的哪一个也不一样。
+  for (const words of ["甲", "甲".repeat(60), "甲".repeat(120)]) {
+    await tell(page, words);
+    await twice(page, "知道了");
+    await expect(page.getByRole("alert")).toBeHidden();
+    await page.waitForTimeout(600);
+  }
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { printed: string[] }).printed,
+    ),
+  ).toEqual([]);
+  // 过一会儿再点的照常算。
+  await editor(page).locator("p").nth(20).click();
+  await expect(page.locator(".ProseMirror-focused")).toBeVisible();
+});
+
+test("收掉一条、原处露出另一条：第二下不算在后一条上", async ({ page }) => {
+  await tell(page, "断开", "outage");
+  await tell(page, "失败");
+  await twice(page, "知道了");
+  await expect(page.getByRole("alert")).toContainText("说的是断开");
+  await page.waitForTimeout(600);
+  expect(await pressed(page)).toEqual(["失败"]);
+  await page.getByRole("alert").getByRole("button").click();
+  await expect(page.getByRole("alert")).toBeHidden();
+  expect(await pressed(page)).toEqual(["失败", "断开"]);
+});
+
+test("几条里收掉一条，别的顶上来：第二下不算在顶上来的那条上", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const unknown = () =>
+      window.failure({
+        code: "OUTCOME_UNKNOWN",
+        reason: { kind: "no_receipt" },
+      });
+    window.app.failAs(unknown(), "头一件还不知道。");
+    window.app.failAs(unknown(), "第二件还不知道。");
+  });
+  const alert = page.getByRole("alert");
+  await expect(alert.getByRole("button")).toHaveCount(2);
+  await twice(page, "知道了");
+  await page.waitForTimeout(600);
+  await expect(alert).toContainText("头一件还不知道。");
+  await expect(alert).not.toContainText("第二件");
+});
+
 test("点不动的按钮看得出来，指上去也不变样", async ({ page }) => {
   await button(page, "书库").click();
   await button(page, "新建一本书").click();

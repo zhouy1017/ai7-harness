@@ -390,22 +390,19 @@ test("走到头了接着找视野外的下一条", async ({ page }) => {
 
 test("选中一段字加批注，跨两段的连成一组", async ({ page }) => {
   await open(page);
+  // 编辑器读到的选区：落在一段里才有，跨段的是空的。
+  const selected = () =>
+    page.evaluate(() => window.app.current!.editor!.selected() ?? "跨段");
   await line(page, 1).click();
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        const [first, second] = [1, 2].map(
-          (nth) => document.querySelectorAll(".ai7-editor p")[nth]!.firstChild!,
-        );
-        // 编辑器要等浏览器说选区变了才知道，最多再拖 50 毫秒去读。慢的机器上固定等会抢在前面。
-        document.addEventListener(
-          "selectionchange",
-          () => setTimeout(done, 100),
-          { once: true },
-        );
-        getSelection()!.setBaseAndExtent(first!, 4, second!, 3);
-      }),
-  );
+  await expect.poll(selected).toMatchObject({ start: expect.any(Number) });
+  await page.evaluate(() => {
+    const [first, second] = [1, 2].map(
+      (nth) => document.querySelectorAll(".ai7-editor p")[nth]!.firstChild!,
+    );
+    getSelection()!.setBaseAndExtent(first!, 4, second!, 3);
+  });
+  // 编辑器要等浏览器说选区变了才去读，慢的机器上晚得没准。
+  await expect.poll(selected).toBe("跨段");
   await press(page, "加批注").click();
   await rail(page)
     .getByRole("textbox", { name: "批注内容" })

@@ -4,7 +4,6 @@ import type { ReadOp } from "../generated/ReadOp";
 import type { ReadResult } from "../transport/client";
 import type { App } from "./app";
 import type { Reading } from "./cache";
-import type { Route } from "./routes";
 
 export const AppContext = createContext<App | undefined>(undefined);
 /** 这一页现在看得见。收起来的页不发请求，也不理键盘。 */
@@ -12,27 +11,6 @@ export const ShownContext = createContext(true);
 
 export const useApp = (): App => useContext(AppContext)!;
 export const useShown = (): boolean => useContext(ShownContext);
-
-/**
- * 这一页填了还没有存、本机也没有记着的东西，登记上：关窗口以前会问，断开时也说得到。
- *
- * `what` 是跟编辑怎么叫它，后面接“还没有存好”；空着就是现在没有。`typed` 是现在填的样子，变一下算
- * 又改了一次。`route` 是回到哪一页能接着填。组件拆掉，填的跟着没了，登记也收走。
- */
-export function useUnstored(
-  what: string | undefined,
-  typed: unknown,
-  route: Route,
-): void {
-  const app = useApp();
-  const [at] = useState(() => ({}));
-  const now = what && JSON.stringify(typed);
-  useLayoutEffect(
-    () => app.holdUnstored(at, what ? { what, route } : undefined),
-    [what, now],
-  );
-  useLayoutEffect(() => () => app.holdUnstored(at, undefined), []);
-}
 
 /**
  * 在组件里读一份数据，变了就重画。`op` 空着就不读。
