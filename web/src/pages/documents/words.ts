@@ -75,10 +75,10 @@ export const titleOf = ({ title }: { title: string }): string =>
 /** 分数都按十分之一分记（第 159 条），画出来除以十：885 是 88.5 分。 */
 export const points = (tenths: number): string => String(tenths / 10);
 
-/** 编辑填的分换成十分之一分。只认整分和半分，别的不替他猜。 */
+/** 编辑填的分换成十分之一分。填到一位小数都收，再细的记不下，不替他约。 */
 export function tenths(text: string): number | undefined {
   const plain = text.normalize("NFKC").replace("。", ".").trim();
-  return /^\d{1,4}(\.[05])?$/.test(plain)
+  return /^\d{1,4}(\.\d)?$/.test(plain)
     ? Math.round(Number(plain) * 10)
     : undefined;
 }

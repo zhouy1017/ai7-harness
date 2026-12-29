@@ -16,8 +16,12 @@ import type { BookId } from "../../generated/BookId";
 import type { App } from "../../shell/app";
 import { Store } from "../../shell/store";
 import { toFailure } from "../../transport/host";
+import type { Notice } from "../../shell/nextStep";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
+import { whyNot } from "../tasks/check";
+import { libraryOf, swapping } from "../tasks/swaps";
+import { type HandedOver, wasKept } from "./kept";
 import { Local } from "./local";
 import { atOf, type Content, contentOf, older, same } from "./model";
 import type { UnsavedEdit } from "./unsaved";
@@ -31,6 +35,12 @@ const AT_MOST_MS = 3000;
 const SETTLE_MS = 5000;
 /** 连着几次说过期，就不自己试了。 */
 const MOVED_AT_MOST = 2;
+
+const NOT_OVER = "没有盖上你写的，两份都还在";
+const CHANGED_AGAIN = `那边刚刚又改过，${NOT_OVER}。要用你写的，再点一次“用我写的这一份”，会先把那边现在的样子存成一版。`;
+const SWAPPED = `刚才恢复或者合并过备份，书库里的已经不是原来那一份了，${NOT_OVER}。先看看再定用哪一份。`;
+const KEPT_UNSURE = `还不知道那边的手改先存成一版了没有，所以${NOT_OVER}。点“查一下结果”，只去看，不会再存。`;
+
 export type Status = "saved" | "saving" | "held" | "conflict";
 
 interface Sent {
@@ -69,6 +79,10 @@ export interface Entry extends Kept {
   /** 连着几次说过期。 */
   moved: number;
   timer?: ReturnType<typeof setTimeout>;
+  /** 编辑说用他写的这一份，是在第几个书库里说的。换过库就不算数了。 */
+  over?: number;
+  /** 上一次没有盖上时说的。又点了、不要了就收走。 */
+  notOver?: Notice | undefined;
 }
 
 const keyOf = (manuscript: ManuscriptId, document: DocumentId): string =>
@@ -275,7 +289,7 @@ export class HandEdits {
 
   /**
    * 两份对不上，编辑说用他写的这一份：照服务里现在的样子盖上去。那边还有没存成版的手改，先替它存成一版，
-   * 盖了也找得回来；没有存成就不盖。
+   * 盖了也找得回来；没有存成、存完那边又改过、中间换过书库，都不盖。
    */
   async overwrite(
     manuscript: ManuscriptId,
@@ -283,20 +297,36 @@ export class HandEdits {
   ): Promise<void> {
     const one = this.entry(manuscript, document);
     if (!one || one.busy) return;
+    const { app } = this;
+    const library = libraryOf(app);
+    const swapped = () => library !== libraryOf(app) || swapping(app);
+    /** 正替那边存着的那一份。存完就空了。 */
+    let keeping: HandedOver | undefined;
     one.busy = true;
+    this.#overSaid(one);
     try {
       let { at, content } = await this.#latest(one);
-      if (at.edits > 0) {
+      if (at.edits > 0 && !swapped()) {
         const params = { manuscript, document, base: at, name: null };
-        await this.app.client.write(
+        const next = at.version + 1;
+        keeping = { manuscript, document, from: at, content, library };
+        await app.client.write(
           { name: "documents.save_version", params },
           randomId(),
         );
+        keeping = undefined;
         ({ at, content } = await this.#latest(one));
+        // 不正好是刚存的那一版，就是那边又动过：没存成版的盖了找不回来，存成版的编辑也还没看过。
+        if (!swapped() && !same(at, { version: next, edits: 0 })) {
+          if (this.#holds(one)) this.#overSaid(one, app.tell(CHANGED_AGAIN));
+          return;
+        }
       }
       // 等的时候编辑又说不要了。
       if (!this.#holds(one)) return;
+      if (swapped()) return this.#overSaid(one, app.tell(SWAPPED));
       this.#on(one, at);
+      one.over = library;
       one.was = content;
       delete one.sent;
       one.check = false;
@@ -306,15 +336,56 @@ export class HandEdits {
       this.#keep(one);
       this.#changed();
     } catch (caught) {
-      this.app.failReading(
-        caught,
-        "没有换成你写的：现在的样子没有读到，或者那边的手改没有先存成一版。你写的字还在，再点一次就再来。",
-      );
-      return;
+      if (!this.#holds(one)) return;
+      const { code, reason } = toFailure(caught).error;
+      if (code === "DOCUMENT_REFUSED" && reason.kind === "moved") {
+        return this.#overSaid(one, app.tell(CHANGED_AGAIN));
+      }
+      if (code === "OUTCOME_UNKNOWN" && keeping) {
+        return this.#keptUnsure(one, caught, keeping);
+      }
+      const cut = `现在的样子没有读到，${NOT_OVER}。再点一次就再来。`;
+      return this.#overSaid(one, app.failReading(caught, cut));
     } finally {
       one.busy = false;
     }
     await this.#flush(one);
+  }
+
+  /** 替那边存版没有等到回话：不说存成了，也不说没有；给个办法只去看。`why` 是上一次没有查出来的缘由。 */
+  #keptUnsure(
+    one: Entry,
+    caught: unknown,
+    keeping: HandedOver,
+    why = "",
+  ): void {
+    const look = async (): Promise<void> => {
+      let words: string;
+      try {
+        const kept = await wasKept(this.app, keeping);
+        const next = keeping.from.version + 1;
+        words =
+          kept === true
+            ? `那边的手改存成第 ${next} 版了，你写的还没有盖上去。要用你写的，再点一次“用我写的这一份”。`
+            : kept
+              ? `那边现在有了新的一版，看不出是不是刚才那些手改。到版本里看一下，再定用哪一份。`
+              : `那边的手改没有存成一版，${NOT_OVER}。要用你写的，再点一次“用我写的这一份”。`;
+      } catch (again) {
+        if (one.notOver !== notice) return;
+        return this.#keptUnsure(one, caught, keeping, whyNot(again));
+      }
+      // 查的这会儿又点了、说了不要的，查到的用不着说了。
+      if (one.notOver === notice) this.#overSaid(one, this.app.tell(words));
+    };
+    const doubt = KEPT_UNSURE + why;
+    const notice = this.app.fail(caught, { check_result: look }, doubt);
+    this.#overSaid(one, notice);
+  }
+
+  /** 换一句“没有盖上”的话。上一句说的已经过去了，收走。 */
+  #overSaid(one: Entry, notice?: Notice): void {
+    this.app.withdraw(one.notOver);
+    one.notOver = notice;
   }
 
   /** 编辑说了不要他写的。 */
@@ -326,6 +397,7 @@ export class HandEdits {
     // 正问着关不关窗口的，往后不能说都存好了。
     if (unsaved(one)) this.app.gaveUp();
     this.#untell(one, false);
+    this.#overSaid(one);
     this.#all.delete(key);
     this.#local.erase(key);
     this.#changed();
@@ -395,6 +467,7 @@ export class HandEdits {
     one.epoch = epoch;
     one.was = content;
     delete one.sent;
+    delete one.over;
     one.moved = 0;
     this.#keep(one);
     return true;
@@ -409,9 +482,13 @@ export class HandEdits {
     one.check = false;
     if (same(content, one.now)) {
       this.#on(one, at);
+      delete one.over;
       one.was = content;
       delete one.sent;
-    } else if (same(content, one.was)) {
+    } else if (
+      same(content, one.was) &&
+      (one.over === undefined || one.over === libraryOf(this.app))
+    ) {
       this.#on(one, at);
       if (one.sent && !same(one.sent.base, at)) delete one.sent;
     } else if (!one.sent || !same(content, one.sent.content)) {
@@ -459,6 +536,7 @@ export class HandEdits {
   #conflict(one: Entry): void {
     one.status = "conflict";
     delete one.sent;
+    delete one.over;
     this.#keep(one);
     this.#warn(
       one,

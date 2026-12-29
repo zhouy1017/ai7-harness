@@ -6,7 +6,7 @@ import type { IntentId } from "../../generated/IntentId";
 import type { Mark } from "../../generated/Mark";
 import { half, inTable } from "../../features/marks/actions";
 import { type Model, modelOf } from "../../features/marks/model";
-import { useApp } from "../../shell/context";
+import { useApp, useShown } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
@@ -31,6 +31,8 @@ interface Plan {
   changed: number;
   /** 别的不能闷着写进去的。 */
   left: number;
+  /** 这一批里标记读不出来的。 */
+  lost: number;
   /** 已经处置过，或者找不到了的。 */
   gone: number;
 }
@@ -39,8 +41,16 @@ const overlaps = ({ position: a }: Mark, { position: b }: Mark) =>
   a.paragraph === b.paragraph &&
   (a.start === b.start || (a.start < b.end && b.start < a.end));
 
-/** `all` 是全书还等着处置的修改建议：和这一批以外的抢同一处，也不闷着替编辑挑。 */
-function plan(model: Model, all: readonly Mark[], wanted: readonly Finding[]) {
+/**
+ * `all` 是全书还等着处置的修改建议：和这一批以外的抢同一处，也不闷着替编辑挑。`unreadable` 是全书里读不出来的
+ * 那几条的号，不在这一批里的不用说。
+ */
+function plan(
+  model: Model,
+  all: readonly Mark[],
+  unreadable: readonly string[],
+  wanted: readonly Finding[],
+) {
   const ids = new Set(wanted.map(({ mark }) => mark));
   const mine = all.filter(({ id }) => ids.has(id));
   const texts = new Map(
@@ -70,16 +80,21 @@ function plan(model: Model, all: readonly Mark[], wanted: readonly Finding[]) {
       .some((other) => other !== one && other.placed && overlaps(one, other));
   const good = mine.filter(fine);
   // 一组的要一起写进去：有一条进不来，或者不在这一批里，整组不进。
+  const listed = new Map<string, number>();
+  for (const { bundle } of good) {
+    if (bundle) listed.set(bundle.id, (listed.get(bundle.id) ?? 0) + 1);
+  }
   const take = good.filter(
-    ({ bundle }) =>
-      !bundle ||
-      good.filter((one) => one.bundle?.id === bundle.id).length === bundle.size,
+    ({ bundle }) => !bundle || listed.get(bundle.id) === bundle.size,
   );
+  const bad = new Set(unreadable);
+  const lost = wanted.filter(({ mark }) => bad.has(mark!)).length;
   return {
     take,
     changed: changed.size,
     left: mine.length - changed.size - take.length,
-    gone: wanted.length - mine.length,
+    lost,
+    gone: wanted.length - mine.length - lost,
   } satisfies Plan;
 }
 
@@ -105,20 +120,29 @@ export function BatchBox({
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLElement>(null);
   const key = wanted.map(({ id }) => id).join();
-  // 要接受的换了、重读了，就换一个。对不上现在这一次的，看过的也不算。
-  const turn = useMemo(() => ({}), [key, round, lacking]);
+  const shown = useShown();
+  // 要接受的换了、重读了、切走又回来，就换一个。对不上现在这一次的，看过的也不算。
+  const turn = useMemo(() => ({}), [key, round, lacking, shown]);
   const [read, setRead] = useState<{ turn: object; plan?: Plan }>();
   const now = read?.turn === turn ? read : undefined;
   const found = now?.plan;
   const failed = !!now && !found;
   useEffect(() => box.current!.focus(), []);
   useEffect(() => {
-    if (lacking) return;
+    // 切走了不发请求，回来再读一遍。
+    if (lacking || !shown) return;
     let current = true;
+    let unreadable: readonly string[] = [];
     model
-      .everyMatching({ states: ["open"], kinds: ["suggestion"], origins: [] })
+      .everyMatching(
+        { states: ["open"], kinds: ["suggestion"], origins: [] },
+        { lost: (ids) => (unreadable = ids), wanted: () => current },
+      )
       .then(
-        (all) => current && setRead({ turn, plan: plan(model, all, wanted) }),
+        (all) => {
+          if (!all || !current) return;
+          setRead({ turn, plan: plan(model, all, unreadable, wanted) });
+        },
         (caught: unknown) => {
           if (!current) return;
           setRead({ turn });
@@ -157,10 +181,11 @@ export function BatchBox({
     onTaken({ title, count: take.length, intent: intent as IntentId });
   };
 
-  const { take, changed, left, gone } = found ?? {
+  const { take, changed, left, lost, gone } = found ?? {
     take: [],
     changed: 0,
     left: 0,
+    lost: 0,
     gone: 0,
   };
   return (
@@ -194,6 +219,9 @@ export function BatchBox({
               `有 ${left} 条要一条条看，不在里面：在表格里、和别的建议改同一处、同一组的没有列全，或者换上去的字里有原件里看不见的。`}
             {gone > 0 && `有 ${gone} 条已经处置过，或者找不到了。`}
           </p>
+          {lost > 0 && (
+            <p>这一批里有 {lost} 条读不出来，不会接受。别的不受影响。</p>
+          )}
           <ul>
             {take.map((one) => (
               <li key={one.id}>

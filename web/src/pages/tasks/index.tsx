@@ -15,7 +15,7 @@ import type { BookPage } from "../../shell/routes";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, taskNow } from "./check";
+import { howItWent, taskNow, type Went, whyNot } from "./check";
 import { libraryOf } from "./swaps";
 import {
   CancelDialog,
@@ -148,6 +148,20 @@ export function Page() {
       set_up_model: () => app.go({ page: "settings" }),
       see_sends: () => setAsking({ what: "resend", task }),
     };
+    /** 上一次没有查出来的缘由。 */
+    let why = "";
+    const look = async (): Promise<Went> => {
+      if (op.name !== "tasks.start") {
+        return howItWent(app, one!, { ...handed, task: id });
+      }
+      const started = await taskNow(app, { ...handed, task: op.params.task });
+      return {
+        done: !!started,
+        says: started
+          ? STARTED
+          : `${name}：查过了，补查没有开始。要补查就再点一次。`,
+      };
+    };
     await sure.write(op, {
       // 另开的那一个（补查）有自己的号：接着又点了什么，它开始了没有都还得查。
       of: starting ? `start ${op.params.task}` : `task ${id}`,
@@ -155,21 +169,21 @@ export function Page() {
         if (starting) app.tell(STARTED);
       },
       check: async () => {
-        let found: true | string;
-        if (op.name === "tasks.start") {
-          found =
-            !!(await taskNow(app, { ...handed, task: op.params.task })) ||
-            "查过了，补查没有开始。要补查就再点一次。";
-        } else {
-          found = await howItWent(app, one!, { ...handed, task: id });
+        try {
+          const { says } = await look();
+          return () => {
+            reread();
+            if (says) app.tell(starting ? says : `${name}：${says}`);
+          };
+        } catch (caught) {
+          why = whyNot(caught);
+          throw caught;
         }
-        return () => {
-          reread();
-          if (found !== true) app.tell(`${name}：${found}`);
-          else if (starting) app.tell(STARTED);
-        };
       },
-      doubt: `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。`,
+      // 每说一次取一次：查过没查出来的，把缘由带上。
+      get doubt() {
+        return `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。${why}`;
+      },
       failed: (caught) => {
         const { error } = toFailure(caught);
         const other =

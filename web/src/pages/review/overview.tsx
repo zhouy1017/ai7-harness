@@ -20,11 +20,13 @@ import { type Chapters, titlesOf } from "./data";
 import {
   type Entry,
   extraOf,
+  findingOf,
   firstFew,
   grouped,
   inView,
   isGone,
   type Same,
+  undecided,
   useEntries,
 } from "./entries";
 import { ALL, type Filter, FilterBar, filtering, passes } from "./filter";
@@ -51,6 +53,8 @@ import {
 
 /** 一次摆这么多条，点一次多摆这么多。条目一条不少，只是分批画。 */
 const FEW = 200;
+/** 同一句底下一次摆这么多条。 */
+const FEW_INSIDE = 50;
 const NONE: readonly Finding[] = [];
 const NOTHING: readonly Shown[] = [];
 
@@ -58,7 +62,8 @@ const NOTHING: readonly Shown[] = [];
 export interface Looking {
   view: FindingView;
   shown: number;
-  open: ReadonlySet<string>;
+  /** 点开的是哪几句，各摆到第几条。 */
+  open: ReadonlyMap<string, number>;
   filter: Filter;
   /** 正看着哪一章的“全部接受”。 */
   batch: string | undefined;
@@ -68,7 +73,7 @@ export interface Looking {
 export const FRESH: Looking = {
   view: "with_author",
   shown: FEW,
-  open: new Set(),
+  open: new Map(),
   filter: ALL,
   batch: undefined,
   taken: undefined,
@@ -102,7 +107,8 @@ export function Overview({
   });
   const counted = inHand(counts);
   const count = useGot({ name: "marks.counts", params: { manuscript } });
-  const unreviewed = inHand(count)?.value.unreviewed ?? 0;
+  const old = inHand(count);
+  const unreviewed = old?.value.unreviewed ?? 0;
   const items = inHand(findings)?.value.items ?? NONE;
   const held = inHand(marks)?.value.items;
   // 正文还没装好的时候没有段落；清单换了一份，字也可能跟着变过。
@@ -116,6 +122,7 @@ export function Overview({
   );
   // 只有没有对应发现的标记，才要自己算在哪一章。
   const own = useMemo(() => extraOf(findings, marks), [findings, marks]);
+  const loose = useMemo(() => undecided(findings, marks), [findings, marks]);
   const outline = useList(
     own.length
       ? { name: "manuscript.outline", params: { manuscript, after: null } }
@@ -145,6 +152,14 @@ export function Overview({
   );
   const seen = here.filter((one) => passes(filter, one));
   const narrowed = filtering(filter);
+  /** 这种看法里的都读到了，一条不缺。不是的，数出来的只是读到的，照实这么说。 */
+  const exact =
+    findings.state === "sure" &&
+    (!listing ||
+      (marked &&
+        marks.state === "sure" &&
+        (own.length === 0 || outline.state === "sure")));
+  const partly = exact ? "" : "读到的里面，";
   const names = [...new Set(all.map(({ chapter }) => chapter))].map(
     (chapter) => [chapter, where(chapter)] as const,
   );
@@ -152,11 +167,14 @@ export function Overview({
   if (filter.chapter && !names.some(([key]) => key === filter.chapter)) {
     names.push([filter.chapter, where(filter.chapter)]);
   }
+  /** 另加的标记有几条说得准。发现的条数是服务数的，清单没有读全也不影响它。 */
+  const addable =
+    marked && !doubted(marks, "lost") && !doubted(outline, "lost") && !loose;
   /** 这种看法里几条、几条还等着处置：服务数的是发现，没有对应发现的标记另加上。 */
   const tallyOf = (key: FindingView) => {
     const found = counted?.value.views.find((one) => one.view === key);
     if (!found || key !== "by_chapter") return found;
-    if (!marked) return undefined;
+    if (!addable) return undefined;
     const open = extra.filter(({ state }) => state === "open").length;
     return {
       ...found,
@@ -166,6 +184,14 @@ export function Overview({
   };
   const tally = tallyOf(view);
   const { shown: groups, count: laid } = firstFew(grouped(seen, texts), shown);
+  // 照各章全部的算，不只算摆出来的。
+  const takeable = new Map<string, Finding[]>();
+  for (const { chapter, finding } of view === "batch" ? seen : []) {
+    if (!finding || !batchable(finding)) continue;
+    const some = takeable.get(chapter);
+    if (some) some.push(finding);
+    else takeable.set(chapter, [finding]);
+  }
   const lacking = whole(findings)
     ? ""
     : doubted(findings, "stale")
@@ -212,6 +238,11 @@ export function Overview({
           这种看法里共 {tally.total} 条，还等着处置的 {tally.open} 条。
         </p>
       )}
+      {!tally && counted && listing && whole(findings) && marked && (
+        <p>
+          这种看法里读得出来的有 {here.length} 条，不是全部，没有报一共几条。
+        </p>
+      )}
       <FilterBar
         filter={filter}
         chapters={names}
@@ -220,13 +251,14 @@ export function Overview({
       />
       {narrowed && (
         <p>
-          {findings.state === "sure" ? "" : "读到的里面，"}筛出 {seen.length}{" "}
-          条，另外 {here.length - seen.length} 条没有摆出来。
+          {partly}筛出 {seen.length} 条，另外 {here.length - seen.length}{" "}
+          条没有摆出来。
         </p>
       )}
       {gone > 0 && filter.state !== "gone" && (
         <p>
-          另有 {gone} 条并掉、舍弃或者不成立的，没有摆在这里，也不算你拒绝的。
+          {findings.state === "sure" ? "" : "读到的里面，"}另有 {gone}{" "}
+          条并掉、舍弃或者不成立的，没有摆在这里，也不算你拒绝的。
           <button
             type="button"
             onClick={() =>
@@ -241,9 +273,11 @@ export function Overview({
           </button>
         </p>
       )}
+      {listing && <Say got={count} of="unreviewed" />}
       {listing && unreviewed > 0 && (
         <p>
-          另有 {unreviewed} 条旧版带来的检查结果，没有经过复审，没有摆在这里。
+          {!old!.sure && "上一次读到："}另有 {unreviewed}{" "}
+          条旧版带来的检查结果，没有经过复审，没有摆在这里。
           <button
             type="button"
             onClick={async () => {
@@ -282,18 +316,7 @@ export function Overview({
           <Whole
             session={session}
             title={where(chapter)}
-            wanted={
-              view === "batch"
-                ? // 照这一章全部的算，不只算摆出来的。
-                  seen.flatMap((one) =>
-                    one.chapter === chapter &&
-                    one.finding &&
-                    batchable(one.finding)
-                      ? [one.finding]
-                      : [],
-                  )
-                : NONE
-            }
+            wanted={takeable.get(chapter) ?? NONE}
             says={`${narrowed ? "这一章筛出来的" : "这一章"}${
               doubted(findings, "lost") ? "读得出来的" : narrowed ? "" : "的"
             }`}
@@ -310,10 +333,12 @@ export function Overview({
                 key={one.key}
                 session={session}
                 same={one}
-                open={open.has(one.key)}
-                onOpen={() => {
-                  const next = new Set(open);
-                  if (!next.delete(one.key)) next.add(one.key);
+                findings={findings}
+                laid={open.get(one.key)}
+                onLay={(laid) => {
+                  const next = new Map(open);
+                  if (laid === undefined) next.delete(one.key);
+                  else next.set(one.key, laid);
                   onLook({ open: next });
                 }}
               />
@@ -331,21 +356,29 @@ export function Overview({
   );
 }
 
-/** 一句话上的各条。不止一条的，那一句只引一次，点开看各条。 */
+/** 一句话上的各条。不止一条的，那一句只引一次，点开看各条；条数很多的，里面再分批摆。 */
 function Sentence({
   session,
   same: { sentence, list },
-  open,
-  onOpen,
+  findings,
+  laid,
+  onLay,
 }: {
   session: Session;
   same: Same;
-  open: boolean;
-  onOpen: () => void;
+  findings: Got<List<Finding>>;
+  /** 摆到第几条。空着是没有点开。 */
+  laid: number | undefined;
+  onLay: (laid: number | undefined) => void;
 }) {
   const row = (one: Entry) =>
     one.finding ? (
-      <Row key={one.key} session={session} finding={one.finding} />
+      <Row
+        key={one.key}
+        session={session}
+        finding={one.finding}
+        findings={findings}
+      />
     ) : (
       <MarkRow key={one.key} session={session} mark={one.mark} />
     );
@@ -355,13 +388,19 @@ function Sentence({
       <button
         type="button"
         class="ai7-sentence"
-        aria-expanded={open}
-        onClick={onOpen}
+        aria-expanded={laid !== undefined}
+        onClick={() => onLay(laid === undefined ? FEW_INSIDE : undefined)}
       >
         <span class="ai7-quote">{sentence}</span>
         <span>这一句 {list.length} 条</span>
       </button>
-      {open && <ul>{list.map(row)}</ul>}
+      {laid !== undefined && <ul>{list.slice(0, laid).map(row)}</ul>}
+      {laid !== undefined && laid < list.length && (
+        <button type="button" onClick={() => onLay(laid + FEW_INSIDE)}>
+          这一句再看 {Math.min(FEW_INSIDE, list.length - laid)} 条（还有{" "}
+          {list.length - laid} 条没摆出来）
+        </button>
+      )}
     </li>
   );
 }
@@ -583,12 +622,61 @@ function MarkRow({ session, mark }: { session: Session; mark: Mark }) {
   );
 }
 
+/** 并掉的那一条并进了哪一条，点得过去。 */
+function Into({
+  session,
+  into,
+  findings,
+}: {
+  session: Session;
+  into: Finding["merged_into"];
+  findings: Got<List<Finding>>;
+}) {
+  const [shown, setShown] = useState(false);
+  if (!into) return <p>并进了哪一条，没有记下来。</p>;
+  const target = findingOf(findings, into);
+  if (!target) {
+    return (
+      <p>
+        {findings.state === "sure"
+          ? "并进去的那一条已经不在了。"
+          : whole(findings)
+            ? "并进去的那一条读不出来。"
+            : "并进去的那一条还没有读到。"}
+      </p>
+    );
+  }
+  return (
+    <>
+      <p>
+        并进了这一条：{target.seen && <>“{target.seen.quote}”，</>}
+        {target.reason}{" "}
+        <button
+          type="button"
+          aria-expanded={shown}
+          onClick={() => setShown(!shown)}
+        >
+          看并进去的那一条
+        </button>
+      </p>
+      {shown && (
+        <ul>
+          <Row session={session} finding={target} findings={findings} />
+        </ul>
+      )}
+    </>
+  );
+}
+
 export function Row({
   session,
   finding,
+  findings,
 }: {
   session: Session;
   finding: Finding;
+  /** 手里的全部发现，找它并进了哪一条。 */
+  findings: Got<List<Finding>>;
 }) {
   const app = useApp();
   const { id: book } = useStore(session.book);
@@ -632,6 +720,13 @@ export function Row({
         {finding.fix !== null && <> 建议改为“{finding.fix}”。</>}
         {finding.fate_reason && <> {finding.fate_reason}</>}
       </p>
+      {finding.fate === "merged" && (
+        <Into
+          session={session}
+          into={finding.merged_into}
+          findings={findings}
+        />
+      )}
       {finding.basis && <p class="ai7-faint">依据：{finding.basis}</p>}
       {finding.related.length > 0 && (
         <div>

@@ -250,7 +250,7 @@ function Mine({ item, scoring }: { item: ScoreItem; scoring: Scoring }) {
       )}
       {wrong && (
         <span role="alert">
-          没有定下：要填 0 到 {points(full)} 之间的数，可以带半分，比如 14.5。
+          没有定下：要填 0 到 {points(full)} 之间的数，最多一位小数，比如 14.5。
         </span>
       )}
     </form>

@@ -139,11 +139,11 @@ export function StandardPanel({
   );
 }
 
-/** 填到一半，要加的那一处在别处去掉了。 */
+/** 填到一半，要加的那一处没有了：别处去掉的，或者交“不用我定的”以后才填的。 */
 function Stray({ word, onDrop }: { word: Held<string>; onDrop: () => void }) {
   return (
     <p role="alert">
-      审阅标准在别处变过，要容许“{word.value?.trim()}”的那一处没有了，没有加上。
+      现在的审阅标准里没有要容许“{word.value?.trim()}”的那一处了，没有加上。
       <button
         type="button"
         onClick={() => {

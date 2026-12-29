@@ -163,4 +163,9 @@ export const READS = {
       "各章从哪里开始没有读出来，作者和编辑加的标记说不上在哪一章，先没有摆。",
   },
   counts: plain("条数"),
+  unreviewed: {
+    ...plain("旧版带来、没有经过复审的条数"),
+    reading: "正在读旧版带来的有几条…",
+    failed: "旧版带来、没有经过复审的有几条，没有读出来。",
+  },
 } satisfies Record<string, ReadWords>;

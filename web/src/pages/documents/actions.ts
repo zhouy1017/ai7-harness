@@ -21,10 +21,17 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
-import { failCheck, howItWent, taskNow } from "../tasks/check";
+import {
+  failCheck,
+  howItWent,
+  sameLibrary,
+  taskNow,
+  whyNot,
+} from "../tasks/check";
 import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
-import { atOf } from "./model";
+import { SWAPPED as RESTORED, wasKept } from "./kept";
+import { atOf, contentOf } from "./model";
 import { wantedWords } from "./wanted";
 
 const NOT_SAVED =
@@ -106,7 +113,8 @@ export function useActions() {
    * 写一次，写成了返回真；服务说清了没有写的，照原样抛出来；没有回话的返回 `"unsure"`，以后查清了再叫
    * `later` 或者 `lost`。
    *
-   * `of` 是写的哪一样，`check` 只读一下现在的样子：做成了返回真，没有做成返回怎么说。
+   * `of` 是写的哪一样，`check` 只读一下现在的样子：做成了返回真，没有做成返回怎么说；看不出来的抛错，
+   * 缘由跟着“还不知道”一起摆出来，还能再查。交出去以后换过书库的，一律看不出来。
    */
   const written = async (
     op: Parameters<typeof sure.write>[0],
@@ -115,7 +123,8 @@ export function useActions() {
       check,
       later = () => {},
       lost = (why) => refuse(why),
-      ...words
+      doubt,
+      unsure,
     }: {
       of: string;
       check: () => Promise<true | string>;
@@ -127,6 +136,8 @@ export function useActions() {
   ): Promise<true | "unsure"> => {
     let refusal: { caught: unknown } | undefined;
     let done = false;
+    let why = "";
+    const library = libraryOf(app);
     await sure.write(op, {
       of,
       done: () => {
@@ -136,10 +147,20 @@ export function useActions() {
         refusal = { caught };
       },
       check: async () => {
-        const found = await check();
-        return () => (found === true ? later() : lost(found));
+        try {
+          const found = await check();
+          sameLibrary(app, library, RESTORED);
+          return () => (found === true ? later() : lost(found));
+        } catch (caught) {
+          why = whyNot(caught);
+          throw caught;
+        }
       },
-      ...words,
+      // 每说一次取一次：查过没查出来的，把缘由带上。
+      get doubt() {
+        return doubt + why;
+      },
+      unsure,
     });
     if (refusal) throw refusal.caught;
     return done || "unsure";
@@ -209,12 +230,12 @@ export function useActions() {
 
   /**
    * 开始一个任务。开始了的，在 `rails` 各篇的右栏里留一张卡；说不准的，在头一篇里说，左栏里也一直写着
-   * `asked` 是什么：上面的提示收走了，照样查得了。
+   * `asked` 是什么：上面的提示收走了，照样查得了。`again` 是查到没有开始时，接着怎么办。
    */
   const start = async (
     { book, manuscript }: Omit<Where, "document">,
     request: TaskRequest,
-    { said, asked }: { said: string; asked: string },
+    { said, asked, again }: { said: string; asked: string; again: string },
     rails: DocumentId[],
     resend: AttemptId[],
     lost: () => void,
@@ -228,8 +249,7 @@ export function useActions() {
     const of = `start ${task}`;
     const handed = { book, task, library: libraryOf(app) };
     const check = async (): Promise<true | string> =>
-      !!(await taskNow(app, handed)) ||
-      "查过了，没有开始。你说的还在，要做就再来一次。";
+      !!(await taskNow(app, handed)) || `查过了，没有开始。${again}`;
     const later = () => {
       desk.settled(book, task);
       tell(`查到开始了。${said}`);
@@ -297,6 +317,11 @@ export function useActions() {
     lost: () => void,
   ): Promise<boolean | "unsure" | { resend: DocumentAt }> => {
     const { manuscript, document } = where;
+    // 说一句话叫它改的，话放回框里；点按钮的，编辑没有说过话。
+    const again =
+      how.kind === "continue"
+        ? "你说的还在，要改就再发一次。"
+        : `要做就再点一次“${what}”。`;
     let unconfirmed: DocumentAt | undefined;
     const done = await alone<true | "unsure">(document, document, async () => {
       let now = await latest(where, document);
@@ -315,8 +340,8 @@ export function useActions() {
         if (version === mine.version && edits === mine.edits) return true;
         refuse(
           version === seen.version
-            ? `“${title}”第 ${version} 版在别处又改过，和你看着的不一样了，AI 没有开始改。看看现在的样子，再发一次。`
-            : `“${title}”刚刚到了第 ${version} 版，不是你看着的第 ${seen.version} 版了，AI 没有开始改。看看现在的样子，再发一次。`,
+            ? `“${title}”第 ${version} 版在别处又改过，和你看着的不一样了，AI 没有开始改。看看现在的样子。${again}`
+            : `“${title}”刚刚到了第 ${version} 版，不是你看着的第 ${seen.version} 版了，AI 没有开始改。看看现在的样子。${again}`,
           document,
         );
         return false;
@@ -325,21 +350,30 @@ export function useActions() {
       let kept = "";
       if (now.edits > 0) {
         const from = atOf(now);
+        const next = from.version + 1;
         const params = { manuscript, document, base: from, name: null };
+        const handed = {
+          manuscript,
+          document,
+          from,
+          content: contentOf(now),
+          library: libraryOf(app),
+        };
         const saved = await written(
           { name: "documents.save_version", params },
           {
             of: `version ${document}`,
             check: async () => {
-              const { version } = await read(where);
-              return version.number > from.version
-                ? true
-                : "手改没有先存成一版，AI 也没有开始改。字都还在，要改就再说一次。";
+              const kept = await wasKept(app, handed);
+              if (kept === true) return true;
+              return kept
+                ? `“${title}”现在有了新的第 ${next} 版，不是你手改的那份字。到版本里看一下，AI 还没有开始改。`
+                : `手改没有先存成一版，AI 也没有开始改。字都还在。${again}`;
             },
             later: () =>
               desk.say(document, {
                 from: "ai",
-                text: "手改存成一版了，AI 还没有开始改。要改就再说一次。",
+                text: `手改存成一版了，AI 还没有开始改。${again}`,
               }),
             lost: (why) => refuse(why, document),
             doubt:
@@ -350,7 +384,6 @@ export function useActions() {
         if (saved !== true) return false;
         now = await latest(where, document);
         if (!now) return false;
-        const next = from.version + 1;
         if (!still(now, { version: next, edits: 0 })) return false;
         kept = `你的手改先存成了第 ${next} 版。`;
       }
@@ -362,7 +395,7 @@ export function useActions() {
         return await start(
           where,
           request,
-          { said, asked },
+          { said, asked, again },
           [document],
           resend,
           lost,
@@ -404,6 +437,7 @@ export function useActions() {
         {
           said,
           asked: `另写一篇${wantedWords(wanted)}${asked ? `，要求：${asked}` : ""}`,
+          again: `你${asked ? "说" : "选"}的还在，要做就再来一次。`,
         },
         from ? [from, document] : [document],
         resend,
@@ -431,14 +465,23 @@ export function useActions() {
         return false;
       }
       const base = desk.edits.mine(manuscript, document, at);
+      const typed =
+        change.kind === "score" && change.score !== null ? "填的还留着，" : "";
       const params = { manuscript, document, base, changes: [change] };
       const done = await written(
         { name: "documents.score", params },
         {
           of: `score ${document} ${partOf(change)}`,
-          check: async () =>
-            has((await read(where)).score, change) ||
-            `查过了，没有把${what}。要改就再点一次。`,
+          check: async () => {
+            const { version, score } = await read(where);
+            // 别处换了一版，那一版的分是不是这一次改的，看不出来。
+            if (version.number !== base.version) {
+              return `报告现在是第 ${version.number} 版，不是你改分时的第 ${base.version} 版了，查不准那时有没有把${what}。${typed}看看现在的分再定。`;
+            }
+            return (
+              has(score, change) || `查过了，没有把${what}。要改就再点一次。`
+            );
+          },
           later,
           doubt: `还不知道有没有把${what}。点“查一下结果”，只去看，不会再改。`,
           unsure: UNSURE,
@@ -456,7 +499,10 @@ export function useActions() {
     const handed = { book, task, library: libraryOf(app) };
     return written(op, {
       of: `stop ${task}`,
-      check: () => howItWent(app, change, handed),
+      check: async () => {
+        const { done, says } = await howItWent(app, change, handed);
+        return done || says!;
+      },
       doubt: "还不知道取消了没有。点“查一下结果”，只去看，不会再取消一次。",
       unsure: UNSURE,
     }).then(

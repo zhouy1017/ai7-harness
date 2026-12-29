@@ -7,7 +7,14 @@ import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import { sorted } from "../knowledge/desk";
 import { useSureWrite } from "../library/sureWrite";
-import { failCheck, howItWent, taskNow } from "../tasks/check";
+import {
+  failCheck,
+  howItWent,
+  sameLibrary,
+  taskNow,
+  type Went,
+  whyNot,
+} from "../tasks/check";
 import { libraryOf } from "../tasks/swaps";
 
 export interface Act {
@@ -46,18 +53,21 @@ function thingOf(book: BookId, op: WriteOp): string {
   }
 }
 
-/** 没有等到回话的，读一下办成没有：办成了返回真，没有的返回怎么说。只读，不再交一次。 */
+const told = (done: boolean, not: string): Went =>
+  done ? { done } : { done, says: not };
+
+/** 没有等到回话的，读一下办成没有。只读，不再交一次。 */
 async function look(
   app: App,
   book: BookId,
   op: WriteOp,
   library: number,
-): Promise<true | string> {
+): Promise<Went> {
   switch (op.name) {
     case "tasks.start":
-      return (
-        !!(await taskNow(app, { book, task: op.params.task, library })) ||
-        "查过了，审阅没有开始。要开始就再点一次。"
+      return told(
+        !!(await taskNow(app, { book, task: op.params.task, library })),
+        "查过了，审阅没有开始。要开始就再点一次。",
       );
     case "tasks.change": {
       const { task, change } = op.params;
@@ -67,18 +77,20 @@ async function look(
       const { manuscript, standard } = op.params;
       const params = { manuscript };
       const read = await app.client.read({ name: "brief.read", params });
-      return (
-        sorted(read!.value.brief.standard) === sorted(standard) ||
-        "查过了，审阅标准没有存下。要改就再存一次。"
+      sameLibrary(app, library);
+      return told(
+        sorted(read!.value.brief.standard) === sorted(standard),
+        "查过了，审阅标准没有存下。要改就再存一次。",
       );
     }
     case "review.choose_scheme": {
       const { choice } = op.params;
       const params = { book };
       const read = await app.client.read({ name: "review.schemes", params });
-      return (
-        read!.value.current === choice.scheme ||
-        "查过了，默认方案没有换。要换就再点一次。"
+      sameLibrary(app, library);
+      return told(
+        read!.value.current === choice.scheme,
+        "查过了，默认方案没有换。要换就再点一次。",
       );
     }
     default:
@@ -116,14 +128,15 @@ export function useAct(book: BookId): Act {
         const of = thingOf(book, made);
         const library = libraryOf(app);
         const check = async () => {
-          const found = await look(app, book, made, library);
+          const went = await look(app, book, made, library);
           return () => {
             release();
-            if (found === true) done?.();
-            else app.tell(found);
+            if (went.done) done?.();
+            if (went.says) app.tell(went.says);
           };
         };
         asked.current = { of, check };
+        let why = "";
         void sure
           .write(made, {
             of,
@@ -137,9 +150,17 @@ export function useAct(book: BookId): Act {
               release();
               app.fail(caught);
             },
-            check,
-            doubt:
-              "刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。",
+            check: async () => {
+              try {
+                return await check();
+              } catch (caught) {
+                why = whyNot(caught);
+                throw caught;
+              }
+            },
+            get doubt() {
+              return `刚才那一步还不知道办成没有。点“查一下结果”，只去看，不会再办一次。${why}`;
+            },
             unsure: "刚才那一步还不知道办成没有。看一看任务现在的样子再决定。",
           })
           .then(() => {

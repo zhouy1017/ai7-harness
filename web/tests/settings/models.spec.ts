@@ -5,11 +5,13 @@ import { button, openSettings, region, row, sent } from "./open";
 
 test("挑一条：只能挑配好的；一档没配过时默认三档共用", async ({ page }) => {
   await openSettings(page, "one_model");
-  await page.evaluate(() =>
+  await page.evaluate(() => {
     window.fake.on("credential.status", () => ({
       state: "not_configured" as const,
-    })),
-  );
+    }));
+    // 打开时读过一次了，叫它重读，不然看到的还是改之前的。
+    window.app.cache.missed();
+  });
   await page.getByRole("button", { name: /^高档/ }).click();
   // 已经在用的那一条照旧能看见。
   await expect(page.getByRole("radio", { name: /社里的/ })).toBeChecked();

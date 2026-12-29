@@ -119,7 +119,9 @@ function Seen({
             checked={agreed}
             onChange={(event) => onAgree(event.currentTarget.checked)}
           />
-          这件事以前发出去过，不知道对方收到没有。再发一次可能重复收费，我同意重发。
+          这件事以前发出去过 {preview.unknown.length}{" "}
+          次，不知道对方收到没有。再发可能重复收费，我同意重发这{" "}
+          {preview.unknown.length} 次。
         </label>
       )}
     </>

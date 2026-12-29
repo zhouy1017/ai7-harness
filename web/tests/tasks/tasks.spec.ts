@@ -1253,7 +1253,7 @@ test("换模型没换成，还在等额度：说没有换成，状态和卡片�
   await onlyOnce(page);
 });
 
-test("换模型其实换成了：线路对得上才收走", async ({ page }) => {
+test("换模型其实换成了：线路对得上才说换好了", async ({ page }) => {
   await page.evaluate(() => {
     const { routes } = window.fake.reply("tasks.one", "running");
     window.fake.touches("tasks.change", ({ change }) => {
@@ -1279,24 +1279,42 @@ test("换模型其实换成了：线路对得上才收走", async ({ page }) => 
   );
   const notice = page.getByRole("alert");
   await notice.getByRole("button", { name: "查一下结果" }).click();
-  // 点下去提示先收走，读到了才说话：等它读完，再看有没有又说什么。
-  await page.waitForTimeout(400);
-  await expect(notice).toBeHidden();
+  // 原来断言一声不响。编辑点了“查一下”，查到了也要告诉一声（第 254 条第 8 项）。
+  await expect(notice).toContainText("模型换好了，它现在是“正在做”");
+  await expect(notice.getByRole("button", { name: "查一下结果" })).toHaveCount(
+    0,
+  );
   await onlyOnce(page);
 });
 
-test("重发没写下，任务自己在做：查一下说那几次还没有重发", async ({ page }) => {
+test("重发没写下，任务自己在做：查一下说还有几次结果不明", async ({ page }) => {
   const notice = await loseThenLook(
     page,
     "不知道结果的审阅",
     resend(page),
     WORKING,
   );
-  await expect(notice).toContainText("那几次还没有重发");
+  await expect(notice).toContainText("还有几次结果不明，它现在是“正在做”");
   await onlyOnce(page);
 });
 
-test("重发其实写下了：那几次不在结果不明里了，才收走", async ({ page }) => {
+test("重发的两次里处理了一次、还有一次不明：不说都没有重发，也不说都处理了", async ({
+  page,
+}) => {
+  const act = async () => {
+    await resend(page)();
+    await page.evaluate(() => {
+      window.handled = ["second-send"];
+    });
+  };
+  const notice = await loseThenLook(page, "不知道结果的审阅", act, WORKING);
+  await expect(notice).toContainText("还有几次结果不明");
+  await expect(notice).not.toContainText("还没有重发");
+  await expect(notice).not.toContainText("已经处理了");
+  await onlyOnce(page);
+});
+
+test("重发其实写下了：那几次不在结果不明里了，才说处理了", async ({ page }) => {
   await page.evaluate(() => {
     window.handled = ["00000000-0000-4000-8000-000000006028", "second-send"];
   });
@@ -1319,9 +1337,9 @@ test("重发其实写下了：那几次不在结果不明里了，才收走", as
     resend(page),
     WORKING,
   );
-  // 点下去提示先收走，读到了才说话：等它读完，再看有没有又说什么。
-  await page.waitForTimeout(400);
-  await expect(notice).toBeHidden();
+  // 原来断言一声不响，改的缘由同上。
+  await expect(notice).toContainText("那几次已经处理了，它现在是“正在做”");
+  await expect(notice).not.toContainText("结果不明");
   await onlyOnce(page);
 });
 
@@ -1407,9 +1425,98 @@ for (const [what, kind, restored] of [
       await expect
         .poll(async () => (await calls(page, "tasks.one")).length)
         .toBe(before + 1);
+      // 查不出来的缘由说出来，不是把“还不知道”再摆一遍。
+      await expect(page.getByRole("alert")).toContainText(
+        restored ? "中间恢复或者合并过备份" : "刚才查过，没有查出来：",
+      );
     }
     await expect(look).toHaveCount(1);
     await expect(page.getByText("补查没有开始")).toHaveCount(0);
     expect(await calls(page, "tasks.start")).toHaveLength(1);
   });
 }
+
+test("取消没回话，中间恢复过备份，任务找得到：不照新库里的说取消了，说清为什么", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.fake.hold("tasks.change"));
+  await card(page, "在做的审阅").getByRole("button", { name: "取消" }).click();
+  await dialog(page).getByRole("button", { name: "取消任务" }).click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  await page.evaluate(() => {
+    const { fake } = window;
+    // 恢复回来的库里，这个任务早就取消了。
+    window.tasks = window.tasks.map((one) =>
+      one.title === "在做的审阅"
+        ? { ...one, state: "cancelled", group: "finished", actions: [] }
+        : one,
+    );
+    fake.operation("r", {
+      kind: { name: "backup.restore" },
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    fake.disconnect();
+    fake.release("tasks.change");
+  });
+  const notice = page.getByRole("alert");
+  const look = notice.getByRole("button", { name: "查一下结果" });
+  await look.click();
+  await expect(notice).toContainText("中间恢复或者合并过备份");
+  await expect(look).toBeVisible();
+  await onlyOnce(page);
+});
+
+test("正在恢复备份的时候查：说查不出来；恢复没做成，再查就照实说", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.fake.hold("tasks.change"));
+  await card(page, "在做的审阅").getByRole("button", { name: "取消" }).click();
+  await dialog(page).getByRole("button", { name: "取消任务" }).click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("tasks.change");
+  });
+  const notice = page.getByRole("alert");
+  const look = notice.getByRole("button", { name: "查一下结果" });
+  await expect(look).toBeVisible();
+  const restore = (state: "running" | "ended") =>
+    page.evaluate((state) => {
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status:
+          state === "running"
+            ? { state }
+            : { state, end: { result: "cancelled" } },
+      });
+    }, state);
+  await restore("running");
+  await look.click();
+  await expect(notice).toContainText("中间恢复或者合并过备份");
+  await restore("ended");
+  await page.mouse.move(0, 0);
+  await look.click();
+  await expect(notice).toContainText("没有取消，它还在做");
+  await onlyOnce(page);
+});
+
+test("重发没回话，发送明细里有读不出来的：把缘由说出来，能再查", async ({
+  page,
+}) => {
+  const act = async () => {
+    await resend(page)();
+    await page.evaluate(() =>
+      window.fake.on("tasks.sends", () => ({
+        items: [],
+        unreadable: ["x"],
+        next: null,
+      })),
+    );
+  };
+  const notice = await loseThenLook(page, "不知道结果的审阅", act, WORKING);
+  await expect(notice).toContainText("有几次外发的记录读不出来");
+  await expect(
+    notice.getByRole("button", { name: "查一下结果" }),
+  ).toBeVisible();
+  await onlyOnce(page);
+});

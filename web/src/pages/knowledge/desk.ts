@@ -396,6 +396,10 @@ export class BookDesk {
     const { app, manuscript } = this;
     const same = (one: ReviewStandard | null, other: ReviewStandard | null) =>
       sorted(one) === sorted(other);
+    // 点的时候填着的，编辑看得见，说了都不要就一起不要。以后才填的、又改过的不算。
+    const filled = [...this.#words.values()].map(
+      (word) => [word, word.value] as const,
+    );
     return this.#alone(() =>
       doIt<ReviewStandard | null>(app, this.#sure, {
         of: "standard",
@@ -416,9 +420,12 @@ export class BookDesk {
             brief: { ...read.brief, standard: next },
           }));
           app.cache.changed("rules");
-          // 都不要了，加写法的框跟着没有了：正填着的也不用再问。
-          if (!next)
-            for (const word of this.#words.values()) word.set(undefined);
+          // 都不要了，加写法的框跟着没有了：交的时候填着的也不用再问。交出去以后填的留着，摆出来由编辑清。
+          if (!next) {
+            for (const [word, value] of filled) {
+              if (word.value === value) word.set(undefined);
+            }
+          }
           done?.();
         },
         recheck: () => app.cache.check(this.#briefOp),

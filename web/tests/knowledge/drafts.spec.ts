@@ -604,6 +604,54 @@ test("要容许的写法填到一半，又说不用我定的：框没有了，�
   await closes(page);
 });
 
+for (const [how, landed, typed] of [
+  ["回话到得晚", undefined, "那末"],
+  ["回话丢了、查到办成了", true, "那末"],
+  ["回话丢了、再改成了别的", true, "哪吒"],
+] as const) {
+  test(`“不用我定的”交出去以后又填了要容许的写法（${how}）：不清掉，说出来，关窗口要问`, async ({
+    page,
+  }) => {
+    await open(page, "standard_by_editor");
+    const words = page.getByLabel("再容许一种写法");
+    // 交出去以前就填着的：编辑点的时候看得见，跟着不要。
+    if (typed === "哪吒") await words.first().fill("那末");
+    await button(page, "不用我定的，下次审阅让 AI7 重新判断").click();
+    const go = () => button(page, "不用我定的").click();
+    if (landed === undefined) {
+      await hold(page, "brief.set_standard", true);
+      await go();
+      await expect.poll(() => count(page, "brief.set_standard")).toBe(1);
+      await words.first().fill(typed);
+      await release(page, "brief.set_standard");
+    } else {
+      await cutOff(
+        page,
+        "brief.set_standard",
+        async () => {
+          await go();
+          await expect.poll(() => count(page, "brief.set_standard")).toBe(1);
+          await words.first().fill(typed);
+        },
+        { landed },
+      );
+      // 接上以后自己重读，或者点了才知道，都要说出来。
+      const look = button(page, "查一下结果");
+      await expect(look).toBeVisible();
+      await check(page);
+    }
+    await expect(region(page, "审阅标准")).toContainText("还没有定");
+    const stray = page.getByRole("alert").filter({ hasText: `“${typed}”` });
+    await expect(stray).toContainText("没有加上");
+    await expect(stray).not.toContainText("在别处");
+    await asksAbout(page, `要容许的写法“${typed}”`, "还没有存好");
+    await button(page, "先不关").click();
+    await stray.getByRole("button", { name: "不要了" }).click();
+    await closes(page);
+    expect(await count(page, "brief.set_standard")).toBe(1);
+  });
+}
+
 test("要容许的写法填到一半，那一部分在别处去掉了：填的说出来，说了不要才不问", async ({
   page,
 }) => {

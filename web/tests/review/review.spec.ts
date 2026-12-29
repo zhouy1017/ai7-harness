@@ -1770,6 +1770,7 @@ for (const [how, known, settleIt] of [
 for (const [what, kind, restored] of [
   ["书找不到", "book", false],
   ["中间恢复过书库", "task", true],
+  ["中间恢复过书库、任务找得到", undefined, true],
 ] as const) {
   test(`开始审阅没回话，${what}：不说没有开始，不能再开始一次，能再查`, async ({
     page,
@@ -1778,6 +1779,7 @@ for (const [what, kind, restored] of [
     await button(page, "开始审阅").click();
     await page.evaluate((kind) => {
       window.fake.hold("tasks.start");
+      if (!kind) return;
       window.fake.on("tasks.one", () => {
         throw window.failure({ code: "NOT_FOUND", reason: { kind } });
       });
@@ -1798,11 +1800,15 @@ for (const [what, kind, restored] of [
     }, restored);
     await button(page, "查一下结果").click();
     await expect.poll(() => sent(page, "tasks.one")).not.toHaveLength(0);
+    await expect(
+      page.getByRole("alert").filter({ hasText: "刚才查过，没有查出来：" }),
+    ).toBeVisible();
     await settle(page);
     await expect(page.getByText("审阅没有开始")).toHaveCount(0);
     await button(page, "查一下").click();
     if (restored) {
-      await expect(page.getByText("中间恢复或者合并过备份")).toBeVisible();
+      // 上面那条“还不知道”后面也跟着缘由，这里认的是点“查一下”以后另说的那一句。
+      await expect(page.getByText(/^中间恢复或者合并过备份/)).toBeVisible();
     }
     await settle(page);
     await expect(page.getByText("审阅没有开始")).toHaveCount(0);

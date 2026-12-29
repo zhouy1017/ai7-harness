@@ -4,6 +4,7 @@
 import { useMemo } from "preact/hooks";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { Finding } from "../../generated/Finding";
+import type { FindingId } from "../../generated/FindingId";
 import type { FindingView } from "../../generated/FindingView";
 import type { Mark } from "../../generated/Mark";
 import type { MarkFilter } from "../../generated/MarkFilter";
@@ -122,15 +123,34 @@ export function useEntries(
   }, [findings, marks, own, outline, paragraphs]);
 }
 
+const takenBy = (findings: Got<List<Finding>>) =>
+  new Set(
+    (inHand(findings)?.value.items ?? [])
+      .filter((one) => !isGone(one))
+      .map(({ mark }) => mark),
+  );
+
+/**
+ * 从发现转来的标记里，有没有手里还对不上是哪条发现的：发现没读全，或者正好那一条读不出来。有就说不准另有
+ * 几条标记，也就加不出准数。
+ */
+export function undecided(
+  findings: Got<List<Finding>>,
+  marks: Got<List<Mark>>,
+): boolean {
+  if (findings.state === "sure") return false;
+  const taken = takenBy(findings);
+  return (inHand(marks)?.value.items ?? []).some(
+    ({ id, finding }) => finding !== null && !taken.has(id),
+  );
+}
+
 /** 没有对应发现的标记。发现还没读全的，凡是从发现转来的先不算：它那条发现可能还在后面。 */
 export function extraOf(
   findings: Got<List<Finding>>,
   marks: Got<List<Mark>>,
 ): readonly Mark[] {
-  const found = inHand(findings)?.value.items ?? [];
-  const taken = new Set(
-    found.filter((one) => !isGone(one)).map(({ mark }) => mark),
-  );
+  const taken = takenBy(findings);
   const all = whole(findings);
   return (inHand(marks)?.value.items ?? []).filter(
     ({ id, finding }) => !taken.has(id) && (finding === null || all),
@@ -149,29 +169,74 @@ export interface ChapterGroup {
   groups: Same[];
 }
 
+const indexes = new WeakMap<
+  readonly Finding[],
+  ReadonlyMap<FindingId, Finding>
+>();
+
+/** 手里这一份发现里，这个号的那一条。没有读到的空着。 */
+export function findingOf(
+  findings: Got<List<Finding>>,
+  id: FindingId,
+): Finding | undefined {
+  const items = inHand(findings)?.value.items;
+  if (!items) return undefined;
+  let index = indexes.get(items);
+  if (!index) {
+    indexes.set(items, (index = new Map(items.map((one) => [one.id, one]))));
+  }
+  return index.get(id);
+}
+
 const ENDS = /[。！？]/;
+
+/** 一段里各句到哪里为止（不含）。整段只走一遍。 */
+function endsOf(text: string): number[] {
+  const { length } = text;
+  const ends: number[] = [];
+  for (let at = 0; at < length; at += 1) {
+    if (ENDS.test(text[at]!)) ends.push(at + 1);
+  }
+  if (ends.at(-1) !== length) ends.push(length);
+  return ends;
+}
+
+/** `ends` 里头一个比 `at` 大的是第几个；都不比它大的，是最后一个。 */
+function sentenceAt(ends: readonly number[], at: number): number {
+  let low = 0;
+  let high = ends.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ends[middle]! > at) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
 
 /**
  * 按章分组，再把落在同一句里的合成一组，中间隔着别的句子也合，那一句只引一次。章和条都照稿件先后。
  * 不同的段里一样的字不合；正文还没装好的、没定住位置的，各是各的。
+ *
+ * 一段里的句子只断一次：一段里几百条，不能每一条都把整段重扫一遍（FR-REV-059）。
  */
 export function grouped(
   all: readonly Entry[],
   texts: ReadonlyMap<string, string>,
 ): ChapterGroup[] {
   const chapters = new Map<string, Map<string, Same>>();
+  const cut = new Map<ParagraphId, readonly number[]>();
   for (const one of all) {
     let { key } = one;
     let sentence = "";
     const text = one.at && texts.get(one.at.paragraph);
     if (one.at && text) {
       const { paragraph, start } = one.at;
-      let from = Math.min(start, text.length);
-      while (from > 0 && !ENDS.test(text[from - 1]!)) from -= 1;
-      let to = start;
-      while (to < text.length && !ENDS.test(text[to]!)) to += 1;
+      let ends = cut.get(paragraph);
+      if (!ends) cut.set(paragraph, (ends = endsOf(text)));
+      const nth = sentenceAt(ends, start);
+      const from = nth > 0 ? ends[nth - 1]! : 0;
       key = `${paragraph}:${from}`;
-      sentence = text.slice(from, to + 1);
+      sentence = text.slice(from, ends[nth]);
     }
     let groups = chapters.get(one.chapter);
     if (!groups) chapters.set(one.chapter, (groups = new Map()));

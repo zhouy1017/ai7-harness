@@ -102,17 +102,19 @@ test("定一项的分：半分照十分之一分交，编辑定的为准，总�
 });
 
 test("总分照服务答的摆，页面不自己加", async ({ page }) => {
-  await open(page, scored);
-  await page.evaluate(() => {
-    const { score } = window.server.doc("report").versions[0]!;
-    Object.assign(score!, { total: 615, grade: "adequate" });
+  // 答什么要在打开文档页以前定好：页面一打开就读，读完再改，它不会再问。
+  await open(page, () => {
+    const { fake, server } = window;
+    const score = structuredClone(fake.reply("documents.one", "report").score!);
+    Object.assign(score, { total: 615, grade: "adequate" });
+    server.doc("report").versions[0]!.score = score;
   });
   await openDoc(page, "内部审稿报告");
   await expect(scores(page)).toContainText("总分 61.5 · 合格");
 });
 
-for (const text of ["14.3", "20.5", "-1", "十五", "1e1"]) {
-  test(`填的不是满分以内的整分、半分（${text}）：不交，说清楚，字留着`, async ({
+for (const text of ["14.35", "20.1", "-1", "十五", "1e1"]) {
+  test(`填的不在满分以内、小数不止一位的（${text}）：不交，说清楚，字留着`, async ({
     page,
   }) => {
     await report(page);
@@ -125,6 +127,16 @@ for (const text of ["14.3", "20.5", "-1", "十五", "1e1"]) {
     expect(await changes(page)).toEqual([]);
   });
 }
+
+test("填分到十分之一分都收（第 159 条）：14.3 照 143 交", async ({ page }) => {
+  await report(page);
+  await box(page, "主题").fill("14.3");
+  await set(page, "主题").click();
+  await expect(item(page, "主题")).toContainText("主题：14.3 / 20");
+  expect(await changes(page)).toEqual([
+    [{ kind: "score", item: "theme", score: 143 }],
+  ]);
+});
 
 test("推翻一条扣分依据，再恢复；长处不给推翻", async ({ page }) => {
   await report(page);
@@ -228,6 +240,49 @@ test("没有写下、回话也没有：查到没有定，填的留着，不替�
   await expect(item(page, "主题")).toContainText("主题：14.5 / 20");
   expect(await changes(page)).toHaveLength(1);
 });
+
+for (const [what, moved, words] of [
+  [
+    "已经换了一版，那一版的分正好也一样",
+    () => {
+      const { server } = window;
+      server.elsewhere("report", "另出的一版。", false);
+      const report = server.doc("report");
+      const score = structuredClone(report.versions[0]!.score!);
+      score.items[0]!.edited = 165;
+      report.versions[1]!.score = score;
+    },
+    "报告现在是第 2 版",
+  ],
+  [
+    "恢复过备份",
+    () =>
+      window.fake.operation("r", {
+        kind: { name: "backup.restore" },
+        status: { state: "ended", end: { result: "succeeded" } },
+      }),
+    "恢复或者合并过备份",
+  ],
+] as const) {
+  test(`改分没有回音，查的时候${what}：说查不准，填的留着，不当成改好了，也不叫人再点`, async ({
+    page,
+  }) => {
+    await report(page);
+    await hold(page);
+    await box(page, "主题").fill("16.5");
+    await set(page, "主题").click();
+    await expect.poll(() => changes(page)).toHaveLength(1);
+    await page.evaluate(moved);
+    await reconnect(page);
+    await page.evaluate(() => window.fake.release("documents.score"));
+    await notice(page).getByRole("button", { name: "查一下结果" }).click();
+    await expect(notice(page)).toContainText(words);
+    await expect(notice(page)).not.toContainText("再点一次");
+    await expect(notice(page)).not.toContainText("查过了，没有");
+    await expect(box(page, "主题")).toHaveValue("16.5");
+    expect(await changes(page)).toHaveLength(1);
+  });
+}
 
 test("回话晚到，途中框里又改成了别的：新填的留着", async ({ page }) => {
   await report(page);
@@ -346,6 +401,28 @@ test("只重写评语：稿件没有改过也能用，只交这一种，确认�
   expect(shown!.params["request"]).toMatchObject({ how: { kind: "comments" } });
   // 写着的时候不能再来一次。
   await expect(button(page, "只重写评语")).toBeDisabled();
+});
+
+test("只重写评语没有回音，查了没有开始：编辑没说过话，不说“你说的还在”", async ({
+  page,
+}) => {
+  await report(page);
+  await page.evaluate(() => window.fake.hold("tasks.start"));
+  await button(page, "只重写评语").click();
+  await page.getByRole("dialog").getByRole("button", { name: "开始" }).click();
+  await started(page);
+  await page.evaluate(() =>
+    window.fake.on("tasks.one", () => {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "task" } });
+    }),
+  );
+  await reconnect(page);
+  await page.evaluate(() => window.fake.release("tasks.start"));
+  await notice(page).getByRole("button", { name: "查一下结果" }).click();
+  await expect(notice(page)).toContainText("查过了，没有开始。");
+  await expect(notice(page)).toContainText("再点一次“只重写评语”");
+  await expect(page.getByText("你说的还在")).toHaveCount(0);
+  await started(page);
 });
 
 test("有填了没有定下的分：先不让重写评语，说清为什么；定下以后再重写，编辑定的分还在", async ({

@@ -377,39 +377,187 @@ for (const others of [false, true]) {
   });
 }
 
-test("交以前断过一次、又定了一遍：撤销认的是真交上去的那一次的号", async ({
+// 接受以前先核对那几条还是不是编辑看到的，再交。断开在这中间的两种先后，各定死一条：都不用编辑再点，接上以后
+// 接着办成，只写一次，撤销退的就是这一批。
+for (const [when, checked] of [
+  ["核对的答复还没有到", false],
+  ["核对完、交出去了，还没有写下", true],
+] as const) {
+  test(`点了接受，${when}就断开：接上以后自己接着办，只接受一次，撤销退的就是这一批`, async ({
+    page,
+  }) => {
+    await mechanicals(page);
+    await openBatch(page);
+    await expect(accept(page)).toBeEnabled();
+    const held = checked ? ("marks.change" as const) : ("marks.page" as const);
+    // 打开时也按段读过标记，只认点了接受以后的。
+    const before = await page.evaluate((held) => {
+      window.fake.hold(held);
+      return window.fake.calls.length;
+    }, held);
+    const after = (name: string) =>
+      page.evaluate(
+        ([name, from]) =>
+          window.fake.calls.slice(from).filter(({ op }) => op.name === name)
+            .length,
+        [name, before] as const,
+      );
+    await accept(page).click();
+    await expect.poll(() => after(held)).toBe(1);
+    expect(await after("marks.change")).toBe(checked ? 1 : 0);
+    await page.evaluate((held) => {
+      window.fake.disconnect();
+      window.fake.release(held);
+    }, held);
+    await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
+    // 没核对成的从头核对；交过的照原来的写号再交，服务认得，不会写两遍。
+    const changes = await sent(page, "marks.change");
+    expect(changes).toHaveLength(checked ? 2 : 1);
+    expect(new Set(changes.map(({ id }) => id)).size).toBe(1);
+    expect(await after("marks.page")).toBeGreaterThan(checked ? 0 : 1);
+    await button(page, "撤销这一批").click();
+    await expect.poll(() => sent(page, "manuscript.undo")).toHaveLength(1);
+    expect((await sent(page, "manuscript.undo"))[0]!.params.undoes).toBe(
+      changes[0]!.params.intent,
+    );
+  });
+}
+
+/** 全书的修改建议读几页：`size` 条一页，`bad` 是读不出来的那几条。 */
+const paging = (page: Page, size: number, bad: string[] = []) =>
+  page.evaluate(
+    ([size, bad]) => {
+      window.fake.on("marks.page", ({ which, after }) => {
+        const all = window.marks.filter(
+          ({ id, state }) =>
+            which.by !== "matching" || (state === "open" && !bad.includes(id)),
+        );
+        if (which.by !== "matching") {
+          return { items: all, unreadable: [], next: null };
+        }
+        const from = Number(after ?? 0);
+        const next = from + size;
+        return {
+          items: all.slice(from, next),
+          unreadable: from === 0 ? bad : [],
+          next: next < all.length ? String(next) : null,
+        };
+      });
+    },
+    [size, bad] as const,
+  );
+/** 打开“全部接受”以后，要过几次全书的清单。 */
+const listings = async (page: Page) =>
+  (await sent(page, "marks.page")).filter(
+    ({ params }) =>
+      params.which.by === "matching" &&
+      params.which.filter.kinds.includes("suggestion"),
+  ).length;
+
+test("这一批里有一条的标记读不出来：单独说有几条，别的照样能接受", async ({
   page,
 }) => {
   await mechanicals(page);
+  await paging(page, 50, ["ok2"]);
   await openBatch(page);
-  await expect(accept(page)).toBeEnabled();
-  await page.evaluate(() => {
-    // 交以前先核对那几条，核对的答复一到就断开：头一遍定的号没有交出去。
-    window.fake.hold("marks.page");
-  });
+  await expect(batch(page)).toContainText("这一批里有 1 条读不出来");
+  await expect(batch(page)).not.toContainText("已经处置过，或者找不到了");
+  await expect(accept(page)).toHaveText("接受这 1 条");
   await accept(page).click();
-  await expect
-    .poll(async () =>
-      (await sent(page, "marks.page")).some(
-        ({ params }) => params.which.by === "paragraphs",
-      ),
-    )
-    .toBe(true);
-  const rounds = async () => (await sent(page, "marks.counts")).length;
-  const before = await rounds();
+  await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+  expect((await sent(page, "marks.change"))[0]!.params.changes).toMatchObject([
+    { kind: "decide", mark: "ok1" },
+  ]);
+});
+
+test("读不出来的是别章的，这一批缺的那条其实处置过了：只说处置过，不提别章的", async ({
+  page,
+}) => {
+  await mechanicals(page);
+  await paging(page, 50, ["next"]);
   await page.evaluate(() => {
-    window.fake.release("marks.page");
-    window.fake.disconnect();
+    // 别处拒绝了，这一页还不知道。
+    window.marks.find(({ id }) => id === "ok2")!.state = "rejected";
   });
-  await expect(page.getByText("接受了 2 条，已经写进稿件")).toBeVisible();
-  // 接上以后又从头定了一遍。
-  expect(await rounds()).toBeGreaterThan(before);
-  const [change] = await sent(page, "marks.change");
-  await button(page, "撤销这一批").click();
-  await expect.poll(() => sent(page, "manuscript.undo")).toHaveLength(1);
-  expect((await sent(page, "manuscript.undo"))[0]!.params.undoes).toBe(
-    change!.params.intent,
-  );
+  await openBatch(page);
+  await expect(batch(page)).toContainText("有 1 条已经处置过，或者找不到了");
+  await expect(batch(page)).not.toContainText("读不出来");
+  await expect(accept(page)).toHaveText("接受这 1 条");
+});
+
+for (const last of [false, true]) {
+  test(`“全部接受”读到${last ? "末" : "头一"}页时切走：不再往下问，回来重读，只照现在的清单和这一批里坏的说`, async ({
+    page,
+  }) => {
+    await mechanicals(page);
+    await paging(page, 4, ["ok2", "next"]);
+    await page.evaluate(() =>
+      window.fake.hold("marks.page", { answered: true }),
+    );
+    await openBatch(page);
+    await expect.poll(() => listings(page)).toBe(1);
+    /** 别处拒绝了一条，扣着的答复这才送到。 */
+    const elsewhere = (mark: string, again = false) =>
+      page.evaluate(
+        ([mark, again]) => {
+          const { fake } = window;
+          window.marks.find(({ id }) => id === mark)!.state = "rejected";
+          fake.change("marks", "first", false);
+          fake.release("marks.page");
+          if (again) fake.hold("marks.page", { answered: true });
+        },
+        [mark, again] as const,
+      );
+    if (last) {
+      // 末页答的已经是另一版：没切走就要从头再读。
+      await page.evaluate(() => {
+        window.fake.release("marks.page");
+        window.fake.hold("marks.page", { answered: true });
+      });
+      await expect.poll(() => listings(page)).toBe(2);
+    }
+    await button(page, "书库").click();
+    await expect(batch(page)).toBeHidden();
+    await elsewhere("changed");
+    // 答复隔几毫秒就到，真要接着问早就问了。
+    await page.waitForTimeout(300);
+    expect(await listings(page)).toBe(last ? 2 : 1);
+    await page.evaluate(() => window.fake.hold("marks.page"));
+    await button(page, "桂花巷").click();
+    // 没有重读完，不拿切走以前的给按钮。
+    await expect(batch(page)).toContainText("正在看这几条能不能接受");
+    await expect(accept(page)).toHaveCount(0);
+    await page.evaluate(() => window.fake.release("marks.page"));
+    await expect(accept(page)).toHaveText("接受这 1 条");
+    await expect(batch(page)).toContainText("这一批里有 1 条读不出来");
+    await expect(batch(page)).toContainText("有 1 条已经处置过，或者找不到了");
+    await expect(batch(page)).not.toContainText("原句已经变了");
+    await accept(page).click();
+    await expect.poll(() => sent(page, "marks.change")).toHaveLength(1);
+    expect((await sent(page, "marks.change"))[0]!.params.changes).toMatchObject(
+      [{ kind: "decide", mark: "ok1" }],
+    );
+  });
+}
+
+test("“全部接受”切走以后那一轮没读成：不弹提示，回来重读", async ({ page }) => {
+  await mechanicals(page);
+  await page.evaluate(() => window.fake.hold("marks.page"));
+  await openBatch(page);
+  await expect.poll(() => listings(page)).toBe(1);
+  await button(page, "书库").click();
+  await expect(batch(page)).toBeHidden();
+  await page.evaluate(() => {
+    window.broken = true;
+    window.fake.release("marks.page");
+  });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    window.broken = false;
+  });
+  await button(page, "桂花巷").click();
+  await expect(accept(page)).toHaveText("接受这 2 条");
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("框开着的时候清单换了：旧的那几条马上不能接受，重算、重试以后只交新的", async ({

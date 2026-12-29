@@ -16,8 +16,9 @@ import type { TaskId } from "../../generated/TaskId";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { TierRoute } from "../../generated/TierRoute";
 import type { App } from "../../shell/app";
+import { errorNotice } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
-import { libraryOf } from "./swaps";
+import { libraryOf, swapping } from "./swaps";
 
 /** 读到了，可是看不出那一步办成了没有。`message` 是说给编辑听的。 */
 export class CannotTell extends Error {}
@@ -33,11 +34,27 @@ export const failCheck = (app: App, caught: unknown): void => {
   else app.fail(caught);
 };
 
+/** 查了一次、没有查出来的缘由，接在“还不知道”那句后面说。 */
+export const whyNot = (caught: unknown): string =>
+  `刚才查过，没有查出来：${
+    caught instanceof CannotTell
+      ? caught.message
+      : errorNotice(toFailure(caught).error, {}).text
+  }`;
+
 /** 交出去的那一件：哪本书、哪个任务、交的时候是第几个书库。 */
 export interface Handed {
   book: BookId;
   task: TaskId;
   library: number;
+}
+
+/**
+ * 交出去以后换过书库、正在换、刚换完还没说准的，读到的和交出去的那件对不上，抛出来：找不到不等于没有做，
+ * 找得到的也可能是备份里早先的样子。读完再比，读的途中换了的也算。`library` 是交的时候的第几个书库。
+ */
+export function sameLibrary(app: App, library: number, why = SWAPPED): void {
+  if (library !== libraryOf(app) || swapping(app)) throw new CannotTell(why);
 }
 
 /**
@@ -51,12 +68,14 @@ export async function taskNow(
   try {
     const params = { book, task };
     const read = await app.client.read({ name: "tasks.one", params });
+    sameLibrary(app, library);
     return read!.value;
   } catch (caught) {
+    if (caught instanceof CannotTell) throw caught;
     const { error } = toFailure(caught);
     const none = error.code === "NOT_FOUND" && error.reason.kind === "task";
     if (!none) throw caught;
-    if (library !== libraryOf(app)) throw new CannotTell(SWAPPED);
+    sameLibrary(app, library);
     return undefined;
   }
 }
@@ -64,7 +83,7 @@ export async function taskNow(
 /** 那几次结果不明的外发，还有没有等着处理的。 */
 async function anyUnsent(
   app: App,
-  { book, task }: Handed,
+  { book, task, library }: Handed,
   attempts: readonly string[],
 ): Promise<boolean> {
   let after: Cursor | null = null;
@@ -77,6 +96,7 @@ async function anyUnsent(
     if (unreadable.length > 0) throw new CannotTell(LOST);
     after = next;
   } while (after !== null);
+  sameLibrary(app, library);
   return false;
 }
 
@@ -93,17 +113,35 @@ const sameRoute = (one: Route | null | undefined, other: Route | null) =>
 const models = (routes: readonly TierRoute[]): string =>
   [...new Set(routes.flatMap(({ route }) => route?.model ?? []))].join("、");
 
+/** 那一步办成了没有，要不要跟编辑说一句。没有办成的都有话。 */
+export interface Went {
+  done: boolean;
+  says?: string;
+}
+
 /**
- * 看任务现在的样子，那一步办成了没有：拿交出去的计划号、线路、哪几次外发和现在的比，对得上才返回真；
+ * 看任务现在的样子，那一步办成了没有：拿交出去的计划号、线路、哪几次外发和现在的比，对得上才算办成；
  * 对不上的，照实说现在是什么样。
  */
 export async function howItWent(
   app: App,
   change: TaskChange,
   handed: Handed,
-): Promise<true | string> {
+): Promise<Went> {
   const now = await taskNow(app, handed);
-  if (!now) return "这个任务已经不在了。";
+  if (!now) return { done: false, says: "这个任务已经不在了。" };
+  const told = await compared(app, change, handed, now);
+  if (told === true) return { done: true };
+  return typeof told === "string" ? { done: false, says: told } : told;
+}
+
+/** 见 `howItWent`。光是办成了的返回真，没有办成的返回怎么说。 */
+async function compared(
+  app: App,
+  change: TaskChange,
+  handed: Handed,
+  now: TaskDetail,
+): Promise<true | string | Went> {
   const { state, plan } = now.summary;
   const going = state === "running" || state === "waiting";
   const stopped = state === "interrupted" || state === "failed";
@@ -147,7 +185,7 @@ export async function howItWent(
         sameRoute(now.routes.find((one) => one.tier === tier)?.route, route),
       );
       if (switched) {
-        return going || `模型换好了，${stopped ? idle : like}`;
+        return { done: true, says: `模型换好了，${stopped ? idle : like}` };
       }
       const using = models(now.routes);
       return `模型没有换成，现在用的${using ? `是 ${using}` : "照旧"}，${like}${
@@ -156,9 +194,11 @@ export async function howItWent(
     }
     case "resend":
       if (await anyUnsent(app, handed, change.attempts)) {
-        return `那几次还没有重发，${like}`;
+        return `还有几次结果不明，${like}看一下发送明细，再决定要不要重发。`;
       }
-      return going || `那几次已经不用再处理了，${like}`;
+      return going
+        ? { done: true, says: `那几次已经处理了，${like}` }
+        : `那几次已经不用再处理了，${like}`;
     case "say":
       return now.said.includes(change.asked) || `那句话没有记上，${like}`;
     default:

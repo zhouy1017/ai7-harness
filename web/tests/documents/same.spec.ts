@@ -176,10 +176,18 @@ test("勾了同意以后，结果不明的又多了一次：勾清掉，重新�
   await say(page, "短一点");
   const box = page.getByRole("dialog");
   const go = box.getByRole("button", { name: "开始" });
+  const before = await page.evaluate(
+    () =>
+      window.fake.reply("tasks.preview", "sent_before_and_unknown").unknown
+        .length,
+  );
+  await expect(box).toContainText(`以前发出去过 ${before} 次`);
+  await expect(box).toContainText(`同意重发这 ${before} 次`);
   await box.getByRole("checkbox").check();
   await expect(go).toBeEnabled();
   await more(page);
   await expect(box.getByRole("checkbox")).not.toBeChecked();
+  await expect(box).toContainText(`同意重发这 ${before + 1} 次`);
   await expect(go).toBeDisabled();
   expect(await calls(page, "tasks.start")).toHaveLength(1);
   await box.getByRole("checkbox").check();
@@ -208,4 +216,27 @@ test("“新建”里勾了同意，换了写哪一种、多了一次不明的�
   await expect(agree).not.toBeChecked();
   await expect(go).toBeDisabled();
   expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+test("“新建”里勾了同意，再改给谁看、改要求：同意的还是那几次，不清勾，编号随开始一起交", async ({
+  page,
+}) => {
+  await open(page, grow);
+  await button(page, "新建").click();
+  const box = page.getByRole("dialog", { name: "新建文档" });
+  const agree = box.getByRole("checkbox");
+  await agree.check();
+  await box.getByLabel("给谁看").fill("青年读者");
+  await box.getByLabel("要求").fill("五百字");
+  await page.waitForTimeout(300);
+  await expect(agree).toBeChecked();
+  await box.getByRole("button", { name: "开始写" }).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  const [start] = await calls(page, "tasks.start");
+  const unknown = await page.evaluate(() =>
+    window.fake
+      .reply("tasks.preview", "sent_before_and_unknown")
+      .unknown.map(({ attempt }) => attempt),
+  );
+  expect(start!.params["resend"]).toEqual(unknown);
 });

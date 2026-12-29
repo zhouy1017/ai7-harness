@@ -320,7 +320,7 @@ function Gap({
           <Say got={findings} of="findings" />
           {finding ? (
             <ul>
-              <Row session={session} finding={finding} />
+              <Row session={session} finding={finding} findings={findings} />
             </ul>
           ) : (
             <p>

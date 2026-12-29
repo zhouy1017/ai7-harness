@@ -472,12 +472,15 @@ export async function mount(
           "manuscript.outline",
           list("manuscript.outline", () => served.outline),
         );
-        fake.on("marks.counts", () => ({
-          marks: [],
-          unplaced: 0,
-          conflicts: 0,
-          unreviewed: served.unreviewed,
-        }));
+        fake.on(
+          "marks.counts",
+          one("marks.counts", () => ({
+            marks: [],
+            unplaced: 0,
+            conflicts: 0,
+            unreviewed: served.unreviewed,
+          })),
+        );
         fake.on("marks.change", () => {
           served.mark.state = "resolved";
         });
