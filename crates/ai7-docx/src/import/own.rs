@@ -49,3 +49,10 @@ impl Preview {
             .collect();
     }
 }
+
+/// 去掉导出时加在批注末尾的短号，如“〔12〕”。没有就是空的。
+pub fn without_code(text: &str) -> Option<&str> {
+    let (body, code) = text.strip_suffix('〕')?.rsplit_once('〔')?;
+    let number = !code.is_empty() && code.bytes().all(|one| one.is_ascii_digit());
+    number.then_some(body)
+}

@@ -9,8 +9,9 @@ use super::{
     ImportRefused, combine, fields,
     numbering::Numbering,
     package::{Package, Rel},
-    styles::{Look, Props, Resolved, Styles},
-    xml::Element,
+    sight::{PAPER, Sight, Spot, TINY},
+    styles::{Look, Props, Resolved, Shade, Styles},
+    xml::{Element, switched},
 };
 use crate::model::{
     Anchor, Comment, Document, Finding, HiddenWhy, ImportHow as How, ImportWhat as What, Inline,
@@ -82,6 +83,7 @@ pub(super) struct Hint {
 pub(super) struct Loaded {
     pub document: Document,
     pub hints: Vec<Hint>,
+    pub sight: Sight,
 }
 
 /// 正在读的域。
@@ -104,6 +106,8 @@ struct Walk {
     tables: u32,
     cell: Option<TableCell>,
     cell_fill: Option<String>,
+    /// 所在的表格带来的隐藏。
+    shade: Shade,
     fields: Vec<Field>,
     whole_fields: HashSet<usize>,
     /// 落在段落之间的范围起点，挂到下一段开头。
@@ -127,6 +131,7 @@ struct Reader {
     numbering: Numbering,
     document: Document,
     hints: Vec<Hint>,
+    spots: Vec<Spot>,
     /// 批注的 `w:id` 是第几条。
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
@@ -280,11 +285,11 @@ fn mark_zero_width(content: &mut [Inline]) {
     }
 }
 
-fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
-    let background = look.fill.as_deref().or(around).unwrap_or("FFFFFF");
+pub(super) fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<HiddenWhy> {
+    let background = look.fill.as_deref().or(around).unwrap_or(PAPER);
     if look.vanish == Some(true) {
         Some(HiddenWhy::Hidden)
-    } else if look.size.is_some_and(|size| size < 4) {
+    } else if look.size.is_some_and(|size| size < TINY) {
         Some(HiddenWhy::TooSmall)
     } else {
         let same = look.color.as_deref() == Some(background) && !text.trim().is_empty();
@@ -302,6 +307,8 @@ struct Piece<'a> {
     converted: bool,
     /// 这里面有目录域显示的字。
     toc: bool,
+    /// 在注音这类外壳里面的 run 里。
+    inner: bool,
 }
 
 impl Reader {
@@ -508,6 +515,12 @@ impl Reader {
             .clone()
             .or(resolved.props.fill.clone())
             .or(walk.cell_fill.clone());
+        let spot = Spot {
+            style: style.clone(),
+            fill: direct.fill.clone(),
+            cell: walk.cell_fill.clone(),
+            shade: walk.shade,
+        };
         let mut context = Context {
             paragraph: resolved,
             around,
@@ -562,6 +575,7 @@ impl Reader {
             mark,
         });
         self.hints.push(line.hint);
+        self.spots.push(spot);
         walk.number += 1;
         Ok(())
     }
@@ -653,17 +667,8 @@ impl Reader {
         element: &Element,
         revised: Revised,
     ) {
-        let rpr = element.child("w:rPr");
-        let style = rpr
-            .and_then(|rpr| rpr.child("w:rStyle"))
-            .and_then(Element::val)
-            .map(str::to_string);
-        let mut look = context.paragraph.look.clone();
-        if let Some(style) = &style {
-            look.under(&self.styles.character(style));
-        }
-        look.under(&Look::read(rpr));
-        if let Some(rpr) = rpr {
+        let (style, look) = self.dress(walk, context, element);
+        if let Some(rpr) = element.child("w:rPr") {
             line.formatted |= formatted(rpr);
             if let Some(change) = rpr.child("w:rPrChange") {
                 self.revision(change, RevisionKind::RunFormat);
@@ -678,9 +683,23 @@ impl Reader {
             text: String::new(),
             converted: false,
             toc: false,
+            inner: false,
         };
         self.run_content(walk, line, context, &mut piece, element);
         flush(line, context, &mut piece);
+    }
+
+    /// 这个 run 用的文字样式，和它的字最后是什么样子。
+    fn dress(&self, walk: &Walk, context: &Context, run: &Element) -> (Option<String>, Look) {
+        let rpr = run.child("w:rPr");
+        let style = rpr
+            .and_then(|rpr| rpr.child("w:rStyle"))
+            .and_then(Element::val);
+        let ground = &context.paragraph;
+        let look = Look::read(rpr);
+        let table = (ground.veiled, walk.shade);
+        let look = self.styles.word(&ground.look, table, style, &look);
+        (style.map(str::to_string), look)
     }
 
     fn run_content(
@@ -811,10 +830,21 @@ impl Reader {
                     self.find(What::Ruby, How::Changed);
                     piece.converted = true;
                     if let Some(base) = one.child("w:rubyBase") {
-                        for run in base.elements() {
-                            self.run_content(walk, line, context, piece, run);
-                        }
+                        self.run_content(walk, line, context, piece, base);
                     }
+                }
+                // 外壳里面另有 run 的（注音的底字），字是什么样子照最里面的那个，外面的格式管不到。
+                "w:r" => {
+                    flush(line, context, piece);
+                    let (style, look) = self.dress(walk, context, one);
+                    let outer = (
+                        std::mem::replace(&mut piece.style, style),
+                        std::mem::replace(&mut piece.look, look),
+                        std::mem::replace(&mut piece.inner, true),
+                    );
+                    self.run_content(walk, line, context, piece, one);
+                    flush(line, context, piece);
+                    (piece.style, piece.look, piece.inner) = outer;
                 }
                 "w:drawing" | "w:pict" => {
                     flush(line, context, piece);
@@ -927,6 +957,10 @@ impl Reader {
         let outer = walk.cell;
         let mut rows = Vec::new();
         gather(element, "w:tr", &mut rows);
+        let style = element.child("w:tblPr");
+        let style = style.and_then(|one| one.child("w:tblStyle"));
+        let shade = self.styles.shade(style.and_then(Element::val));
+        let around = std::mem::replace(&mut walk.shade, shade);
         // 表里套的表，字算在外层那一格。
         if outer.is_some() {
             for row in rows {
@@ -934,6 +968,7 @@ impl Reader {
                     self.block(walk, row, revised)?;
                 }
             }
+            walk.shade = around;
             return Ok(());
         }
         self.find(What::Tables, How::Changed);
@@ -1037,6 +1072,7 @@ impl Reader {
         }
         walk.cell = None;
         walk.cell_fill = None;
+        walk.shade = around;
         Ok(())
     }
 
@@ -1078,7 +1114,7 @@ fn flush(line: &mut Line, context: &mut Context, piece: &mut Piece<'_>) {
         hidden: hidden(&piece.look, context.around.as_deref(), &text),
         text,
         bytes: piece.element.bytes.clone(),
-        converted: std::mem::take(&mut piece.converted),
+        converted: std::mem::take(&mut piece.converted) || piece.inner,
         style: piece.style.clone(),
         revised: piece.revised,
     }));
@@ -1131,7 +1167,7 @@ fn comments(
     let mut threads = HashMap::new();
     for one in extended.iter().flat_map(Element::elements) {
         if let Some(id) = one.attr("w15:paraId") {
-            let done = matches!(one.attr("w15:done"), Some("1" | "true"));
+            let done = switched(one.attr("w15:done"));
             threads.insert(id, (one.attr("w15:paraIdParent"), done));
         }
     }
@@ -1334,6 +1370,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         styles,
         numbering,
         hints: Vec::new(),
+        spots: Vec::new(),
         comments: HashMap::new(),
         ranged: HashSet::new(),
         pointed: HashSet::new(),
@@ -1431,6 +1468,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
     Ok(Loaded {
         document,
         hints: reader.hints,
+        sight: Sight {
+            styles: reader.styles,
+            spots: reader.spots,
+        },
     })
 }
 

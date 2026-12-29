@@ -3,19 +3,28 @@
 mod again;
 mod book;
 mod boxes;
+pub mod dice;
 mod edits;
+mod hidden;
+mod layers;
 pub mod library;
 pub mod make;
 mod marks;
 mod moved;
+mod parted;
 mod places;
 mod quiet;
 mod random;
 pub mod reader;
 mod refusals;
+pub mod returned;
 mod round_trip;
 mod stuck;
+mod tables;
+mod thrice;
+mod toggle;
 mod twins;
+pub mod veils;
 
 pub use book::{AT, Book};
 
