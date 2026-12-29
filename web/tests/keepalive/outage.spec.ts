@@ -1,10 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
   away,
+  begin,
   button,
   caret,
   commits,
   crash,
+  disk,
   drafts,
   editor,
   kept,
@@ -276,6 +278,27 @@ test.describe("说清楚", () => {
     await order(page, "comeBack");
     await expect(notice(page)).toBeHidden();
     await expect(status(page)).toHaveText("已保存");
+  });
+
+  test("只有本机没记下来的批注：停下时说的和关窗口时说的一样", async ({
+    page,
+  }) => {
+    await disk(page, { fail: "这里要再查" });
+    await begin(page);
+    await expect
+      .poll(() => page.evaluate(() => window.app.current!.unsettled.cards))
+      .toBe("lost");
+    await order(page, "stop");
+    await expect(notice(page)).toContainText("不再自动重新打开");
+    const said = "《甲书》的批注里有 1 处写到一半：“这里要再查”。";
+    const lost = "这台电脑上没有记下来，关了这些字就没了。";
+    await expect(notice(page)).toContainText(said);
+    await expect(notice(page)).toContainText(lost);
+    await expect(notice(page)).not.toContainText("没有还没保存的字");
+    await page.evaluate(() => window.library.askToClose());
+    await expect(notice(page)).toContainText("窗口先没有关");
+    await expect(notice(page)).toContainText(said);
+    await expect(notice(page)).toContainText(lost);
   });
 
   test("不再启动了：在哪一页都说，几本书的都列出来、都能另存", async ({

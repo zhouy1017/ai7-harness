@@ -387,3 +387,52 @@ test("改标题级别本机记得下：清的时候改的，记下了照样关�
     )
     .toBe(1);
 });
+
+const failing = {
+  没送成: { code: "STORAGE_FAILED", reason: { kind: "nothing_written" } },
+  号早就用过: {
+    code: "WRITE_ID_REUSED",
+    reason: { kind: "different_params" },
+  },
+} as const;
+for (const [what, why] of Object.entries(failing)) {
+  test(`正问着关不关，批注头一次${what}、又点一次成了：不许还说它没做完`, async ({
+    page,
+  }) => {
+    await open(page);
+    await begin(page, "写好的批注");
+    await written(page, "写好的批注");
+    await page.evaluate((why) => {
+      window.library.on("marks.add", () => {
+        throw window.failure(why as never);
+      });
+      window.library.hold("marks.add");
+    }, why);
+    await button(page, "记下").click();
+    await close(page);
+    await expect(notice(page)).toContainText("“记下批注”那一步还没有做完", {
+      timeout: 8000,
+    });
+    await page.evaluate(() => window.library.release("marks.add"));
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.app.current!.engaged && !window.app.current!.unsaved,
+        ),
+      )
+      .toBe(true);
+    // 没做成的那句话给盖着，问话里还算没做完的。
+    await expect(notice(page)).toContainText("“记下批注”那一步还没有做完");
+    // 再试一次还是没成的，说的仍是一步。
+    await button(page, "记下").click();
+    await page.waitForTimeout(300);
+    await expect(notice(page)).toContainText("“记下批注”那一步还没有做完");
+    await page.evaluate(() => window.library.on("marks.add", () => {}));
+    await button(page, "记下").click();
+    await expect(box(page)).toBeHidden();
+    await expect(notice(page)).toContainText("都存好了");
+    await expect(notice(page)).not.toContainText("还没有做完");
+    await button(page, "关闭窗口").click();
+    await answered(page, [false, true]);
+  });
+}

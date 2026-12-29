@@ -1,6 +1,7 @@
 // 导入页：对着假服务走选文件、看预览、改章节、确认，和几种中断。
 
 import { expect, type Page, test } from "@playwright/test";
+import { HELD, ONLY } from "../library/open";
 
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
@@ -392,7 +393,7 @@ test("那本空书里有没存好的字，先问，什么都不导", async ({ pa
 
   await button(page, "确认导入").click();
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("《渡口》还有没存好的文字");
+  await expect(alert).toContainText(`《渡口》${HELD}`);
   await expect(alert).toContainText("什么都没有导进去");
   expect(await calls(page, "import.confirm")).toEqual([]);
   await button(page, "去看那些字").click();
@@ -445,6 +446,59 @@ test("那本空书里有没存好的字，先问，什么都不导", async ({ pa
   await button(page, "打开这本书").click();
   await expect.poll(kept).toBe(false);
 });
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  const ready = async (page: Page) => {
+    await page.goto("/tests/import/target.html");
+    await button(page, "选择文件").click();
+    await expect(chapters(page)).toHaveCount(3);
+    await page.evaluate(() => {
+      window.app.open(window.fake.books[1]!.summary, "manuscript");
+      document.querySelector<HTMLElement>("#app")!.hidden = false;
+    });
+    await expect(page.getByRole("status")).toHaveText("已保存");
+  };
+
+  test(`那本空书里只有${what}：也先问，什么都不导`, async ({ page }) => {
+    await ready(page);
+    await leave(page);
+    await button(page, "确认导入").click();
+    await expect(page.getByRole("alert")).toContainText(
+      `《渡口》${HELD}，现在什么都没有导进去`,
+    );
+    expect(await calls(page, "import.confirm")).toEqual([]);
+  });
+
+  test(`导的途中那本书里才有了${what}：那一页不放，说出来`, async ({
+    page,
+  }) => {
+    await ready(page);
+    await page.evaluate(() => {
+      const { id } = window.fake.books[1]!.summary;
+      window.fake.on("import.confirm", ({ into }) => ({
+        book: id,
+        manuscript: into.manuscript,
+        round: "r-1" as never,
+        chapters: 3,
+        paragraphs: 6,
+        characters: 40,
+        suggestions: 0,
+        comments: 0,
+        items: [],
+      }));
+      window.fake.hold("import.confirm");
+    });
+    await button(page, "确认导入").click();
+    await expect.poll(() => calls(page, "import.confirm")).toHaveLength(1);
+    await leave(page);
+    await page.evaluate(() => window.fake.release("import.confirm"));
+    await expect(page.getByText("导进来了")).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(
+      `《渡口》${HELD}，稿件已经导进去了`,
+    );
+    expect(await page.evaluate(() => window.app.current?.holds)).toBe(true);
+  });
+}
 
 /** 刷新以后，服务里有一份读好的预览；`confirming` 是那一份正在导。 */
 async function reloadWithPreview(page: Page, confirming: boolean) {

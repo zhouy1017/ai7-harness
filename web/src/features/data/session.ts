@@ -55,6 +55,8 @@ const PLACES = "ai7.data";
 export class DataSession {
   readonly state = new Store<DataState>({});
   places: Places = JSON.parse(sessionStorage.getItem(PLACES) ?? "{}") as Places;
+  /** 旧版文件夹那一栏正填着的。书库一时打不开，整块画面换掉再回来，填的还在。 */
+  folder = "";
   /** 这个页面自己发出去、还在等回话的。 */
   readonly #asked = new Set<Area>();
   /** 已经接过结果的长操作。 */

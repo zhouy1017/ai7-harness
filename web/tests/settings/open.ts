@@ -65,6 +65,8 @@ export async function openSettings(
   }, which);
   await page.goto("/tests/support/app.html");
   await expect(page.getByRole("status")).toHaveText("已保存");
+  // 模型、账号和开发者两块还没有做好，平常收着，见 trial.spec.ts。
+  await page.evaluate(() => window.app.showsUnfinished.set(true));
   await button(page, "设置").click();
   await expect(region(page, "高、中、低三档")).toBeVisible();
 }
