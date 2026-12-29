@@ -63,6 +63,7 @@ export function Page({ session }: { session: Session }) {
 
   /** 上一次开始还占着：可能是在任务页补查的，也可能是换书以前交的。 */
   const before = useStarts().blocking(jobOf.review(manuscript));
+  const costs = act.costs();
 
   return (
     <div class="ai7-sheet ai7-review">
@@ -81,8 +82,8 @@ export function Page({ session }: { session: Session }) {
           <button type="button" onClick={() => act.check()}>
             查一下
           </button>
-          {act.costs() ? (
-            <Drop onDrop={() => act.drop()} />
+          {costs ? (
+            <Drop start={costs} />
           ) : (
             <button type="button" onClick={() => act.drop()}>
               不查了
@@ -105,7 +106,7 @@ export function Page({ session }: { session: Session }) {
           blocked={!!before}
           close={() => {
             // 开始了没有还不知道的，收了框也不放开，上面一直写着。
-            if (act.state === "unsure" && !act.costs()) act.drop();
+            if (act.state === "unsure" && !costs) act.drop();
             setStart(undefined);
           }}
         />

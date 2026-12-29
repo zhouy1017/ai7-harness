@@ -12,7 +12,7 @@ import { TASK_ACTIONS } from "../../features/why/words";
 import { useApp, useRead, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { randomId } from "../../transport/id";
-import { Blocked, useSameLibrary, useStarts } from "../tasks/starts";
+import { Blocked, useAgreed, useSameLibrary, useStarts } from "../tasks/starts";
 import type { Filling, Written } from "./desk";
 import { WantedFields } from "./wanted";
 
@@ -64,8 +64,7 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
     value?.unknown.map(({ attempt }) => attempt) ?? [];
   // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
   const asked = JSON.stringify([request, attempts]);
-  const [agreedTo, setAgreedTo] = useState<string>();
-  const agreed = agreedTo === asked;
+  const [agreed, agree] = useAgreed(job, asked);
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
   const ready =
@@ -79,7 +78,7 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
           preview={value}
           short={short}
           agreed={agreed}
-          onAgree={(yes) => setAgreedTo(yes ? asked : undefined)}
+          onAgree={agree}
           failed={error && <ReadFailed op={op} error={error} />}
         />
         {before && <Blocked key={before.task} start={before} />}
@@ -200,7 +199,7 @@ export function NewDocument({
   onLeave: () => void;
   onStart: (written: Written, resend: AttemptId[]) => void;
 }) {
-  const { wanted, asked, again } = filling;
+  const { wanted, asked, again, unsure } = filling;
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
   const request = {
@@ -214,7 +213,13 @@ export function NewDocument({
   const { same, why } = useSameLibrary();
   return (
     <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
-      {again && <p>上回没有开始写，填的都还在。</p>}
+      {again && (
+        <p>
+          {unsure
+            ? "填的都还在。上回照它叫写的那一次，有没有开始没查清，可能已经开始写了；再写可能写两遍、花两份钱。"
+            : "上回没有开始写，填的都还在。"}
+        </p>
+      )}
       <WantedFields
         name="new"
         value={wanted}

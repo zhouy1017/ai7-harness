@@ -1698,6 +1698,182 @@ test("补查说了“不查了”不等于同意重发：再补查，结果不�
   expect(params.resend).toEqual(["00000000-0000-4000-8000-000000006028"]);
 });
 
+const fillOf = (page: Page) =>
+  card(page, "审到一半的审阅").getByRole("button", { name: "补查没查到的" });
+
+test("补查点下去就交出去：换库晚一步，仍只有点的那一笔，不拿换过以后的书库当交的时候的", async ({
+  page,
+}) => {
+  const box = await openFill(page);
+  const start = box.getByRole("button", { name: "开始补查" });
+  await expect(start).toBeEnabled();
+  // 收框以后那一帧扣着，换库插在中间。
+  const sentAtOnce = await page.evaluate(async () => {
+    const later: FrameRequestCallback[] = [];
+    const real = window.requestAnimationFrame;
+    window.requestAnimationFrame = (one) => later.push(one);
+    const starts = () =>
+      window.fake.calls.filter(({ op }) => op.name === "tasks.start").length;
+    const go = [...document.querySelectorAll("button")].find(
+      (one) => one.textContent === "开始补查",
+    )!;
+    window.fake.hold("tasks.start");
+    // 连点两下。
+    go.click();
+    go.click();
+    await new Promise((done) => setTimeout(done, 100));
+    const before = starts();
+    window.fake.operation("r", { kind: { name: "backup.restore" } });
+    await new Promise((done) => setTimeout(done, 50));
+    window.requestAnimationFrame = real;
+    for (const one of later) one(performance.now());
+    await new Promise((done) => setTimeout(done, 100));
+    return [before, starts()];
+  });
+  expect(sentAtOnce).toEqual([1, 1]);
+  await expect(box).toHaveCount(0);
+});
+
+for (const [what, kind, found] of [
+  ["恢复了开始以前的备份，没有它了", "backup.restore", false],
+  ["合并过备份，查不到", "merge.apply", false],
+  ["恢复回来有它、停着", "backup.restore", true],
+] as const) {
+  test(`补查没有回话，${what}：${found ? "算开始了，说它停下了" : "仍拦着，说可能花过钱，认了才能再补查"}`, async ({
+    page,
+  }) => {
+    await page.evaluate(() => window.fake.hold("tasks.start"));
+    const box = await openFill(page);
+    await box.getByRole("button", { name: "开始补查" }).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await page.evaluate(
+      ([name, found]) => {
+        const { fake } = window;
+        fake.on("tasks.one", () => {
+          const reason = { kind: "task" as const };
+          if (!found) throw window.failure({ code: "NOT_FOUND", reason });
+          const one = fake.reply("tasks.one", "running");
+          const state = "interrupted" as const;
+          return { ...one, summary: { ...one.summary, state, plan: null } };
+        });
+        fake.operation("r", {
+          kind: { name },
+          status: { state: "ended", end: { result: "succeeded" } },
+        });
+        fake.disconnect();
+        fake.release("tasks.start");
+      },
+      [kind, found] as const,
+    );
+    const notice = page.getByRole("alert");
+    const look = notice.getByRole("button", { name: "查一下结果" });
+    await expect(look).toBeVisible();
+    await page.mouse.move(0, 0);
+    const held = page
+      .getByRole("status")
+      .filter({ hasText: "《桂花巷》：刚才叫 AI 补查没查到的" });
+    await expect(held).toContainText("中间又换过书库");
+    await expect(held).toContainText("可能已经发出去、花过钱");
+    await look.click();
+    if (found) {
+      await expect(notice).toContainText(
+        "查到它开始过。中间恢复或者合并过备份，它现在是“停下了”，到任务页去看。",
+      );
+      await expect(notice).not.toContainText("进行中");
+      await expect(held).toHaveCount(0);
+    } else {
+      await expect(notice).toContainText(
+        "现在的书库里没有这一次，它可能已经发出去、花过钱",
+      );
+      await expect(page.getByText("补查没有开始")).toHaveCount(0);
+      // 刚办完一步，清单上的按钮都要缓一会儿，等它过去再看。
+      await page.waitForTimeout(800);
+      await expect(fillOf(page)).toBeDisabled();
+      await held.getByRole("button", { name: "不查了" }).click();
+      await expect(held).toContainText("花两份钱");
+      await held.getByRole("button", { name: "认了，不查了" }).click();
+      await expect(fillOf(page)).toBeEnabled();
+    }
+    expect(await calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("重发没有回话、查不成：不能再交第二笔，取消照常；认了“不查了”才能再重发", async ({
+  page,
+}) => {
+  const one = card(page, "不知道结果的审阅");
+  const again = one.getByRole("button", { name: "看说明，再决定重发" });
+  await page.evaluate(() => window.fake.hold("tasks.change"));
+  await resend(page)();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
+  const listed = await page.evaluate(() => {
+    const { fake } = window;
+    const before = fake.reply("tasks.preview", "sent_before_and_unknown");
+    fake.disconnect();
+    fake.release("tasks.change");
+    fake.on("tasks.sends", () => {
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+    return before.unknown.slice(0, 1);
+  });
+  const notice = page.getByRole("alert");
+  const look = notice.getByRole("button", { name: "查一下结果" });
+  await expect(look).toBeVisible();
+  await page.mouse.move(0, 0);
+  await look.click();
+  await expect(notice).toContainText("刚才查过，没有查出来");
+  // 刚办完一步，清单上的按钮都要缓一会儿，等它过去再看。
+  await page.waitForTimeout(800);
+  await expect(again).toBeDisabled();
+  await expect(one.getByRole("button", { name: "取消任务" })).toBeEnabled();
+  const held = page.getByRole("status").filter({
+    hasText:
+      "《桂花巷》：刚才叫 AI 重发“不知道结果的审阅”里结果不明的那几次，有没有发出去还没查清",
+  });
+  await notice.getByRole("button", { name: "知道了" }).click();
+  await page.evaluate(() => window.app.go({ page: "settings" }));
+  await page.evaluate(() => window.app.go({ page: "tasks" }));
+  await held.getByRole("button", { name: "查一下" }).click();
+  await expect(held).toContainText("刚才查过，没有查出来");
+  await expect(again).toBeDisabled();
+  await held.getByRole("button", { name: "不查了" }).click();
+  await expect(held).toContainText("它可能已经发出去了");
+  await expect(held).toContainText("花两份钱");
+  await held.getByRole("button", { name: "认了，不查了" }).click();
+  await expect(held).toHaveCount(0);
+  await expect(look).toHaveCount(0);
+  expect(await calls(page, "tasks.change")).toHaveLength(1);
+  await page.evaluate((items) => {
+    window.fake.on("tasks.sends", () => ({
+      items,
+      unreadable: [],
+      next: null,
+    }));
+  }, listed);
+  await again.click();
+  await dialog(page)
+    .getByRole("button", { name: /看过了，重发/ })
+    .click();
+  await expect.poll(() => calls(page, "tasks.change")).toHaveLength(2);
+});
+
+test("重发没有回话，查到那几次还没处理：放开，能再重发", async ({ page }) => {
+  const notice = await loseThenLook(page, "不知道结果的审阅", resend(page));
+  await expect(notice).toContainText("还有几次结果不明");
+  await expect(
+    page.getByRole("status").filter({ hasText: "还没查清" }),
+  ).toHaveCount(0);
+  await expect(
+    card(page, "不知道结果的审阅").getByRole("button", {
+      name: "看说明，再决定重发",
+    }),
+  ).toBeEnabled();
+  await onlyOnce(page);
+});
+
 /** 换库的那件事：正在做，或者办成了。 */
 const swapping = (page: Page, done: boolean) =>
   page.evaluate(

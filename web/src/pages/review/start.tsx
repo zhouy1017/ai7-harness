@@ -2,7 +2,6 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AttemptId } from "../../generated/AttemptId";
 import type { BriefNow } from "../../generated/BriefNow";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { CoverageState } from "../../generated/CoverageState";
@@ -21,7 +20,7 @@ import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
-import { useSameLibrary } from "../tasks/starts";
+import { jobOf, useAgreed, useSameLibrary } from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
 import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
@@ -63,14 +62,13 @@ interface Props {
 export function StartBox(props: Props) {
   const { session, preset, chapters, reviews, brief, act, blocked, close } =
     props;
+  const app = useApp();
   const { manuscript, id: book, info } = useStore(session.book);
   const [range, setRange] = useState(preset.range);
   const [picked, setPicked] = useState<ChapterId[]>(preset.chapters ?? []);
   const [scheme, setScheme] = useState<SchemeId>();
   const [everything, setEverything] = useState(false);
   const [big, setBig] = useState<Reread>();
-  // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
-  const [agreed, setAgreed] = useState<readonly AttemptId[]>();
   const [unsaved, setUnsaved] = useState(false);
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
@@ -129,9 +127,11 @@ export function StartBox(props: Props) {
   const major = !!scope?.major && !all;
   const unknown = seen?.unknown ?? [];
   const resend = unknown.map(({ attempt }) => attempt);
-  const allowed =
-    agreed?.length === resend.length &&
-    resend.every((one) => agreed.includes(one));
+  // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
+  const [allowed, allow] = useAgreed(
+    jobOf.review(manuscript),
+    [...resend].sort().join(),
+  );
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
@@ -168,8 +168,9 @@ export function StartBox(props: Props) {
         setUnsaved(true);
         return undefined;
       },
-      () => {
+      (says) => {
         close();
+        if (says) return void app.tell(says);
         session.say("审阅开始了。批注会边查边出来，可以先去读稿。");
       },
     );
@@ -349,7 +350,7 @@ export function StartBox(props: Props) {
                   type="checkbox"
                   checked={allowed}
                   disabled={locked}
-                  onChange={() => setAgreed(allowed ? undefined : resend)}
+                  onChange={() => allow(!allowed)}
                 />
                 我看过了，同意重发，可能多算一次钱
               </label>

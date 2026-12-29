@@ -28,7 +28,7 @@ import { useWhole } from "../versions/reading";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
 import { idOf, nameOf, OnlyThisTime } from "./routes";
-import { useSameLibrary } from "./starts";
+import { Blocked, jobOf, useAgreed, useSameLibrary, useStarts } from "./starts";
 import { TIERS } from "./words";
 
 interface Props {
@@ -99,6 +99,7 @@ export function ResendDialog({
   }, [whole]);
   const grown = first ? listed.filter((one) => !first.includes(one)).length : 0;
   const agreed = agreedTo === listed.join();
+  const before = useStarts().blocking(jobOf.resend(task.task));
   return (
     <Modal title="重发结果不明的请求？" onClose={onClose}>
       <p>{about(task)}</p>
@@ -133,6 +134,7 @@ export function ResendDialog({
         <p>另有 {whole.unreadable} 次的记录读不出来，这次不会重发它们。</p>
       )}
       {whole && sends.length === 0 && <p>现在没有要重发的了。</p>}
+      {before && <Blocked key={before.task} start={before} />}
       <div class="ai7-ask-acts">
         <button type="button" data-first onClick={onClose}>
           先不重发
@@ -140,7 +142,9 @@ export function ResendDialog({
         <button
           type="button"
           class="primary"
-          disabled={!online || sends.length === 0 || (grown > 0 && !agreed)}
+          disabled={
+            !online || !!before || sends.length === 0 || (grown > 0 && !agreed)
+          }
           onClick={() => onSure(listed)}
         >
           看过了，重发这 {sends.length} 次
@@ -361,6 +365,8 @@ export function FillDialog({
   } as const;
   const { value: preview, error } = useRead(op);
   const { same, why } = useSameLibrary();
+  const job = jobOf.review(task.manuscript);
+  const before = useStarts().blocking(job);
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
   const settings = useRead(settingsOp);
@@ -369,8 +375,6 @@ export function FillDialog({
   const named = settings.value && providers.value;
   const name = (route: Route) => nameOf(route, settings.value, providers.value);
   const [other, setOther] = useState<string>();
-  /** 勾“同意重发”时看着的是哪几次。清单变了就不算同意过。 */
-  const [agreedTo, setAgreedTo] = useState<string>();
   const [reread, setReread] = useState<Reread>();
   // 选的那一条后来没有了，就是没有选：照设置，框里也写着照设置。
   const picked = preview?.others.find((route) => idOf(route) === other);
@@ -378,7 +382,8 @@ export function FillDialog({
   const lacking = preview?.missing.length && !picked;
   const unknown = preview?.unknown ?? [];
   const listed = unknown.map(({ attempt }) => attempt).join();
-  const agreed = agreedTo === listed;
+  // 认的是看着的这几次，清单变了就不算同意过。
+  const [agreed, agree] = useAgreed(job, listed);
   // 这一次实际走的线路；走同一条的几档合成一行。
   const lines = new Map<string, string[]>();
   for (const { tier, route } of preview?.routes ?? []) {
@@ -476,11 +481,7 @@ export function FillDialog({
                 <input
                   type="checkbox"
                   checked={agreed}
-                  onChange={(event) =>
-                    setAgreedTo(
-                      event.currentTarget.checked ? listed : undefined,
-                    )
-                  }
+                  onChange={(event) => agree(event.currentTarget.checked)}
                 />{" "}
                 看过了，同意重发这 {unknown.length} 次
               </label>
@@ -488,6 +489,7 @@ export function FillDialog({
           )}
         </>
       )}
+      {before && <Blocked key={before.task} start={before} />}
       {why && <p role="alert">{why}</p>}
       <div class="ai7-ask-acts">
         <button type="button" onClick={onClose}>
@@ -499,6 +501,7 @@ export function FillDialog({
           data-first
           disabled={
             !online ||
+            !!before ||
             !preview ||
             !named ||
             !!unset ||

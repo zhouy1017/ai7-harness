@@ -12,7 +12,6 @@ import {
   howItWent,
   sameLibrary,
   stillUnknown,
-  taskNow,
   type Went,
   whyNot,
 } from "../tasks/check";
@@ -29,11 +28,11 @@ export interface Act {
   settled: number;
   /**
    * 从点下去起就占着，正忙着时不接新的：点两下只算一下，也不自己再点。办成了才叫 `done`。
-   * 要先等一等才能交的，`op` 给一个函数；它答空的就不交。
+   * 要先等一等才能交的，`op` 给一个函数；它答空的就不交。`says` 是换过书库以后才查到开始过的，照它说。
    */
   run(
     op: WriteOp | (() => Promise<WriteOp | undefined>),
-    done?: () => void,
+    done?: (says?: string) => void,
   ): void;
   /** 还在等、没有交出去的那一次不做了。交出去了的不受影响。 */
   abandon(): void;
@@ -41,8 +40,8 @@ export interface Act {
   check(): void;
   /** 编辑说不查了。办成没有，看任务本身。 */
   drop(): void;
-  /** 说不准的是不是开始审阅、补查：要花钱的，只有编辑认了才能不查。 */
-  costs(): boolean;
+  /** 说不准的是开始审阅、补查的那一次：要花钱的，只有编辑认了才能不查。别的返回空。 */
+  costs(): Start | undefined;
 }
 
 /** 写的是哪一样，见 `SureWriter` 的 `of`：同一样又写成了，早先那句“还不知道”就收走，别的不动。 */
@@ -65,7 +64,7 @@ const DOUBT =
 const told = (done: boolean, not: string): Went =>
   done ? { done } : { done, says: not };
 
-/** 没有等到回话的，读一下办成没有。只读，不再交一次。 */
+/** 没有等到回话的，读一下办成没有。只读，不再交一次。开始审阅、补查的见 `Start.look`。 */
 async function look(
   app: App,
   book: BookId,
@@ -73,11 +72,6 @@ async function look(
   library: number,
 ): Promise<Went> {
   switch (op.name) {
-    case "tasks.start":
-      return told(
-        !!(await taskNow(app, { book, task: op.params.task, library })),
-        NOT_STARTED,
-      );
     case "tasks.change": {
       const { task, change } = op.params;
       return howItWent(app, change, { book, task, library });
@@ -129,6 +123,7 @@ export function useAct(book: BookId): Act {
   };
   const checkNow = (): void => {
     const mine = turn.current;
+    if (mine?.start) return void mine.start.check();
     const { of, check } = asked.current!;
     // 查的这会儿说了不查，或者从别处已经查到了的，不算。
     const still = () => !!mine && turn.current === mine;
@@ -164,7 +159,12 @@ export function useAct(book: BookId): Act {
             release();
             return before.remind();
           }
-          mine.start = starts.begin(job, "审阅这本书", book, task);
+          const { request } = made.params;
+          const gaps =
+            request.kind === "review" && request.range.kind === "gaps";
+          const what = gaps ? "补查缺口" : "审阅这本书";
+          const title = app.session(book)?.book.value.info.title;
+          mine.start = starts.begin({ job, what, book, title }, task);
         }
         mine.sent = true;
         setState("sending");
@@ -172,6 +172,7 @@ export function useAct(book: BookId): Act {
         const of = thingOf(book, made);
         const library = libraryOf(app);
         const check = async () => {
+          if (mine.start) return mine.start.look();
           const went = await look(app, book, made, library);
           return () => {
             release();
@@ -213,13 +214,10 @@ export function useAct(book: BookId): Act {
             // 这一页放掉了，那一次也还占着：从别处照样能查。
             mine.start?.unanswered({
               doubt: DOUBT,
-              hush: () => {
-                sure.forget(of);
-                app.withdraw(doubted.current);
-              },
-              known: (started) => {
+              hush: () => sure.forget(of),
+              known: (started, says) => {
                 release();
-                if (started) done?.();
+                if (started) done?.(says);
                 else app.tell(NOT_STARTED);
               },
               dropped: release,
@@ -246,9 +244,11 @@ export function useAct(book: BookId): Act {
     },
     check: checkNow,
     drop() {
+      const start = turn.current?.start;
+      if (start) return start.drop();
       if (asked.current) sure.forget(asked.current.of);
       release();
     },
-    costs: () => !!turn.current?.start,
+    costs: () => turn.current?.start,
   };
 }

@@ -26,7 +26,7 @@ import type { Session } from "../manuscript/session";
 import { Drop, jobOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 import { useWhole } from "../versions/reading";
-import { useActions } from "./actions";
+import { type Lost, useActions } from "./actions";
 import type { Jump } from "./body";
 import { Chat } from "./chat";
 import {
@@ -185,14 +185,15 @@ export function Page({ session }: { session: Session }) {
     library: number;
   }>();
   const focus = useRef<"box" | "fields" | undefined>(undefined);
-  const unstarted = desk.unstarted(book).length;
+  const unstarted = desk.unstarted(book);
   // 有没开始写的，把框再摆出来。编辑正在打字、开着别的框的不打断：左栏写着，点“新建”就是它。
   useEffect(() => {
-    if (!unstarted || !shown || document.querySelector("dialog[open]")) return;
+    if (!unstarted.length || !shown || document.querySelector("dialog[open]"))
+      return;
     if (!document.activeElement?.matches("textarea, input")) {
       desk.openNew(book);
     }
-  }, [unstarted, shown]);
+  }, [unstarted.length, shown]);
   // 没有等到回话的，清单里看得出已经在写了，就不用编辑自己去查。
   const waiting = desk.pending(book);
   useEffect(() => {
@@ -304,7 +305,7 @@ export function Page({ session }: { session: Session }) {
     };
     const done = await actions.revise(
       where(target.id),
-      titleOf(target),
+      { title: titleOf(target), apart: called.get(target.id)?.apart ?? "" },
       target.at,
       how,
       asked === undefined ? name : `改：${asked}`,
@@ -341,10 +342,13 @@ export function Page({ session }: { session: Session }) {
     );
   };
 
-  /** 另写一篇，照编辑选好的写。没有开始成的，由 `back` 把选的和说的还回叫它的地方。 */
+  /**
+   * 另写一篇，照编辑选好的写。没有开始成的，由 `back` 把选的和说的还回叫它的地方；没有查清就不查了的也还，
+   * 见 `Lost`。
+   */
   const create = async (
     { wanted, asked }: Written,
-    back: () => void,
+    back: Lost,
     resend: AttemptId[] = [],
   ) => {
     const from = doc?.id;
@@ -356,7 +360,7 @@ export function Page({ session }: { session: Session }) {
       resend,
       back,
     );
-    if (!made) return back();
+    if (!made) return back(false);
     if (made === "unsure" || !idle(from)) return;
     // 光标在说话的框里的，跟到新的一篇那里。
     if (document.activeElement?.closest(".ai7-doc-chat")) focus.current = "box";
@@ -513,9 +517,11 @@ export function Page({ session }: { session: Session }) {
             新建
           </button>
         </header>
-        {unstarted > 0 && (
+        {unstarted.length > 0 && (
           <p role="status">
-            上回“新建”里填的没有开始写，还留着。点“新建”接着填。
+            {unstarted.some(({ unsure }) => unsure)
+              ? "“新建”里填的还留着。有没有开始没查清，可能已经开始写了；要再写，点“新建”接着填。"
+              : "上回“新建”里填的没有开始写，还留着。点“新建”接着填。"}
           </p>
         )}
         {waiting.map(({ start, words }) => (
@@ -524,7 +530,7 @@ export function Page({ session }: { session: Session }) {
             <button type="button" onClick={() => void start.check()}>
               查一下
             </button>
-            <Drop onDrop={() => start.drop()} />
+            <Drop start={start} />
           </p>
         ))}
         {list.error && <ReadFailed op={op} error={list.error} />}
@@ -670,7 +676,15 @@ export function Page({ session }: { session: Session }) {
           onLeave={() => desk.leaveNew(book)}
           onStart={(written, resend) => {
             desk.closeNew(book, true);
-            void create(written, () => desk.leave(book, written), resend);
+            void create(
+              written,
+              (dropped) =>
+                desk.leave(book, {
+                  ...written,
+                  unsure: creating.unsure || dropped,
+                }),
+              resend,
+            );
           }}
         />
       )}

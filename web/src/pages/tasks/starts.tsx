@@ -1,4 +1,5 @@
-// 叫 AI 开始一件事（`tasks.start`，要花钱）从交出去起就占着，有了结果才放开：同样的一件不能再交一次。
+// 叫 AI 开始一件事（`tasks.start`）、重发结果不明的那几次，都要花钱，从交出去起就占着，有了结果才放开：
+// 同样的一件不能再交一次。
 // 要不要拦只在这里定，各页的入口都照它。拦着的总有“查一下结果”；一直查不清的，编辑认了可能花两份钱，
 // 才能“不查了”。放在页面之外：收了提示、切页、换书再回来都一样。
 
@@ -12,8 +13,14 @@ import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import type { Notice } from "../../shell/nextStep";
 import { Store, useStore } from "../../shell/store";
-import { type Handed, stillUnknown, taskNow, whyNot } from "./check";
-import { libraryOf, replacedOf, swapping } from "./swaps";
+import {
+  type Handed,
+  startedNow,
+  stillUnknown,
+  type Went,
+  whyNot,
+} from "./check";
+import { libraryOf, swapping } from "./swaps";
 
 /** 哪一件事。写成一样的就是同样的一件，不管从哪一页叫的。 */
 export const jobOf = {
@@ -23,6 +30,8 @@ export const jobOf = {
   revise: (document: DocumentId) => `revise ${document}`,
   /** 审阅，补查也是。 */
   review: (manuscript: ManuscriptId) => `review ${manuscript}`,
+  /** 重发一个任务里结果不明的那几次。 */
+  resend: (task: TaskId) => `resend ${task}`,
 };
 
 /** 没有等到回话以后，交它的那一处怎么接着办。 */
@@ -31,31 +40,51 @@ interface Lost {
   doubt: string;
   /** 那一处自己说的“还不知道”收走，同一件事只留一条。 */
   hush: () => void;
-  /** 查清了，开始了没有。 */
-  known: (started: boolean) => void;
-  /** 编辑认了，不查了。 */
+  /**
+   * 查清了，做了没有。`says` 是另外怎么说：换过书库以后才查到开始过的，照它说，不说成刚刚开始；重发的
+   * 都有。
+   */
+  known: (done: boolean, says?: string) => void;
+  /** 编辑认了，不查了。那一次可能已经开始，不能说成没有开始。 */
   dropped?: () => void;
+}
+
+/** 要叫 AI 做的一件事。 */
+export interface Job {
+  /** 哪一件，见 `jobOf`。 */
+  job: string;
+  /** 叫 AI 做什么，接在“刚才叫 AI ”后面说。 */
+  what: string;
+  book: BookId;
+  /** 书名：任务页上各本书的摆在一起，要认得出是哪一本。 */
+  title: string | undefined;
+  /** 重发的怎么看办成没有，看不出来的抛错。没有给的是开始一个任务，看有没有那个任务。 */
+  went?: () => Promise<Went>;
 }
 
 /** 交出去的一次开始。 */
 export class Start implements Handed {
+  readonly job: string;
+  readonly book: BookId;
   readonly library: number;
-  /** 交的时候确定换过几次书库。 */
-  readonly replaced: number;
+  readonly #name: string;
+  readonly #what: string;
+  readonly #went: Job["went"];
   #lost: Lost | undefined;
   #notice: Notice | undefined;
 
   constructor(
     private readonly app: App,
     private readonly starts: Starts,
-    readonly job: string,
-    /** 叫 AI 做什么，接在“刚才叫 AI ”后面说。 */
-    private readonly what: string,
-    readonly book: BookId,
+    { job, what, book, title, went }: Job,
     readonly task: TaskId,
   ) {
+    this.job = job;
+    this.book = book;
     this.library = libraryOf(app);
-    this.replaced = replacedOf(app);
+    this.#name = title ? `《${title}》：` : "";
+    this.#what = what;
+    this.#went = went;
   }
 
   /** 没有等到回话，不知道开始了没有。不是的就还在等回话。 */
@@ -63,10 +92,23 @@ export class Start implements Handed {
     return !!this.#lost;
   }
 
-  /** 为什么拦着。 */
+  /** 为什么拦着。中间换过书库的，多半查不出来了，把可能花过钱说清楚。 */
   get words(): string {
-    const now = this.lost ? "有没有开始还没查清" : "还在等回话";
-    return `刚才叫 AI ${this.what}，${now}，先不能再来一次，免得做两遍、花两份钱。`;
+    if (this.lost && this.library !== libraryOf(this.app)) {
+      return `${this.#name}刚才叫 AI ${this.#what}，有没有${this.#did}还没查清，中间又换过书库。它可能已经发出去、花过钱，先不能再来一次。`;
+    }
+    const now = this.lost ? `有没有${this.#did}还没查清` : "还在等回话";
+    return `${this.#name}刚才叫 AI ${this.#what}，${now}，先不能再来一次，免得做两遍、花两份钱。`;
+  }
+
+  /** “不查了”以前问的。 */
+  get risk(): string {
+    const did = this.#did;
+    return `${this.#name}叫 AI ${this.#what}的那一次，不查了吗？它可能已经${did}了。不查了就能再来一次，要是它真的${did}了，会做两遍、花两份钱。`;
+  }
+
+  get #did(): string {
+    return this.#went ? "发出去" : "开始";
   }
 
   /** 有了结果，不占着了。说它的提示一起收走。 */
@@ -81,29 +123,41 @@ export class Start implements Handed {
     this.starts.changed();
   }
 
-  /** 查一下。只看，不会再开始一次。没有查出来的返回缘由。 */
+  /** 看一眼办成没有，返回接着怎么办。只看，不会再来一次。看不出来的抛错。 */
+  readonly look = async (): Promise<() => void> => {
+    const { done, says } = await (this.#went ?? this.#started)();
+    return () => {
+      // 看的这会儿，从别处已经查清了，或者说了不查。
+      if (!this.starts.has(this)) return;
+      this.over();
+      this.#lost!.known(done, says);
+    };
+  };
+
+  readonly #started = async (): Promise<Went> => {
+    const found = await startedNow(this.app, this);
+    if (!found?.says) return { done: !!found };
+    const says = `${this.#name}刚才叫 AI ${this.#what}，${found.says}`;
+    return { done: true, says };
+  };
+
+  /** 查一下。没有查出来的返回缘由，也摆成提示。 */
   readonly check = async (): Promise<string> => {
-    let started: boolean | undefined;
-    let why = "";
     try {
-      started = !!(await taskNow(this.app, this));
+      (await this.look())();
+      return "";
     } catch (caught) {
-      why = whyNot(caught);
-    }
-    // 查的这会儿，从别处已经查清了，或者说了不查。
-    if (!this.starts.has(this)) return "";
-    if (started === undefined) {
+      if (!this.starts.has(this)) return "";
+      const why = whyNot(caught);
       this.#ask(this.#lost!.doubt, why);
       return why;
     }
-    this.over();
-    this.#lost!.known(started);
-    return "";
   };
 
   /** 编辑认了可能花两份钱，不查了：放开。 */
   drop(): void {
     this.over();
+    this.starts.dropped(this.job);
     this.#lost?.dropped?.();
   }
 
@@ -131,18 +185,37 @@ export class Start implements Handed {
 export class Starts {
   readonly tick = new Store(0);
   #all: readonly Start[] = [];
+  /** 各件说过几次“不查了”。 */
+  readonly #drops = new Map<string, number>();
 
-  constructor(private readonly app: App) {}
+  constructor(private readonly app: App) {
+    // 换过书库，拦着的那几件的话跟着变。
+    let library = libraryOf(app);
+    const look = () => {
+      if (library === libraryOf(app)) return;
+      library = libraryOf(app);
+      this.changed();
+    };
+    app.operations.all.subscribe(look);
+    app.reopening.subscribe(look);
+  }
 
   /**
-   * 占着同样的一件的那一次，有它就不能再交。确定换过书库的不拦：那一次在原来的库里，这边没有。
-   * 换没换说不准的照样拦。
+   * 占着同样的一件的那一次，有它就不能再交。中间换过书库的也照样占着：在换上来的库里找不到它，不等于
+   * 没有发出去、没有花钱。
    */
   blocking(job: string): Start | undefined {
-    const replaced = replacedOf(this.app);
-    return this.#all.find(
-      (one) => one.job === job && one.replaced === replaced,
-    );
+    return this.#all.find((one) => one.job === job);
+  }
+
+  /** 这一件说过几次“不查了”。以前勾的“同意重发”，说过一次就不算了。 */
+  drops(job: string): number {
+    return this.#drops.get(job) ?? 0;
+  }
+
+  dropped(job: string): void {
+    this.#drops.set(job, this.drops(job) + 1);
+    this.changed();
   }
 
   /** 没有等到回话的几件。 */
@@ -151,8 +224,8 @@ export class Starts {
   }
 
   /** 这就交出去，占住。 */
-  begin(job: string, what: string, book: BookId, task: TaskId): Start {
-    const start = new Start(this.app, this, job, what, book, task);
+  begin(job: Job, task: TaskId): Start {
+    const start = new Start(this.app, this, job, task);
     this.#all = [...this.#all, start];
     this.changed();
     return start;
@@ -220,8 +293,21 @@ export function useStarts(): Starts {
   return starts;
 }
 
-/** “不查了”。先说清楚可能花两份钱，编辑认了才算。 */
-export function Drop({ onDrop }: { onDrop: () => void }) {
+/**
+ * 勾没勾“同意重发”。认的是看着的 `asked` 那几次；同样的一件又交过一笔、说了“不查了”的，哪怕还是那几次，
+ * 也要重新勾。
+ */
+export function useAgreed(
+  job: string,
+  asked: string,
+): [agreed: boolean, agree: (yes: boolean) => void] {
+  const now = `${useStarts().drops(job)} ${asked}`;
+  const [to, setTo] = useState<string>();
+  return [to === now, (yes) => setTo(yes ? now : undefined)];
+}
+
+/** “不查了”。先说清楚是哪一件、可能花两份钱，编辑认了才算。 */
+export function Drop({ start }: { start: Start }) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
@@ -232,8 +318,8 @@ export function Drop({ onDrop }: { onDrop: () => void }) {
   }
   return (
     <>
-      它可能已经开始了。不查了就能再来一次，要是它真的开始了，会做两遍、花两份钱。
-      <button type="button" onClick={onDrop}>
+      {start.risk}
+      <button type="button" onClick={() => start.drop()}>
         认了，不查了
       </button>
       <button type="button" onClick={() => setAsking(false)}>
@@ -255,7 +341,7 @@ export function Blocked({ start }: { start: Start }) {
           <button type="button" onClick={() => void start.check().then(setWhy)}>
             查一下
           </button>
-          <Drop onDrop={() => start.drop()} />
+          <Drop start={start} />
         </>
       )}
     </p>

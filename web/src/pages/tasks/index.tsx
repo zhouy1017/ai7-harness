@@ -14,8 +14,9 @@ import { ReadFailed } from "../../shell/pieces";
 import type { BookPage } from "../../shell/routes";
 import { useStore } from "../../shell/store";
 import { toFailure } from "../../transport/host";
+import { randomId } from "../../transport/id";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, taskNow, type Went, whyNot } from "./check";
+import { howItWent, whyNot } from "./check";
 import { Blocked, jobOf, useStarts } from "./starts";
 import { libraryOf } from "./swaps";
 import {
@@ -129,20 +130,38 @@ export function Page() {
     for (const [group] of GROUPS) app.cache.check(pageOf(group));
   };
 
-  /** 办一步。`one` 是在这个任务上改什么；没有的是照它另开一个（补查）。 */
-  const write = async (task: TaskSummary, op: WriteOp, one?: TaskChange) => {
+  /** 要花钱、没有查清以前不能再来一次的：补查、重发。别的不花第二份钱，不占。 */
+  const jobFor = (task: TaskSummary, op: WriteOp, one?: TaskChange) =>
+    op.name === "tasks.start"
+      ? jobOf.review(task.manuscript)
+      : one?.kind === "resend"
+        ? jobOf.resend(task.task)
+        : undefined;
+
+  /**
+   * 办一步。`one` 是在这个任务上改什么；没有的是照它另开一个（补查）。当场就交出去：编辑点下去时看着的是
+   * 哪个书库，交的就是哪个。同样的一步还没完、不能交的返回假。
+   */
+  const write = (task: TaskSummary, op: WriteOp, one?: TaskChange): boolean => {
+    if (acting.current.has(task.task)) return false;
+    const job = jobFor(task, op, one);
+    const before = job && starts.blocking(job);
+    if (before) {
+      before.remind();
+      return false;
+    }
+    void hand(task, op, one);
+    return true;
+  };
+
+  const hand = async (task: TaskSummary, op: WriteOp, one?: TaskChange) => {
     const id = task.task;
     const name = `《${task.book_title}》的“${task.title}”`;
-    if (acting.current.has(id)) return;
     // 这个任务上一步还挂着“查一下结果”的话收走它：接着点了别的，那一步就不用再查。别的任务的留着。
     const starting = op.name === "tasks.start";
-    const job = jobOf.review(task.manuscript);
-    if (starting) {
-      const before = starts.blocking(job);
-      if (before) return before.remind();
-    }
     const handed = { book: task.book, library: libraryOf(app) };
-    if (!starting) sure.forget(`task ${id}`);
+    const job = jobFor(task, op, one);
+    if (!job) sure.forget(`task ${id}`);
     acting.current.add(id);
     setBusy(new Set(acting.current));
     const index = GROUPS.map(([group]) =>
@@ -157,29 +176,27 @@ export function Page() {
     };
     /** 上一次没有查出来的缘由。 */
     let why = "";
-    const of = starting ? `start ${op.params.task}` : `task ${id}`;
-    const start = starting
-      ? starts.begin(
-          job,
-          `补查《${task.book_title}》`,
-          task.book,
-          op.params.task,
-        )
-      : undefined;
+    const went = () => howItWent(app, one!, { ...handed, task: id });
+    const start =
+      job === undefined
+        ? undefined
+        : starts.begin(
+            {
+              job,
+              what: starting
+                ? "补查没查到的"
+                : `重发“${task.title}”里结果不明的那几次`,
+              book: task.book,
+              title: task.book_title,
+              ...(!starting && { went }),
+            },
+            starting ? op.params.task : id,
+          );
+    // 补查、重发各有各的号：接着又点了什么，它们办成没有都还得查。
+    const of = start ? `${job} ${randomId()}` : `task ${id}`;
     const none = `${name}：查过了，补查没有开始。要补查就再点一次。`;
     const doubt = `${name}：还不知道刚才那一步办成了没有。点“查一下结果”，只去看，不会再办一次。`;
-    const look = async (): Promise<Went> => {
-      if (op.name !== "tasks.start") {
-        return howItWent(app, one!, { ...handed, task: id });
-      }
-      const started = await taskNow(app, { ...handed, task: op.params.task });
-      return {
-        done: !!started,
-        says: started ? STARTED : none,
-      };
-    };
     await sure.write(op, {
-      // 另开的那一个（补查）有自己的号：接着又点了什么，它开始了没有都还得查。
       of,
       done: () => {
         start?.over();
@@ -187,11 +204,11 @@ export function Page() {
       },
       check: async () => {
         try {
-          const { says } = await look();
+          if (start) return await start.look();
+          const { says } = await went();
           return () => {
-            start?.over();
             reread();
-            if (says) app.tell(starting ? says : `${name}：${says}`);
+            if (says) app.tell(`${name}：${says}`);
           };
         } catch (caught) {
           why = whyNot(caught);
@@ -225,9 +242,10 @@ export function Page() {
       start.unanswered({
         doubt,
         hush: () => sure.forget(of),
-        known: (started) => {
+        known: (done, says) => {
           reread();
-          app.tell(started ? STARTED : none);
+          if (starting) app.tell(says ?? (done ? STARTED : none));
+          else if (says) app.tell(`${name}：${says}`);
         },
       });
     }
@@ -286,14 +304,12 @@ export function Page() {
     }
   };
 
-  /** 框里点了确认：先收起框，提示和按钮才点得着。 */
-  const sureThen = (go: () => unknown) => {
+  /** 框里点了确认：当场交出去，交了才收起框。没有交的，框和里面选的都留着。 */
+  const sureThen = (go: () => boolean) => {
     const id = asking!.task.task;
+    if (!go()) return;
     setAsking(undefined);
-    requestAnimationFrame(() => {
-      cardOf(id)?.focus();
-      void go();
-    });
+    requestAnimationFrame(() => cardOf(id)?.focus());
   };
 
   const close = () => setAsking(undefined);
@@ -342,7 +358,12 @@ export function Page() {
                 read={one}
                 busy={settling || busy.has(one.task)}
                 offline={offline}
-                blocked={!!starts.blocking(jobOf.review(one.manuscript))}
+                blocked={(action) =>
+                  (action === "fill_gaps" &&
+                    !!starts.blocking(jobOf.review(one.manuscript))) ||
+                  (action === "resend" &&
+                    !!starts.blocking(jobOf.resend(one.task)))
+                }
                 open={open.has(one.task)}
                 onToggle={() =>
                   setOpen((now) => {

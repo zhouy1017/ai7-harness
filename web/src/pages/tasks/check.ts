@@ -27,6 +27,8 @@ export class CannotTell extends Error {}
 
 const SWAPPED =
   "中间恢复或者合并过备份，看不出那时的那一步办成了没有。先看看任务和发送明细，不要急着再点。";
+const GONE =
+  "中间恢复或者合并过备份，换过书库，现在的书库里没有这一次，它可能已经发出去、花过钱。";
 const LOST =
   "有几次外发的记录读不出来，看不出重发了没有。先看看发送明细，不要急着再点。";
 
@@ -93,13 +95,40 @@ export async function taskNow(
     sameLibrary(app, library);
     return read!.value;
   } catch (caught) {
-    if (caught instanceof CannotTell) throw caught;
-    const { error } = toFailure(caught);
-    const none = error.code === "NOT_FOUND" && error.reason.kind === "task";
-    if (!none) throw caught;
+    if (caught instanceof CannotTell || !isMissing(caught)) throw caught;
     sameLibrary(app, library);
     return undefined;
   }
+}
+
+/**
+ * 交出去的那次开始，查到了没有。查到了就是开始了，`says` 是换过书库的另外怎么说：恢复回来的可能早就停下了，
+ * 照查到的样子说。没有换过书库、又说准了没有这个任务，才算没有开始，返回空。别的都看不出来，抛出来：
+ * 换过书库的，没有它不等于没有开始。
+ */
+export async function startedNow(
+  app: App,
+  { book, task, library }: Handed,
+): Promise<{ says?: string } | undefined> {
+  let now: TaskDetail | undefined;
+  try {
+    const params = { book, task };
+    now = (await app.client.read({ name: "tasks.one", params }))!.value;
+  } catch (caught) {
+    if (!isMissing(caught)) throw caught;
+  }
+  if (swapping(app)) throw new CannotTell(SWAPPED);
+  if (library === libraryOf(app)) return now && {};
+  if (!now) throw new CannotTell(GONE);
+  return {
+    says: `查到它开始过。中间恢复或者合并过备份，它现在是“${stateWords(now.summary)}”，到任务页去看。`,
+  };
+}
+
+/** 说准了没有这个任务。别的没读成，看不出有没有。 */
+function isMissing(caught: unknown): boolean {
+  const { code, reason } = toFailure(caught).error;
+  return code === "NOT_FOUND" && reason.kind === "task";
 }
 
 /** 那几次结果不明的外发，还有没有等着处理的。 */

@@ -21,7 +21,7 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { epochOf } from "../knowledge/form";
 import { useSureWrite } from "../library/sureWrite";
-import { howItWent, sameLibrary, taskNow, whyNot } from "../tasks/check";
+import { howItWent, sameLibrary, whyNot } from "../tasks/check";
 import { jobOf, movedSince, startsOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
@@ -38,6 +38,12 @@ const SWAPPED =
 
 const START_DOUBT =
   "还不知道 AI 开始了没有。点“查一下结果”，只去看，不会再开始一次；没有查清以前不要重复说。";
+
+/**
+ * 没有等到回话的那一次，后来不占着了、也没有查到开始：填的、说的还给编辑。`dropped` 是没有查清、编辑说了
+ * 不查，那一次可能已经开始；假的是查清了，没有开始。
+ */
+export type Lost = (dropped: boolean) => void;
 
 /** 读到现在这一刻以后，换过服务进程。 */
 class Swapped extends Error {}
@@ -121,7 +127,8 @@ export function useActions() {
    * `later` 或者 `lost`。
    *
    * `of` 是写的哪一样，`check` 只读一下现在的样子：做成了返回真，没有做成返回怎么说；看不出来的抛错，
-   * 缘由跟着“还不知道”一起摆出来，还能再查。交出去以后换过书库的，一律看不出来。
+   * 缘由跟着“还不知道”一起摆出来，还能再查。交出去以后换过书库的，一律看不出来。返回函数的，自己认过
+   * 换没换库，接着就照它办。
    */
   const written = async (
     op: Parameters<typeof sure.write>[0],
@@ -134,7 +141,7 @@ export function useActions() {
       unsure,
     }: {
       of: string;
-      check: () => Promise<true | string>;
+      check: () => Promise<true | string | (() => void)>;
       later?: () => void;
       lost?: (why: string) => void;
       doubt: string;
@@ -156,6 +163,7 @@ export function useActions() {
       check: async () => {
         try {
           const found = await check();
+          if (typeof found === "function") return found;
           sameLibrary(app, library, RESTORED);
           return () => (found === true ? later() : lost(found));
         } catch (caught) {
@@ -238,7 +246,7 @@ export function useActions() {
   /**
    * 开始一个任务。开始了的，在 `rails` 各篇的右栏里留一张卡；说不准的，在头一篇里说，左栏里也一直写着
    * `asked` 是什么：上面的提示收走了，照样查得了。`again` 是查到没有开始时，接着怎么办。`job` 是哪一件
-   * 事，`what` 是叫它做什么，都见 `tasks/starts.tsx`；占没占着由调用的地方先看过。
+   * 事，`what` 是叫它做什么，都见 `tasks/starts.tsx`；占没占着由调用的地方先看过。`lost` 见 `Lost`。
    */
   const start = async (
     { book, manuscript }: Omit<Where, "document">,
@@ -258,7 +266,7 @@ export function useActions() {
     },
     rails: DocumentId[],
     resend: AttemptId[],
-    lost: () => void,
+    lost: Lost,
   ): Promise<true | "unsure"> => {
     const task = randomId<TaskId>();
     const params = { task, manuscript, request, routes: [], resend };
@@ -267,28 +275,23 @@ export function useActions() {
     };
     // 一次一个号：连着说了两遍的，后一遍开始了，前一遍有没有开始还得查。
     const of = `start ${task}`;
-    const mine = startsOf(app).begin(job, what, book, task);
+    const title = app.session(book)?.book.value.info.title;
+    const mine = startsOf(app).begin({ job, what, book, title }, task);
     const none = `查过了，没有开始。${again}`;
     const over = () => {
       mine.over();
       desk.settled(book, mine);
     };
-    const later = () => {
-      over();
-      tell(`查到开始了。${said}`);
-    };
-    const missed = (why: string) => {
+    const missed = (why: string, dropped: boolean) => {
       over();
       refuse(why, rails[0]);
-      lost();
+      lost(dropped);
     };
     const done = await written(
       { name: "tasks.start", params },
       {
         of,
-        check: async () => !!(await taskNow(app, mine)) || none,
-        later,
-        lost: missed,
+        check: () => mine.look(),
         doubt: START_DOUBT,
         unsure:
           "有没有开始还说不准。左边写着是哪一件，点“查一下”；没有查清以前不要重复说。",
@@ -306,8 +309,14 @@ export function useActions() {
     mine.unanswered({
       doubt: START_DOUBT,
       hush: () => sure.forget(of),
-      known: (started) => (started ? later() : missed(none)),
-      dropped: () => missed(`没有查清就不查了，那一次可能已经开始了。${again}`),
+      known: (started, says) => {
+        if (!started) return missed(none, false);
+        over();
+        tell(says ?? `查到开始了。${said}`);
+        if (says) app.tell(says);
+      },
+      dropped: () =>
+        missed(`没有查清就不查了，那一次可能已经开始了。${again}`, true),
     });
     desk.waitFor(book, { start: mine, words: asked });
     if (rails[0]) {
@@ -324,18 +333,19 @@ export function useActions() {
    * 改、刚存上的，算他看见的。
    * `library` 是编辑看见它的时候是第几个书库：换过的，同一篇、同一个版号也可能是别的字。
    * 有没存成版的手改，先存成一版（FR-DOC-068），再照那一版开始；写完另出一版，原来的都不动。
-   * 返回开始了没有；说不准的返回 `"unsure"`，后来查到没有开始再叫 `lost`；
+   * `apart` 是有重名的那几篇怎么分得开，见 `callAll`。
+   * 返回开始了没有；说不准的返回 `"unsure"`，后来不占着了、没有开始再叫 `lost`；
    * 以前发过、要编辑同意重发的，返回这时那一篇到了哪一版：手改可能刚存成一版，再问、再开始都照它。
    */
   const revise = async (
     where: Where,
-    title: string,
+    { title, apart }: { title: string; apart: string },
     at: DocumentAt,
     how: Revision,
     what: string,
     library: number,
     resend: AttemptId[],
-    lost: () => void,
+    lost: Lost,
   ): Promise<boolean | "unsure" | { resend: DocumentAt }> => {
     const { manuscript, document } = where;
     const job = jobOf.revise(document);
@@ -428,7 +438,13 @@ export function useActions() {
         return await start(
           where,
           request,
-          { said, asked, again, job, what: `改“${title}”` },
+          {
+            said,
+            asked,
+            again,
+            job,
+            what: `改“${title}”${apart && `（${apart}）`}`,
+          },
           [document],
           resend,
           lost,
@@ -449,7 +465,7 @@ export function useActions() {
 
   /**
    * 新写一篇，不动已有的。开始了返回它的号，没有开始的返回假；说不准的返回 `"unsure"`，
-   * 后来查到没有开始再叫 `lost`。
+   * 后来不占着了、没有开始再叫 `lost`。
    * `from` 是编辑在哪一篇旁边叫的：成没成、说不说得准，都在那里说；新的那一篇里也留一份。
    */
   const create = async (
@@ -458,7 +474,7 @@ export function useActions() {
     asked: string | null,
     from: DocumentId | undefined,
     resend: AttemptId[],
-    lost: () => void,
+    lost: Lost,
   ): Promise<DocumentId | "unsure" | false> => {
     const job = jobOf.write(where.book, wanted.what);
     if (blocked(job, from)) return false;

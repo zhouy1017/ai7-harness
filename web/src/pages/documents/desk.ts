@@ -24,6 +24,8 @@ export interface Wanted {
 export interface Written {
   wanted: Wanted;
   asked: string;
+  /** 照它叫写过，有没有开始没有查清就不查了：可能已经开始，不能说成没有开始。 */
+  unsure?: boolean;
 }
 
 const FIRST: Written = {
@@ -31,7 +33,7 @@ const FIRST: Written = {
   asked: "",
 };
 
-/** “新建”那个框里正填着的。`again` 是上回没有开始写的，又摆出来的。 */
+/** “新建”那个框里正填着的。`again` 是上回留着的，又摆出来的。 */
 export interface Filling extends Written {
   again: boolean;
 }
@@ -247,8 +249,8 @@ export class Desk {
   leaveNew(book: BookId): void {
     const { value } = this.creating(book);
     if (!value) return;
-    const { wanted, asked } = value;
-    if (!isBlank(value)) this.leave(book, { wanted, asked });
+    const { again: _, ...written } = value;
+    if (!isBlank(value) || written.unsure) this.leave(book, written);
     this.closeNew(book, true);
   }
 
@@ -257,7 +259,9 @@ export class Desk {
     if (!one) {
       const route = { page: "documents", book } as const;
       one = new Held<readonly Written[]>(this.app, { route }, (all) => [
-        "“新建”文档里填好、没有开始写的",
+        all.some(({ unsure }) => unsure)
+          ? "“新建”文档里填好、还留着的"
+          : "“新建”文档里填好、没有开始写的",
         all,
       ]);
       this.#unstarted.set(book, one);
@@ -269,7 +273,7 @@ export class Desk {
     return this.#unstartedOf(book).value ?? [];
   }
 
-  /** “新建”没有开始成，或者填到一半离开了这一页：照填的留着。 */
+  /** “新建”没有开始成、没有查清就不查了，或者填到一半离开了这一页：照填的留着。 */
   leave(book: BookId, written: Written): void {
     this.#unstartedOf(book).set([...this.unstarted(book), written]);
     this.#changed();
