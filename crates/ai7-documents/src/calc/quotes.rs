@@ -18,10 +18,49 @@ pub struct Filled {
     pub unverified: Vec<String>,
     /// 短引号也可能是概念名，交给编辑看一眼。
     pub review: Vec<String>,
+    /// 原答复的字节位置，填完占位后不能再用词面反查。
+    pub(crate) review_at: Vec<usize>,
+    pub(crate) dropped_at: Option<usize>,
+    pub(crate) unverified_at: Option<usize>,
 }
 
 /// 【初值】概念短语最长字数，带句末标点的仍按引文核对。
 const CONCEPT_LENGTH: usize = 8;
+/// 【初值】引出原话的词。其后的短引号也要当引文核对。
+const SPEECH: &[&str] = &[
+    "说",
+    "道",
+    "问",
+    "答",
+    "喊",
+    "写道",
+    "写",
+    "回答",
+    "表示",
+    "叫",
+    "讲",
+    "称",
+    "说过",
+    "说道",
+    "问道",
+    "喊道",
+    "补充",
+    "指出",
+    "感叹",
+    "嚷",
+    "告诉我",
+];
+
+fn concept(before: &str, said: &str) -> bool {
+    let prefix = before.trim_end_matches(|c: char| {
+        closing(c).is_some() || c.is_whitespace() || matches!(c, ':' | '：' | ',' | '，')
+    });
+    said.chars().count() <= CONCEPT_LENGTH
+        && said
+            .chars()
+            .all(|c| c.is_alphanumeric() || c.is_whitespace())
+        && !SPEECH.iter().any(|word| prefix.ends_with(word))
+}
 
 /// 原话在核对稿里的记号。用私用区的字，模型写的里面先去掉。
 const MARK: char = '\u{E000}';
@@ -224,7 +263,15 @@ fn placeholder(text: &str, before: &str, follows: bool) -> Option<usize> {
     if text.starts_with(of_id) && !before.ends_with(of_id) {
         let at = leading(text, of_id);
         let id = &text[..at];
-        if id.matches('-').count() >= 2
+        let date = id.len() == 10
+            && id.as_bytes()[4] == b'-'
+            && id.as_bytes()[7] == b'-'
+            && id
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit());
+        if !date
+            && id.matches('-').count() >= 2
             && id.rsplit('-').next().is_some_and(|last| last.len() < 12)
             && id.split('-').all(|group| !group.is_empty())
             && let Some(n) = broken_span(&text[at..])
@@ -457,15 +504,29 @@ fn quoted_spans(text: &str) -> Vec<&str> {
 
 /// 把 `draft` 里的占位换成 `source` 里的原话，对不上的和写坏的拿掉，再核一遍剩下带引号的话。
 pub fn fill(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
-    fill_impl(draft, source, false)
+    fill_impl(draft, source, Policy::Legacy)
 }
 
 /// 模型交稿时只许用占位。旧稿核对仍可用 fill 检查已写出的直接引文。
 pub(crate) fn placeholders(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
-    fill_impl(draft, source, true)
+    fill_impl(draft, source, Policy::Model)
 }
 
-fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) -> Filled {
+pub(crate) fn assembled(draft: &str, source: &BTreeMap<ParagraphId, String>) -> Filled {
+    fill_impl(draft, source, Policy::Assembled)
+}
+
+enum Policy {
+    Legacy,
+    Model,
+    Assembled,
+}
+
+fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy) -> Filled {
+    let mut original = Vec::new();
+    let mut dropped_at = None;
+    let mut unverified_at = None;
+    let mut review_at = Vec::new();
     let draft = draft.replace(MARK, "");
     let mut text = String::new();
     // 和 `text` 一样，只是原话处换成记号。
@@ -484,9 +545,11 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
         let Some(length) = placeholder(rest, before, follows) else {
             text.push(one);
             marked.push(one);
+            original.resize(marked.len(), at);
             at += one.len_utf8();
             continue;
         };
+        let token_start = at;
         let token = &rest[..length];
         at += length;
         passed = at;
@@ -495,15 +558,18 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
             Some(found) => {
                 text.push_str(&found.quote);
                 marked.push(MARK);
+                original.resize(marked.len(), token_start);
                 quotes.push(found);
                 last = Some((token, text.len()));
             }
             None => {
                 dropped += 1;
+                dropped_at.get_or_insert(token_start);
                 // 原来包着它的那对引号一起走。看核对稿：末尾是记号的，前面是填进去的原话，不许动。
                 if let Some(close) = wrapper(&marked, &draft[at..]) {
                     text.pop();
                     marked.pop();
+                    original.truncate(marked.len());
                     at += close.len_utf8();
                 }
             }
@@ -529,14 +595,13 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
-        if strict
-            && said.chars().count() <= CONCEPT_LENGTH
-            && !said.contains(['。', '！', '？', '…', '!', '?', '.'])
-        {
+        if !matches!(policy, Policy::Legacy) && concept(&marked[..start], &said) {
             if !known {
+                review_at.push(original[start]);
                 review.push(said);
             }
-        } else if strict || !known {
+        } else if matches!(policy, Policy::Model) || !known {
+            unverified_at.get_or_insert(original[start]);
             unverified.push(said);
         }
     }
@@ -546,5 +611,8 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, strict: bool) 
         dropped,
         unverified,
         review,
+        review_at,
+        dropped_at,
+        unverified_at,
     }
 }

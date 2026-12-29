@@ -1700,6 +1700,16 @@ fn review_author_does_not_receive_evidence() {
     assert!(data.get("previous_evidence").is_none() && data.get("current_evidence").is_none());
     assert!(data.to_string().contains("文学品质"));
     assert!(!data.to_string().contains("评语"));
+    assert!(data.get("total").is_none() && data.get("risks").is_none());
+    let internal = super::writing_material(super::WritingInput {
+        directions: "写法",
+        channel: Channel::Internal,
+        read_through: true,
+        materials: &[],
+        current: Some(&score),
+        findings: &[],
+    });
+    assert!(internal["risks"].is_array() && internal["total"].is_number());
 }
 
 #[test]
@@ -1709,6 +1719,10 @@ fn review_id_fragments_with_short_last_group_do_not_survive() {
     assert_eq!(result.dropped, 1);
     let result = calc::fill("20261228：S1线", &Default::default());
     assert_eq!(result.text, "20261228：S1线");
+    assert_eq!(
+        calc::fill("2026-12-28：S1线", &Default::default()).text,
+        "2026-12-28：S1线"
+    );
 }
 
 #[test]
@@ -1805,7 +1819,7 @@ fn review_round_trip_dependencies_comments_conclusion_and_origins() {
         let mut r = revise();
         r.items[0].evidence[0].says = "可以叫作“转折”。".into();
         assert!(
-            matches!(run(w,&first,&doc,rate(r))?,Published::Written{notices,..} if notices.iter().any(|n|n.reason.contains("看一眼")))
+            matches!(run(w,&first,&doc,rate(r))?,Published::Written{internal_notices,..} if internal_notices.iter().any(|n|n.reason.contains("看一眼")))
         );
         let id = versions(w, d)?[0].id;
         let before = super::read_score(w, id)?.unwrap();
@@ -1832,7 +1846,7 @@ fn review_round_trip_dependencies_comments_conclusion_and_origins() {
         let mut reply = draft(name, "改后");
         reply.draft.body.sections[1].blocks.clear();
         reply.comments = vec![
-            (item.clone(), "新评语".into()),
+            (method.items[0].name.clone(), "新评语".into()),
             (method.items[1].key.clone(), "不能带入".into()),
         ];
         let next = super::rewrite_comments(&old, &before.relies, &before, &now, reply);
@@ -2167,4 +2181,436 @@ fn third_unanswered_facts_and_partial_people_do_not_pass_exit() {
         assert!(!allowed(w, id, Channel::External)?);
         Ok(())
     })
+}
+
+#[test]
+fn third_publication_checks_every_structured_quote() {
+    use ai7_protocol::{ops::documents::EntryDetail, work::standard::Quoted};
+    let real = "确实在原稿里的这句话";
+    let fake = "伪造出来的一句长引文";
+    let p = shown(real);
+    let at = p
+        .place(ai7_text::TextRange::new(0, ai7_text::utf16_len(real)))
+        .unwrap();
+    for channel in [Channel::External, Channel::Internal] {
+        scenario(|w, b, d, t| {
+            let key = order(w, d, t, "one", 0, "running")?;
+            let first = begin(
+                w,
+                b,
+                t,
+                &key,
+                d,
+                Goal::New {
+                    kind: DocumentKind::Press,
+                    channel,
+                    audience: None,
+                },
+                1,
+            )?;
+            let made = super::Made {
+                manuscript: Some((ai7_protocol::ids::RoundId::random(), VersionId::random())),
+                used: &MadeWith {
+                    task: t,
+                    skills: vec![],
+                    model: "replay".into(),
+                    method: None,
+                },
+            };
+            let facts = [check::Answer {
+                at: check::SentenceAt {
+                    passage: 1,
+                    sentence: 0,
+                },
+                said: "支持",
+            }];
+            let run = |w: &mut Write<'_>, doc: &super::PreparedDraft| {
+                super::publish(
+                    w,
+                    &first,
+                    super::Delivery {
+                        prepared: doc,
+                        context: check::Article {
+                            sources: Some(check::Sources {
+                                grounds: &[],
+                                claims: &[],
+                                answers: Some(&facts),
+                            }),
+                            secrets: Some(check::Secrets {
+                                list: &[],
+                                chapters: &[],
+                            }),
+                            ..context()
+                        },
+                        spoiler_answers: &[],
+                        rating: super::Rating::Keep,
+                        made: &made,
+                    },
+                    2,
+                )
+            };
+            let quoted = |s: &str| Quoted {
+                quote: s.into(),
+                at,
+            };
+            let item = |text: &str, s: &str| Block::Item {
+                text: text.into(),
+                finding: FindingId::random(),
+                seen: Some(quoted(s)),
+            };
+            let structured = |block: Block, s: &str| {
+                let mut doc = draft("结构稿");
+                doc.body.sections[0].blocks = vec![block];
+                doc.body.sections[0].entry = Some(EntryDetail {
+                    seen: vec![quoted(s)],
+                    ..Default::default()
+                });
+                super::PreparedDraft::structured(doc, std::slice::from_ref(&p), true)
+            };
+            let bad = format!("“{fake}”");
+            for doc in [
+                structured(Block::Paragraph { text: bad.clone() }, real),
+                structured(
+                    Block::List {
+                        items: vec![bad.clone()],
+                    },
+                    real,
+                ),
+                structured(
+                    Block::Table {
+                        columns: vec![bad.clone()],
+                        rows: vec![],
+                    },
+                    real,
+                ),
+                structured(item(&bad, real), real),
+                structured(item("判断", fake), real),
+                structured(item("判断", real), fake),
+            ] {
+                assert!(matches!(run(w, &doc)?, super::Published::RewriteNeeded(_)));
+                assert!(versions(w, d)?.is_empty());
+            }
+            let good = structured(
+                Block::Paragraph {
+                    text: format!("“{real}”"),
+                },
+                real,
+            );
+            assert!(matches!(run(w, &good)?, super::Published::Written { .. }));
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn third_concepts_and_direct_speech_are_distinct_and_located() {
+    for line in [
+        "他说“我亲手，”又说“杀了他”。",
+        "她写道：‘归乡’。",
+        "他问，“转折”",
+        "“三个，四个”",
+    ] {
+        assert_eq!(prepared(&[("a", line)]).retry_sections(), ["a"]);
+    }
+    let doc = prepared(&[("a", "归乡。并列“修改后再议”“归乡”“转折”。")]);
+    assert!(doc.retry_sections().is_empty());
+    assert_eq!(doc.notices().len(), 3);
+    assert!(doc.notices().iter().all(|n| n.sentence.starts_with("并列")));
+    let p = shown("证据。");
+    let answer = super::DraftReply {
+        title: "标题".into(),
+        comments: vec![],
+        sections: vec![super::DraftSection {
+            key: "a".into(),
+            title: None,
+            relies: None,
+            paragraphs: vec![format!(
+                "前句{{{{quote:{}:s1}}}}。后句{{{{quote:{}:s9}}}}。",
+                p.paragraph(),
+                p.paragraph()
+            )],
+        }],
+    };
+    let doc = super::prepare_draft(answer, &[p], true);
+    assert!(doc.notices()[0].sentence.starts_with("后句"));
+}
+
+#[test]
+fn third_structured_findings_and_new_findings() {
+    let ids = [FindingId::random(), FindingId::random()];
+    let mut old = prepared(&[("a", "旧节"), ("b", "重复")]).draft;
+    for s in &mut old.body.sections {
+        s.entry.as_mut().unwrap().findings = vec![ids[0]];
+    }
+    assert!(
+        !super::PreparedDraft::structured(old.clone(), &[], true)
+            .retry_sections()
+            .is_empty()
+    );
+    old.body.sections.pop();
+    let mut answer = prepared(&[("c", "新增")]);
+    answer.draft.body.sections[0]
+        .entry
+        .as_mut()
+        .unwrap()
+        .findings = vec![ids[1]];
+    let next = super::revise(&old, &[], &[("a".into(), calc::Update::Withdraw)], answer);
+    let mut actual: Vec<_> = next
+        .prepared
+        .draft()
+        .body
+        .sections
+        .iter()
+        .flat_map(|s| &s.entry)
+        .flat_map(|e| &e.findings)
+        .copied()
+        .collect();
+    let mut expected = ids;
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn third_conclusion_only_change_rewrites_explicit_conclusion() {
+    let method = Method::builtin();
+    let mut before = calc::score(&method, &Default::default(), None);
+    before.sheet.conclusion = Some(Conclusion::Recommend);
+    let mut now = before.clone();
+    now.sheet.conclusion = Some(Conclusion::ReviseFirst);
+    let old = prepared(&[("a", "推荐本书出版。"), ("b", "建议出版社核对地名。")]);
+    assert_eq!(
+        super::comment_sections(
+            old.draft(),
+            &old.relies,
+            &calc::changed(&before.sheet, &now.sheet),
+            &now
+        ),
+        ["a".into()].into()
+    );
+    let next = super::rewrite_comments(
+        &old.draft,
+        &old.relies,
+        &before,
+        &now,
+        prepared(&[("a", "修改后再议。")]),
+    );
+    assert!(next.retry_sections().is_empty());
+    assert!(next.draft.body.sections[0] != old.draft.body.sections[0]);
+    assert!(next.draft.body.sections[1] == old.draft.body.sections[1]);
+}
+
+#[test]
+fn third_author_retry_never_includes_scoring_text() {
+    scenario(|w, b, d, t| {
+        let key = order(w, d, t, "one", 0, "running")?;
+        let first = begin(
+            w,
+            b,
+            t,
+            &key,
+            d,
+            Goal::New {
+                kind: DocumentKind::AuthorReport,
+                channel: Channel::Author,
+                audience: None,
+            },
+            1,
+        )?;
+        let method = Method::builtin();
+        let p = [shown("样段。")];
+        let made = super::Made {
+            manuscript: None,
+            used: &MadeWith {
+                task: t,
+                skills: vec![],
+                model: "replay".into(),
+                method: None,
+            },
+        };
+        let run = |w: &mut Write<'_>, doc: &super::PreparedDraft, r| {
+            super::publish(
+                w,
+                &first,
+                super::Delivery {
+                    prepared: doc,
+                    context: context(),
+                    spoiler_answers: &[],
+                    made: &made,
+                    rating: super::Rating::Rate {
+                        method: &method,
+                        reply: r,
+                        paragraphs: &p,
+                        stale: &Default::default(),
+                    },
+                },
+                2,
+            )
+        };
+        let answer = || {
+            let mut r = grade(&method, &p[0], false);
+            r.items[0].evidence[0].says = "内部扣分“转折”。".into();
+            r
+        };
+        let bad = prepared(&[("a", "不推荐。")]);
+        let super::Published::RewriteNeeded(notes) = run(w, &bad, answer())? else {
+            panic!()
+        };
+        assert!(!notes.iter().any(|n| n.sentence.contains("内部扣分")));
+        let good = prepared(&[("a", "推荐出版。")]);
+        let mut r = answer();
+        r.items[0].comment = "前句。评语中“找不到的伪造长引文”。".into();
+        r.risks[0].note = "前句。风险中“找不到的伪造长引文”。".into();
+        let super::Published::ScoreCorrection(notes) = run(w, &good, r)? else {
+            panic!()
+        };
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.section == method.items[0].key && n.sentence.starts_with("评语中"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.section == method.risks[0].key && n.sentence.starts_with("风险中"))
+        );
+        let mut r = answer();
+        r.items[0].comment = "评语中“转折”。".into();
+        r.risks[0].note = "风险中“转折”。".into();
+        assert!(matches!(
+            run(w, &good, r)?,
+            super::Published::Written { .. }
+        ));
+        let saved = super::read_checks(w, versions(w, d)?[0].id)?.unwrap();
+        assert!(
+            !saved
+                .notices
+                .iter()
+                .any(|n| n.sentence.contains("内部扣分"))
+        );
+        assert!(saved.notices.iter().any(|n| n.reason.contains("没有列明")));
+        for label in ["内部扣分", "评语中", "风险中"] {
+            assert!(
+                saved
+                    .internal_notices
+                    .iter()
+                    .any(|n| n.sentence.contains(label))
+            );
+        }
+        assert!(saved.lines.iter().any(|s| s.contains("意思没有查")));
+        Ok(())
+    })
+}
+
+#[test]
+fn third_seen_and_merged_passages_block_spoilers() {
+    use ai7_protocol::{
+        ids::ChapterId,
+        work::{archive::Reveal, standard::Quoted},
+    };
+    let chapter = ChapterId::random();
+    let reveal = Reveal {
+        secret: "结局".into(),
+        chapter,
+        at: None,
+    };
+    let names = [check::Person { names: &["林明"] }];
+    let secrets = [check::Secret {
+        reveal: &reveal,
+        who: &names,
+        outcome: check::Outcome::Is,
+        words: &["凶手"],
+        told_in: &[],
+    }];
+    let cx = check::Article {
+        channel: Channel::External,
+        people: &names,
+        secrets: Some(check::Secrets {
+            list: &secrets,
+            chapters: &[chapter],
+        }),
+        sources: Some(check::Sources {
+            grounds: &[],
+            claims: &[],
+            answers: Some(&[]),
+        }),
+        ..context()
+    };
+    let p = shown("林明是凶手。");
+    let q = Quoted {
+        at: p
+            .place(ai7_text::TextRange::new(0, ai7_text::utf16_len(p.text())))
+            .unwrap(),
+        quote: p.text().into(),
+    };
+    let old = prepared(&[("a", "引介")]);
+    let checked = super::screen_draft(old.draft(), cx);
+    let id = super::spoiler_questions(old.draft(), cx, &checked)[0]
+        .id
+        .clone();
+    for kind in 0..3 {
+        let mut body = old.draft.clone();
+        let section = &mut body.body.sections[0];
+        let entry = section.entry.as_mut().unwrap();
+        match kind {
+            0 => {
+                section.blocks = vec![Block::Item {
+                    finding: FindingId::random(),
+                    text: "引介".into(),
+                    seen: Some(q.clone()),
+                }]
+            }
+            1 => entry.seen.push(q.clone()),
+            _ => entry
+                .merged
+                .push(prepared(&[("b", p.text())]).draft.body.sections.remove(0)),
+        }
+        let doc = super::PreparedDraft::structured(body, std::slice::from_ref(&p), true);
+        let checked = super::screen_draft(doc.draft(), cx);
+        assert_ne!(
+            id,
+            super::spoiler_questions(doc.draft(), cx, &checked)[0].id
+        );
+        scenario(|w, b, d, t| {
+            let key = order(w, d, t, "one", 0, "running")?;
+            let first = begin(
+                w,
+                b,
+                t,
+                &key,
+                d,
+                Goal::New {
+                    kind: DocumentKind::Press,
+                    channel: Channel::External,
+                    audience: None,
+                },
+                1,
+            )?;
+            let made = super::Made {
+                manuscript: Some((ai7_protocol::ids::RoundId::random(), VersionId::random())),
+                used: &MadeWith {
+                    task: t,
+                    skills: vec![],
+                    model: "replay".into(),
+                    method: None,
+                },
+            };
+            assert!(matches!(
+                super::publish(
+                    w,
+                    &first,
+                    super::Delivery {
+                        prepared: &doc,
+                        context: cx,
+                        spoiler_answers: &[],
+                        rating: super::Rating::Keep,
+                        made: &made
+                    },
+                    2
+                )?,
+                super::Published::Blocked(_)
+            ));
+            Ok(())
+        })
+    }
 }

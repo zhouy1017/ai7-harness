@@ -77,7 +77,7 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
             grade
         })
         .collect();
-    json!({
+    let mut material = json!({
         "directions": input.directions,
         "channel": input.channel,
         "read_through": input.read_through,
@@ -85,7 +85,14 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
         "grades":grades,
         "conclusion":input.current.filter(|_|report).and_then(|s|s.sheet.conclusion),
         "findings":if report {input.findings}else{&[]},
-    })
+    });
+    if input.channel == Channel::Internal
+        && let Some(score) = input.current
+    {
+        material["risks"] = json!(score.sheet.risks);
+        material["total"] = json!(score.sheet.total);
+    }
+    material
 }
 
 #[derive(Deserialize)]
@@ -148,37 +155,43 @@ impl PreparedDraft {
         let mut notices = Vec::new();
         let mut retry = Vec::new();
         let mut keys = BTreeSet::new();
+        let source = Source::new(shown);
+        let mut findings = BTreeSet::<FindingId>::new();
         for section in &mut draft.body.sections {
             if section.key.is_empty() || !keys.insert(section.key.clone()) {
                 retry.push(section.key.clone());
             }
-            for block in &mut section.blocks {
-                if let Block::Quote { text, at, verified } = block {
-                    *verified = at.is_some_and(|pos| {
-                        shown.iter().any(|p| {
-                            p.paragraph() == pos.paragraph
-                                && p.text().match_indices(text.as_str()).any(|(start, _)| {
-                                    let from = ai7_text::utf16_len(&p.text()[..start]);
-                                    p.place(ai7_text::TextRange::new(
-                                        from,
-                                        from + ai7_text::utf16_len(text),
-                                    ))
-                                    .ok()
-                                        == Some(pos)
-                                })
-                        })
-                    });
-                    if !*verified {
-                        *at = None;
-                        notices.push(Notice::new(&section.key, text, "引文核不上，未复核"));
-                        if section.set_by != SetBy::Editor {
-                            retry.push(section.key.clone());
-                        }
-                    }
+            if !verify_section(section, &source, &mut notices) && section.set_by != SetBy::Editor {
+                retry.push(section.key.clone());
+            }
+            // 条目与本节依据可以指同一条，不能在多节各列一次。
+            let mut ids = BTreeSet::new();
+            for id in section.blocks.iter().filter_map(|block| match block {
+                Block::Item { finding, .. } => Some(*finding),
+                _ => None,
+            }) {
+                if !ids.insert(id) {
+                    retry.push(section.key.clone());
                 }
             }
+            if let Some(entry) = &mut section.entry {
+                ids.extend(entry.findings.iter().copied());
+            }
+            if !ids.is_empty() {
+                if !ids.is_disjoint(&findings) {
+                    retry.push(section.key.clone());
+                    notices.push(Notice::new(
+                        &section.key,
+                        "",
+                        "同一条发现列了多次，请只保留一处",
+                    ));
+                }
+                findings.extend(&ids);
+                section.entry.get_or_insert_default().findings = ids.into_iter().collect();
+            }
         }
-        let retry_title = draft.title.trim().is_empty();
+        let retry_title = draft.title.trim().is_empty()
+            || !verify_words("标题", &draft.title, &source, &mut notices);
         let mut prepared = Self {
             draft,
             retry,
@@ -205,30 +218,107 @@ impl PreparedDraft {
     }
 }
 
+fn verify_words(key: &str, text: &str, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
+    let filled = source.assembled(text);
+    if let Some((line, _)) = quote_issue(key, text, &filled, notices) {
+        notices.push(Notice::new(key, line, "引文与稿件核不上，未复核"));
+        return false;
+    }
+    if !filled.quotes.is_empty() {
+        notices.push(Notice::new(key, text, "结构稿里还有未填入的引文占位"));
+        return false;
+    }
+    true
+}
+
+fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
+    let key = &section.key;
+    let mut ok = true;
+    let mut verify = |text: &str, at: Option<ai7_protocol::position::Position>| {
+        let valid = !text.is_empty()
+            && at.is_some_and(|pos| {
+                source.shown.get(&pos.paragraph).is_some_and(|p| {
+                    p.text()
+                        .char_indices()
+                        .filter(|(at, _)| p.text()[*at..].starts_with(text))
+                        .any(|(start, _)| {
+                            let from = ai7_text::utf16_len(&p.text()[..start]);
+                            p.place(ai7_text::TextRange::new(
+                                from,
+                                from + ai7_text::utf16_len(text),
+                            ))
+                            .ok()
+                                == Some(pos)
+                        })
+                })
+            });
+        if !valid {
+            ok = false;
+            notices.push(Notice::new(key, text, "引文位置或原话核不上，未复核"));
+        }
+        valid
+    };
+    for block in &mut section.blocks {
+        match block {
+            Block::Quote { text, at, verified } => {
+                *verified = verify(text, *at);
+                if !*verified {
+                    *at = None;
+                }
+            }
+            Block::Item { seen, .. } => {
+                if let Some(q) = seen
+                    && !verify(&q.quote, Some(q.at))
+                {
+                    *seen = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(entry) = &mut section.entry {
+        entry.seen.retain(|q| verify(&q.quote, Some(q.at)));
+        for child in &mut entry.merged {
+            ok &= verify_section(child, source, notices);
+        }
+    }
+    for passage in visible_words(section) {
+        ok &= verify_words(key, passage.text, source, notices);
+    }
+    ok
+}
+
 pub(super) fn quote_issue<'a>(
     key: &str,
     text: &'a str,
     filled: &calc::Filled,
     notices: &mut Vec<Notice>,
 ) -> Option<(&'a str, &'static str)> {
-    let sentence = |part: &str| {
+    let sentence = |at: usize| {
+        let Some(prefix) = text.get(..at) else {
+            return text;
+        };
+        let pos = ai7_text::utf16_len(prefix);
         ai7_text::sentences(text)
             .into_iter()
-            .filter_map(|r| r.slice(text).ok())
-            .find(|s| s.contains(part))
+            .find(|r| r.start <= pos && pos < r.end)
+            .and_then(|r| r.slice(text).ok())
             .unwrap_or(text)
     };
-    for word in &filled.review {
+    for &at in &filled.review_at {
         notices.push(Notice::new(
             key,
-            sentence(word),
+            sentence(at),
             "引号里的话稿件里没有，看一眼",
         ));
     }
     if filled.dropped > 0 {
-        Some((sentence("quote:"), "引文占位核不上，请重写这一节"))
-    } else if let Some(word) = filled.unverified.first() {
-        Some((sentence(word), "原文只能用核过的引文占位，请重写这一节"))
+        Some((
+            sentence(filled.dropped_at.unwrap_or(0)),
+            "引文占位核不上，请重写这一节",
+        ))
+    } else if let Some(at) = filled.unverified_at {
+        Some((sentence(at), "引文与稿件核不上，请核对这一句"))
     } else {
         None
     }
@@ -242,7 +332,9 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
     let mut relies = BTreeMap::new();
     let mut notices = Vec::new();
     let mut check = |key: &str, text: &str| {
-        let filled = source.fill(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = normalized.as_str();
+        let filled = source.fill(text);
         let reason = quote_issue(key, text, &filled, &mut notices).or_else(|| {
             (!calc::absence_claims(&filled.text, read_through).is_empty())
                 .then_some((text, "没有通读完，不能断言全书没有"))
@@ -392,7 +484,8 @@ pub fn spoiler_questions<'a>(
         .collect()
 }
 
-pub(super) fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
+/// 按成稿顺序取得事实核对的段落。调用方用 check::factual_sentences 编号，不能自行略过引文和标题。
+pub fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
     let mut found = vec![check::Passage::title(&draft.title)];
     for section in &draft.body.sections {
         found.extend(section_passages(section));
@@ -401,30 +494,50 @@ pub(super) fn passages(draft: &Draft) -> Vec<check::Passage<'_>> {
 }
 
 pub(super) fn section_passages(section: &Section) -> Vec<check::Passage<'_>> {
+    let mut found = words(section, true);
+    if let Some(entry) = &section.entry {
+        found.extend(entry.seen.iter().map(|q| check::Passage::quote(&q.quote)));
+        for child in &entry.merged {
+            found.extend(section_passages(child));
+        }
+    }
+    found
+}
+
+/// 只取本节需要核对措辞的公开文字。内部块不外发，原话由位置核对。
+pub(super) fn visible_words(section: &Section) -> Vec<check::Passage<'_>> {
+    words(section, false)
+}
+
+fn words(section: &Section, include_quotes: bool) -> Vec<check::Passage<'_>> {
     let mut found = Vec::new();
     found.extend(section.title.as_deref().map(check::Passage::title));
     for block in &section.blocks {
         match block {
             Block::Paragraph { text } | Block::Item { text, .. } => {
-                found.push(check::Passage::text(text))
+                found.push(check::Passage::text(text));
+                if include_quotes && let Block::Item { seen: Some(q), .. } = block {
+                    found.push(check::Passage::quote(&q.quote));
+                }
             }
             Block::List { items } => {
                 found.extend(items.iter().map(|one| check::Passage::text(one)))
             }
-            Block::Quote {
-                text,
-                verified: true,
-                ..
-            } => found.push(check::Passage::quote(text)),
-            Block::Quote { text, .. } => found.push(check::Passage::text(text)),
-            Block::Table { columns, rows } => {
-                found.extend(
-                    columns
-                        .iter()
-                        .chain(rows.iter().flatten())
-                        .map(|one| check::Passage::text(one)),
-                );
+            Block::Quote { text, verified, .. } => {
+                if include_quotes {
+                    found.push(if *verified {
+                        check::Passage::quote(text)
+                    } else {
+                        check::Passage::text(text)
+                    });
+                }
             }
+            Block::Table { columns, rows } => found.extend(
+                columns
+                    .iter()
+                    .chain(rows.iter().flatten())
+                    .map(|one| check::Passage::text(one)),
+            ),
         }
     }
     found

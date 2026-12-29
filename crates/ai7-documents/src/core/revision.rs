@@ -26,6 +26,34 @@ pub fn refresh(
     }
 }
 
+/// 请求重写之前先列出要交给写作者的节，和拼稿时采用同一份规则。
+pub fn comment_sections(
+    old: &Draft,
+    relies: &BTreeMap<String, Relies>,
+    changes: &calc::Changed,
+    now: &Scored,
+) -> BTreeSet<String> {
+    let mut wanted = calc::affected(&old.body, relies, changes);
+    if changes.conclusion {
+        for section in &old.body.sections {
+            if section.set_by != SetBy::Editor
+                && super::writing::visible_words(section).iter().any(|p| {
+                    super::publication::contradiction(p.text, now.sheet.conclusion).is_some()
+                })
+            {
+                wanted.insert(section.key.clone());
+            }
+        }
+    }
+    wanted.retain(|key| {
+        !old.body
+            .sections
+            .iter()
+            .any(|s| s.key == *key && super::scan::is_other(s))
+    });
+    wanted
+}
+
 /// 只有算分程序判定受影响的节可替换，编辑锁定和不相关的节原样留下。
 pub fn rewrite_comments(
     old: &Draft,
@@ -35,13 +63,7 @@ pub fn rewrite_comments(
     mut reply: PreparedDraft,
 ) -> PreparedDraft {
     let changes = calc::changed(&before.sheet, &now.sheet);
-    let mut wanted = calc::affected(&old.body, relies, &changes);
-    wanted.retain(|key| {
-        !old.body
-            .sections
-            .iter()
-            .any(|s| s.key == *key && super::scan::is_other(s))
-    });
+    let wanted = comment_sections(old, relies, &changes, now);
     reply.changed_items = Some(changes.items);
     reply.relies.retain(|key, _| wanted.contains(key));
     splice(old, &wanted, &mut reply);

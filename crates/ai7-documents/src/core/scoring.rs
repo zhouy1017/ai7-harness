@@ -96,6 +96,9 @@ impl<'a> Source<'a> {
         }
     }
 
+    pub fn assembled(&self, text: &str) -> calc::Filled {
+        calc::assembled(text, &self.texts)
+    }
     pub fn fill(&self, text: &str) -> calc::Filled {
         let mut filled = calc::placeholders(text, &self.texts);
         let before = filled.quotes.len();
@@ -212,6 +215,11 @@ pub(super) fn assess(
                 })
                 .collect();
             let comment = source.fill(&item.comment);
+            if let Some((line, reason)) =
+                super::writing::quote_issue(&item.key, &item.comment, &comment, &mut notices)
+            {
+                corrections.push(super::Notice::new(&item.key, line, reason));
+            }
             ItemAnswer {
                 key: item.key,
                 grade: item.grade,
@@ -242,16 +250,21 @@ pub(super) fn assess(
             .risks
             .into_iter()
             .map(|one| RiskAnswer {
-                key: one.key,
                 level: one.level,
                 note: {
                     let note = source.fill(&one.note);
+                    if let Some((line, reason)) =
+                        super::writing::quote_issue(&one.key, &one.note, &note, &mut notices)
+                    {
+                        corrections.push(super::Notice::new(&one.key, line, reason));
+                    }
                     if note.dropped == 0 && note.unverified.is_empty() {
                         note.text
                     } else {
                         String::new()
                     }
                 },
+                key: one.key,
             })
             .collect(),
         conclusion: reply.conclusion,

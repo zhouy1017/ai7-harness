@@ -18,6 +18,9 @@ const NOTE: &str = "note:";
 pub struct SavedChecks {
     pub lines: Vec<String>,
     pub notices: Vec<Notice>,
+    /// 只供编辑核对，严禁转交作者或写作步骤。
+    #[serde(default)]
+    pub internal_notices: Vec<Notice>,
     pub spoiler_reviews: usize,
 }
 

@@ -48,6 +48,7 @@ pub enum Published {
     RewriteNeeded(Vec<Notice>),
     Missing(Vec<&'static str>),
     ScoreNeeded,
+    /// 只退回评分步骤，不能把依据说法送给写作者。
     ScoreCorrection(Vec<Notice>),
     FactsNeeded(Vec<check::SentenceAt>),
     ReviewNeeded(check::Report),
@@ -57,6 +58,8 @@ pub enum Published {
         /// 重投只给原回执，原核查说明由 read_checks 读取。
         checked: Option<check::Report>,
         notices: Vec<Notice>,
+        /// 只供编辑和评分步骤查看。
+        internal_notices: Vec<Notice>,
     },
 }
 
@@ -71,12 +74,14 @@ pub fn publish(
         return Ok(Published::Written {
             outcome,
             checked: None,
+            internal_notices: vec![],
             notices: vec![],
         });
     }
     let (kind, channel) = started.destination(write)?;
     let prepared = delivery.prepared;
     let mut notices = prepared.notices.clone();
+    let mut internal_notices = Vec::new();
     if prepared.draft.body.sections.is_empty() || prepared.retry_title || !prepared.retry.is_empty()
     {
         return Ok(Published::RewriteNeeded(notices));
@@ -90,6 +95,9 @@ pub fn publish(
         channel,
         ..delivery.context
     };
+    if channel == Channel::Author && context.materials.is_none() {
+        return Ok(Published::Missing(vec!["对内材料清单"]));
+    }
     if channel == Channel::External {
         let mut missing = Vec::new();
         if context.manuscript.is_none() {
@@ -164,7 +172,7 @@ pub fn publish(
             if !corrections.is_empty() {
                 return Ok(Published::ScoreCorrection(corrections));
             }
-            notices.extend(reviews);
+            internal_notices.extend(reviews);
             if scored.sheet.total.is_none()
                 || method.risks.iter().any(|spec| {
                     !scored
@@ -187,8 +195,20 @@ pub fn publish(
             return Ok(Published::ScoreNeeded);
         };
         if let Some(changed) = &prepared.changed_items {
-            let (sheet, missing) =
-                crate::calc::recomment(&score.sheet, changed, &prepared.comments);
+            let mut comments = prepared.comments.clone();
+            for (key, _) in &mut comments {
+                let mut matches = score
+                    .sheet
+                    .items
+                    .iter()
+                    .filter(|one| one.key == *key || one.name == *key);
+                if let Some(item) = matches.next()
+                    && matches.next().is_none()
+                {
+                    *key = item.key.clone();
+                }
+            }
+            let (sheet, missing) = crate::calc::recomment(&score.sheet, changed, &comments);
             if !missing.is_empty() {
                 return Ok(Published::RewriteNeeded(
                     missing
@@ -226,6 +246,13 @@ pub fn publish(
                     ));
                     retry = true;
                 }
+                if on == Default::default() {
+                    notices.push(Notice::new(
+                        &section.key,
+                        "",
+                        "没有列明这一节的评分依据，请看一眼",
+                    ));
+                }
                 relies.insert(section.key.clone(), on);
             } else if section.set_by != ai7_protocol::work::standard::SetBy::Editor
                 && !prepared.retained.contains(&section.key)
@@ -238,7 +265,7 @@ pub fn publish(
                 ));
                 retry = true;
             }
-            for passage in super::writing::section_passages(section) {
+            for passage in super::writing::visible_words(section) {
                 if let Some(line) = contradiction(passage.text, score.sheet.conclusion) {
                     notices.push(Notice::new(
                         &section.key,
@@ -264,8 +291,16 @@ pub fn publish(
                 "缺少依据稿版本，请重新选择稿件",
             ));
         }
+        let mut lines = report.lines();
+        if matches!(
+            report.items.get(&check::Check::Meaning),
+            Some(check::State::NotDone)
+        ) {
+            lines.push("意思没有查".into());
+        }
         let saved = super::SavedChecks {
-            lines: report.lines(),
+            lines,
+            internal_notices: internal_notices.clone(),
             notices: notices.clone(),
             spoiler_reviews: questions.len(),
         };
@@ -297,6 +332,7 @@ pub fn publish(
     Ok(Published::Written {
         outcome,
         checked: Some(report),
+        internal_notices,
         notices,
     })
 }
@@ -349,7 +385,7 @@ fn normalize<'a>(
     true
 }
 
-fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
+pub(super) fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
     ai7_text::sentences(text)
         .into_iter()
         .filter_map(|r| r.slice(text).ok())
@@ -374,6 +410,7 @@ fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
                 "不推荐",
                 "暂不推荐",
                 "不宜推荐",
+                "不建议推荐",
                 "无法推荐",
                 "不建议出版",
                 "不予推荐",
@@ -390,9 +427,12 @@ fn contradiction(text: &str, expected: Option<Conclusion>) -> Option<&str> {
                 return expected != Some(Conclusion::Postpone);
             }
             expected != Some(Conclusion::Recommend)
-                && (s.contains("建议出版")
-                    || s.split_once("推荐")
-                        .is_some_and(|(_, tail)| tail.contains("出版")))
+                && ["建议", "推荐"].iter().any(|verb| {
+                    s.split_once(verb).is_some_and(|(_, tail)| {
+                        tail.split_once("出版")
+                            .is_some_and(|(_, suffix)| !suffix.starts_with(['社', '商', '方']))
+                    })
+                })
         })
 }
 
@@ -417,6 +457,9 @@ mod tests {
 
     #[test]
     fn review_distinguishes_stated_conclusions_from_negation() {
+        for text in ["建议出版社核对地名。", "不建议推荐出版。"] {
+            assert!(contradiction(text, Some(ReviseFirst)).is_none());
+        }
         for (text, expected) in [
             ("结论为推荐本书出版。", Recommend),
             ("结论为修改后再议。", ReviseFirst),

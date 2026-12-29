@@ -233,14 +233,15 @@ pub(super) fn is_other(s: &Section) -> bool {
 
 /// 整稿拼好以后按照原先的归属重排。撤掉的一节也不能带走它的发现。
 pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
+    // 新稿明确交来的归属优先；旧节被替换时未再列出的编号仍保留。
     let mut known = Vec::new();
     let mut groups = Vec::new();
-    for section in &old.body.sections {
-        if let Some(entry) = &section.entry
-            && !entry.findings.is_empty()
-        {
+    let mut assigned = std::collections::BTreeSet::new();
+    for section in &reply.draft.body.sections {
+        if let Some(entry) = &section.entry {
             known.extend_from_slice(&entry.findings);
             if !is_other(section) {
+                assigned.extend(entry.findings.iter().copied());
                 groups.push(crate::calc::Point {
                     title: section.key.clone(),
                     ids: entry.findings.clone(),
@@ -248,6 +249,24 @@ pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
             }
         }
     }
+    for section in &old.body.sections {
+        if let Some(entry) = &section.entry {
+            known.extend_from_slice(&entry.findings);
+            if !is_other(section) {
+                groups.push(crate::calc::Point {
+                    title: section.key.clone(),
+                    ids: entry
+                        .findings
+                        .iter()
+                        .filter(|id| !assigned.contains(*id))
+                        .copied()
+                        .collect(),
+                });
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    known.retain(|id| seen.insert(*id));
     if known.is_empty() {
         return;
     }

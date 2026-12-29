@@ -11,7 +11,7 @@ mod writing;
 
 pub use checks::{SavedChecks, read_checks};
 pub use publication::{Delivery, Published, Rating, publish, publish_itemized};
-pub use revision::{Refresh, Revision, refresh, revise, rewrite_comments};
+pub use revision::{Refresh, Revision, comment_sections, refresh, revise, rewrite_comments};
 pub use scan::{commit_window, dispose_finding, group_findings, itemized_report, register_volumes};
 pub use scores::{read_score, record_score};
 pub use scoring::{
@@ -24,8 +24,8 @@ pub use versions::{
 };
 pub use writing::{
     ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, Notice, PreparedDraft,
-    SpoilerQuestion, WritingInput, WritingMaterial, prepare_draft, screen_draft, spoiler_questions,
-    update_material, writing_material,
+    SpoilerQuestion, WritingInput, WritingMaterial, passages, prepare_draft, screen_draft,
+    spoiler_questions, update_material, writing_material,
 };
 
 #[cfg(test)]
