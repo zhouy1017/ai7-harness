@@ -88,9 +88,12 @@ export function ImportPage({
   }, [finished?.id, opened?.import, step.at]);
 
   const done = (receipt: ImportReceipt): void => {
-    const id = String(receipt.round) as ImportId;
-    dropped.current.add(id);
-    forget(id);
+    const used = [String(receipt.round) as ImportId];
+    if (step.at === "preview") used.push(step.preview.import);
+    for (const id of used) {
+      dropped.current.add(id);
+      forget(id);
+    }
     setStep({ at: "done", receipt });
   };
 

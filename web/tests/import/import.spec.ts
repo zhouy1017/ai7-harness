@@ -810,6 +810,8 @@ for (const late of [false, true]) {
     }, late);
     await confirmedAs(page, "op-2", "i-1");
     await page.waitForTimeout(300);
+    // 回执没取到以前，角上不说，也就没有“知道了”能把它收走。
+    await expect(button(page, "知道了")).toHaveCount(0);
     await expect(button(page, "正在导进来…")).toBeDisabled();
     await expect(title).toBeDisabled();
     await page.evaluate(() => window.fake.release("system.status"));
