@@ -142,6 +142,7 @@ pub struct PreparedDraft {
     /// 这几节退回重写，不能把部分稿当成完整稿交付。
     pub(super) retry: Vec<String>,
     pub(super) retry_title: bool,
+    pub(super) title_by: SetBy,
     pub(super) read_through: bool,
 }
 
@@ -151,12 +152,21 @@ impl PreparedDraft {
     }
 
     /// 给程序组装的条目稿使用。公开块照常过交稿检查，内部块留在条目里，不发给模型。
-    pub fn structured(mut draft: Draft, shown: &[Shown], read_through: bool) -> Self {
+    pub fn structured(draft: Draft, shown: &[Shown], read_through: bool) -> Self {
+        Self::structured_with_title(draft, shown, read_through, SetBy::Ai7)
+    }
+
+    /// 标题的定稿人由编辑操作记录给出，不能从模型回复里取。
+    pub fn structured_with_title(
+        mut draft: Draft,
+        shown: &[Shown],
+        read_through: bool,
+        title_by: SetBy,
+    ) -> Self {
         let mut notices = Vec::new();
         let mut retry = Vec::new();
         let mut keys = BTreeSet::new();
         let source = Source::new(shown);
-        let mut findings = BTreeSet::<FindingId>::new();
         for section in &mut draft.body.sections {
             if section.key.is_empty() || !keys.insert(section.key.clone()) {
                 retry.push(section.key.clone());
@@ -164,38 +174,16 @@ impl PreparedDraft {
             if !verify_section(section, &source, &mut notices) && section.set_by != SetBy::Editor {
                 retry.push(section.key.clone());
             }
-            // 条目与本节依据可以指同一条，不能在多节各列一次。
-            let mut ids = BTreeSet::new();
-            for id in section.blocks.iter().filter_map(|block| match block {
-                Block::Item { finding, .. } => Some(*finding),
-                _ => None,
-            }) {
-                if !ids.insert(id) {
-                    retry.push(section.key.clone());
-                }
-            }
-            if let Some(entry) = &mut section.entry {
-                ids.extend(entry.findings.iter().copied());
-            }
-            if !ids.is_empty() {
-                if !ids.is_disjoint(&findings) {
-                    retry.push(section.key.clone());
-                    notices.push(Notice::new(
-                        &section.key,
-                        "",
-                        "同一条发现列了多次，请只保留一处",
-                    ));
-                }
-                findings.extend(&ids);
-                section.entry.get_or_insert_default().findings = ids.into_iter().collect();
-            }
         }
+        check_findings(&mut draft, &mut retry, &mut notices);
         let retry_title = draft.title.trim().is_empty()
-            || !verify_words("标题", &draft.title, &source, &mut notices);
+            || (!verify_words("标题", &draft.title, &source, &mut notices)
+                && title_by != SetBy::Editor);
         let mut prepared = Self {
             draft,
             retry,
             retry_title,
+            title_by,
             read_through,
             notices,
             retained: BTreeSet::new(),
@@ -218,10 +206,75 @@ impl PreparedDraft {
     }
 }
 
+/// 同一条目和本节的出处可指同一个编号。先收全稿，再决定哪一节由 AI 重写。
+pub(super) fn check_findings(
+    draft: &mut Draft,
+    retry: &mut Vec<String>,
+    notices: &mut Vec<Notice>,
+) {
+    let mut places = BTreeMap::<FindingId, Vec<usize>>::new();
+    let mut conflicts = BTreeSet::new();
+    for (index, section) in draft.body.sections.iter_mut().enumerate() {
+        let mut ids = BTreeSet::new();
+        for block in &section.blocks {
+            if let Block::Item { finding, .. } = block
+                && !ids.insert(*finding)
+            {
+                conflicts.insert(index);
+            }
+        }
+        if let Some(entry) = &section.entry {
+            let unique: BTreeSet<_> = entry.findings.iter().copied().collect();
+            if unique.len() != entry.findings.len() {
+                conflicts.insert(index);
+            }
+            ids.extend(unique);
+        }
+        for &id in &ids {
+            places.entry(id).or_default().push(index);
+        }
+        if !ids.is_empty() {
+            section.entry.get_or_insert_default().findings = ids.into_iter().collect();
+        }
+    }
+    for indices in places.values().filter(|indices| indices.len() > 1) {
+        let editor = indices
+            .iter()
+            .any(|&i| draft.body.sections[i].set_by == SetBy::Editor);
+        if editor {
+            let ai = indices
+                .iter()
+                .copied()
+                .filter(|&i| draft.body.sections[i].set_by != SetBy::Editor);
+            if ai.clone().next().is_some() {
+                conflicts.extend(ai);
+            } else {
+                conflicts.extend(indices);
+            }
+        } else {
+            conflicts.extend(indices.iter().skip(1).copied());
+        }
+    }
+    for i in conflicts {
+        let section = &draft.body.sections[i];
+        let key = &section.key;
+        if section.set_by != SetBy::Editor && !retry.contains(key) {
+            retry.push(key.clone());
+        }
+        let reason = "同一条发现列了多次，请核对";
+        if !notices
+            .iter()
+            .any(|n| n.section == *key && n.reason == reason)
+        {
+            notices.push(Notice::new(key, "", reason));
+        }
+    }
+}
+
 fn verify_words(key: &str, text: &str, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
     let filled = source.assembled(text);
-    if let Some((line, _)) = quote_issue(key, text, &filled, notices) {
-        notices.push(Notice::new(key, line, "引文与稿件核不上，未复核"));
+    if let Some((line, reason)) = quote_issue(key, text, &filled, notices) {
+        notices.push(Notice::new(key, line, reason));
         return false;
     }
     if !filled.quotes.is_empty() {
@@ -234,6 +287,7 @@ fn verify_words(key: &str, text: &str, source: &Source<'_>, notices: &mut Vec<No
 fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<Notice>) -> bool {
     let key = &section.key;
     let mut ok = true;
+    let mut unverified = Vec::new();
     let mut verify = |text: &str, at: Option<ai7_protocol::position::Position>| {
         let valid = !text.is_empty()
             && at.is_some_and(|pos| {
@@ -254,7 +308,7 @@ fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<
             });
         if !valid {
             ok = false;
-            notices.push(Notice::new(key, text, "引文位置或原话核不上，未复核"));
+            notices.push(Notice::new(key, text, "引文位置或原话核不上，未核实"));
         }
         valid
     };
@@ -270,22 +324,51 @@ fn verify_section(section: &mut Section, source: &Source<'_>, notices: &mut Vec<
                 if let Some(q) = seen
                     && !verify(&q.quote, Some(q.at))
                 {
-                    *seen = None;
+                    unverified.extend(seen.take());
                 }
             }
             _ => {}
         }
     }
     if let Some(entry) = &mut section.entry {
-        entry.seen.retain(|q| verify(&q.quote, Some(q.at)));
+        entry.seen.retain(|q| {
+            let valid = verify(&q.quote, Some(q.at));
+            if !valid && !unverified.contains(q) {
+                unverified.push(q.clone());
+            }
+            valid
+        });
         for child in &mut entry.merged {
             ok &= verify_section(child, source, notices);
         }
     }
+    if section.set_by == SetBy::Editor {
+        keep_unverified(section, unverified);
+    }
     for passage in visible_words(section) {
-        ok &= verify_words(key, passage.text, source, notices);
+        ok &= verify_words(&section.key, passage.text, source, notices);
     }
     ok
+}
+
+/// 条目和出处只存核过的原话，核不上的仍逐字保存在同节的未核实引文块。
+pub(super) fn keep_unverified(
+    section: &mut Section,
+    quotes: Vec<ai7_protocol::work::standard::Quoted>,
+) {
+    for q in quotes {
+        if !section
+            .blocks
+            .iter()
+            .any(|b| matches!(b,Block::Quote{verified:false,text,..} if text==&q.quote))
+        {
+            section.blocks.push(Block::Quote {
+                text: q.quote,
+                at: None,
+                verified: false,
+            });
+        }
+    }
 }
 
 pub(super) fn quote_issue<'a>(
@@ -318,7 +401,14 @@ pub(super) fn quote_issue<'a>(
             "引文占位核不上，请重写这一节",
         ))
     } else if let Some(at) = filled.unverified_at {
-        Some((sentence(at), "引文与稿件核不上，请核对这一句"))
+        Some((
+            sentence(at),
+            if filled.needs_placeholder {
+                "请改用引文占位"
+            } else {
+                "稿件里找不到这句话，请核对引文"
+            },
+        ))
     } else {
         None
     }
@@ -418,12 +508,27 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
         },
         retry,
         retry_title,
+        title_by: SetBy::Ai7,
         read_through,
         relies,
         comments,
         changed_items: None,
         notices,
     }
+}
+
+/// 交稿前的核查材料。正文和段落顺序由程序从成稿取得。
+#[derive(Clone, Copy)]
+pub struct ReviewContext<'a> {
+    pub channel: Channel,
+    /// None 尚未抽取，Some(&[]) 已抽取且确实没有人物。
+    pub people: Option<&'a [check::Person<'a>]>,
+    pub titles: &'a [&'a str],
+    pub manuscript: Option<&'a [&'a str]>,
+    pub sources: Option<check::Sources<'a>>,
+    pub secrets: Option<check::Secrets<'a>>,
+    pub materials: Option<&'a [check::Material<'a>]>,
+    pub examples: Option<check::Examples<'a>>,
 }
 
 /// 语义复核只供内部，用成稿和谜底共同标识这次问题。改写后旧答复作废。
@@ -435,7 +540,7 @@ pub struct SpoilerQuestion<'a> {
 
 pub fn spoiler_questions<'a>(
     draft: &Draft,
-    context: check::Article<'_>,
+    context: ReviewContext<'_>,
     report: &'a check::Report,
 ) -> Vec<SpoilerQuestion<'a>> {
     if context.channel != Channel::External {
@@ -543,25 +648,71 @@ fn words(section: &Section, include_quotes: bool) -> Vec<check::Passage<'_>> {
     found
 }
 
+fn passage_source(draft: &Draft, index: usize) -> &'static str {
+    let mut start = 1;
+    for section in &draft.body.sections {
+        let own = words(section, true);
+        if index < start + own.len() {
+            return if index >= start && own[index - start].kind == check::PassageKind::Quote {
+                "出处，"
+            } else {
+                ""
+            };
+        }
+        let end = start + section_passages(section).len();
+        if index < end {
+            let seen = section.entry.as_ref().map_or(0, |entry| entry.seen.len());
+            return if index < start + own.len() + seen {
+                "出处，"
+            } else {
+                "并进来的那条，"
+            };
+        }
+        start = end;
+    }
+    ""
+}
+
 /// 每次修改以后对新文字重查，不接收上一版的章。
-pub fn screen_draft(draft: &Draft, context: check::Article<'_>) -> check::Report {
+pub fn screen_draft(draft: &Draft, context: ReviewContext<'_>) -> check::Report {
     screened(draft, context).0
 }
 
 /// 第二项只在程序原本查全、仅因揭底章或人物表不完整才降为部分核查时成立。
-pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Report, bool) {
+pub(super) fn screened(draft: &Draft, context: ReviewContext<'_>) -> (check::Report, bool) {
     let passages = passages(draft);
+    let extracted = context.people.is_some();
+    let context = check::Article {
+        channel: context.channel,
+        passages: &passages,
+        people: context.people.unwrap_or_default(),
+        titles: context.titles,
+        manuscript: context.manuscript,
+        sources: context.sources,
+        secrets: context.secrets,
+        materials: context.materials,
+        examples: context.examples,
+    };
+    // 底层检查把空切片一律记作没抽过。只在明确抽过且确实为空时修正该项。
+    let check_all = |article: &check::Article<'_>| {
+        let mut report = check::check_article(article);
+        if extracted
+            && article.people.is_empty()
+            && let Some(check::State::Partly(line)) = report.items.get(&check::Check::Grounds)
+            && let Some(summary) = line.strip_suffix("；没有人物表，人名没有查")
+        {
+            report.items.insert(
+                check::Check::Grounds,
+                check::State::Done(format!("{summary}；已核对，稿件没有人物")),
+            );
+        }
+        report
+    };
     let Some(secrets) = context.secrets else {
-        return (
-            check::check_article(&check::Article {
-                passages: &passages,
-                ..context
-            }),
-            false,
-        );
+        return (check_all(&context), false);
     };
     // 以归并后的人物表补齐每一个人的叫法，重名而无法唯一认人的不擅自合并。
-    let mut incomplete = context.people.is_empty();
+    let mut incomplete = !extracted;
     let people: Vec<Vec<_>> = secrets
         .list
         .iter()
@@ -590,7 +741,7 @@ pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Re
         .zip(&people)
         .map(|(one, who)| check::Secret { who, ..*one })
         .collect();
-    let mut report = check::check_article(&check::Article {
+    let mut report = check_all(&check::Article {
         passages: &passages,
         secrets: Some(check::Secrets {
             list: &list,
@@ -608,7 +759,8 @@ pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Re
                     .position(|s| s.start <= at.range.start && at.range.start < s.end)
             {
                 block.says = format!(
-                    "第{}处文字第{}句，{}",
+                    "{}第{}处文字第{}句，{}",
+                    passage_source(draft, at.passage),
                     at.passage + 1,
                     index + 1,
                     block.says
@@ -617,7 +769,11 @@ pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Re
         }
         let mut details = Vec::new();
         if incomplete {
-            details.push("人物表为空或称呼不能唯一认定，未查全");
+            details.push(if extracted {
+                "人物表中的称呼不能唯一认定，未查全"
+            } else {
+                "没有抽取人物表，未查全"
+            });
         }
         if list
             .iter()
@@ -626,7 +782,8 @@ pub(super) fn screened(draft: &Draft, context: check::Article<'_>) -> (check::Re
             details.push("缺揭底章，未查全");
         }
         if !details.is_empty() {
-            reviewable = !list.is_empty()
+            reviewable = extracted
+                && !list.is_empty()
                 && matches!(
                     report.items.get(&check::Check::Spoilers),
                     Some(check::State::Done(_))

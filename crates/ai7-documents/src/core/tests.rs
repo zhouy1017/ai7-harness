@@ -647,11 +647,11 @@ fn document_groups_keep_conflicting_and_omitted_ids() {
     assert!(sections[1].title.as_ref().unwrap().contains("漏列"));
 }
 
-fn context() -> check::Article<'static> {
-    check::Article {
+fn context() -> super::ReviewContext<'static> {
+    super::ReviewContext {
         channel: Channel::Internal,
-        passages: &[],
-        people: &[],
+
+        people: None,
         titles: &[],
         manuscript: Some(&[]),
         sources: None,
@@ -951,9 +951,9 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
         words: &["凶手"],
         told_in: &[],
     };
-    let cx = check::Article {
+    let cx = super::ReviewContext {
         channel: Channel::External,
-        people: &[names],
+        people: Some(&[names]),
         sources: Some(check::Sources {
             grounds: &[],
             claims: &[],
@@ -994,7 +994,13 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
     assert!(!checked_next.blocks.is_empty());
     assert!(checked_next.blocks[0].says.contains("第1句"));
     for people in [&[][..], &[names, names][..]] {
-        let screened = super::screen_draft(old.draft(), check::Article { people, ..cx });
+        let screened = super::screen_draft(
+            old.draft(),
+            super::ReviewContext {
+                people: Some(people),
+                ..cx
+            },
+        );
         assert!(
             matches!(&screened.items[&check::Check::Spoilers],check::State::Partly(s) if s.contains("人物表"))
         );
@@ -1033,7 +1039,7 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
                 method: None,
             },
         };
-        let submit = |cx: check::Article<'_>,
+        let submit = |cx: super::ReviewContext<'_>,
                       w: &mut Write<'_>,
                       draft: &super::PreparedDraft,
                       answers: &[(String, bool)]| {
@@ -1051,11 +1057,11 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
             )
         };
         for missing in [
-            check::Article {
+            super::ReviewContext {
                 sources: None,
                 ..cx
             },
-            check::Article {
+            super::ReviewContext {
                 secrets: None,
                 ..cx
             },
@@ -1081,7 +1087,7 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
             super::Published::ReviewNeeded(_)
         ));
         assert!(latest(w, d)?.is_none());
-        let incomplete = check::Article {
+        let incomplete = super::ReviewContext {
             secrets: Some(check::Secrets {
                 list: &[secret],
                 chapters: &[],
@@ -1157,7 +1163,7 @@ fn document_external_review_is_bound_to_this_text_and_uses_all_aliases() {
 fn document_writing_filters_channels_and_rejects_forged_quotes() {
     use ai7_protocol::work::terms::{Tag, Tags};
     let tags = Tags::of([Tag::InternalOnly]);
-    let sample = shown("这是原话。");
+    let sample = shown("这是原稿里确实写过的原话。");
     let materials = [super::WritingMaterial::Paragraph {
         text: &sample,
         tags: &tags,
@@ -1188,7 +1194,7 @@ fn document_writing_filters_channels_and_rejects_forged_quotes() {
             relies: Some(Default::default()),
             key: "a".into(),
             title: None,
-            paragraphs: vec!["“这是原话。”".into()],
+            paragraphs: vec!["“这是原稿里确实写过的原话。”".into()],
         }],
     };
     assert_eq!(
@@ -2055,7 +2061,7 @@ fn third_notes_without_stamps_survive_unchanged_edits() {
             &started,
             super::Delivery {
                 prepared: &doc,
-                context: check::Article {
+                context: super::ReviewContext {
                     manuscript: None,
                     ..context()
                 },
@@ -2149,7 +2155,7 @@ fn third_unanswered_facts_and_partial_people_do_not_pass_exit() {
                 &first,
                 super::Delivery {
                     prepared: &doc,
-                    context: check::Article {
+                    context: super::ReviewContext {
                         sources: Some(check::Sources {
                             grounds: &[],
                             claims: &claims,
@@ -2230,7 +2236,7 @@ fn third_publication_checks_every_structured_quote() {
                     &first,
                     super::Delivery {
                         prepared: doc,
-                        context: check::Article {
+                        context: super::ReviewContext {
                             sources: Some(check::Sources {
                                 grounds: &[],
                                 claims: &[],
@@ -2522,9 +2528,9 @@ fn third_seen_and_merged_passages_block_spoilers() {
         words: &["凶手"],
         told_in: &[],
     }];
-    let cx = check::Article {
+    let cx = super::ReviewContext {
         channel: Channel::External,
-        people: &names,
+        people: Some(&names),
         secrets: Some(check::Secrets {
             list: &secrets,
             chapters: &[chapter],
@@ -2567,6 +2573,17 @@ fn third_seen_and_merged_passages_block_spoilers() {
         }
         let doc = super::PreparedDraft::structured(body, std::slice::from_ref(&p), true);
         let checked = super::screen_draft(doc.draft(), cx);
+        let source = if kind == 2 {
+            "并进来的那条"
+        } else {
+            "出处"
+        };
+        assert!(
+            checked
+                .blocks
+                .iter()
+                .any(|block| block.says.contains(source))
+        );
         assert_ne!(
             id,
             super::spoiler_questions(doc.draft(), cx, &checked)[0].id
@@ -2612,5 +2629,448 @@ fn third_seen_and_merged_passages_block_spoilers() {
             ));
             Ok(())
         })
+    }
+}
+
+fn fourth_quote(text: &str, source: &str) -> super::PreparedDraft {
+    super::prepare_draft(
+        super::DraftReply {
+            title: "引文核查".into(),
+            comments: vec![],
+            sections: vec![super::DraftSection {
+                key: "a".into(),
+                title: None,
+                paragraphs: vec![text.into()],
+                relies: None,
+            }],
+        },
+        &[shown(source)],
+        true,
+    )
+}
+
+#[test]
+fn fourth_quote_concepts_and_source_match() {
+    for text in [
+        "人称“阿北”",
+        "小说“归途”",
+        "传说“归途”",
+        "学说“归途”",
+        "知道“归途”",
+        "报道“归途”",
+        "味道“归途”",
+        "描写“归途”",
+        "改写“归途”",
+        "叫“阿北”",
+        "表示“转折”",
+        "“《归乡》”",
+        "“1.0版”",
+        "“100%”",
+        "“阿·北”",
+        "“甲、乙”",
+        "“甲-乙”",
+        "“归乡”这部小说。",
+    ] {
+        let doc = fourth_quote(text, "其他。");
+        assert!(doc.retry_sections().is_empty(), "{text}");
+        assert!(
+            doc.notices().iter().any(|n| n.reason.contains("看一眼")),
+            "{text}"
+        );
+    }
+    assert!(
+        fourth_quote("“这是原话。”", "这是原话。")
+            .retry_sections()
+            .is_empty()
+    );
+    for line in [
+        "他说“我杀了他。”",
+        "“我杀了他。”，他说。",
+        "原话是“我杀了他。”",
+    ] {
+        let doc = fourth_quote(line, "我杀了他。");
+        assert!(doc.retry_sections().is_empty() && doc.notices().is_empty());
+    }
+}
+
+#[test]
+fn fourth_speech_and_long_quote_reasons() {
+    for text in [
+        "承认“动手”",
+        "坦白“动手”",
+        "回应“动手”",
+        "骂“动手”",
+        "吼“动手”",
+        "叹“动手”",
+        "心想“动手”",
+        "写着“动手”",
+        "说着“动手”",
+        "原话是“动手”",
+        "“我杀了他”，他说。",
+        "他说——“动手”",
+        "“动手”——他回应。",
+        "他说“我亲手，”又说“杀了他”",
+        "“动，手”",
+        "“动；手”",
+        "“动……手”",
+        "“动？手”",
+        "“动！手”",
+        "“这句非常长的引文不存在”",
+    ] {
+        let doc = fourth_quote(text, "其他。");
+        assert_eq!(doc.retry_sections(), ["a"], "{text}");
+        assert!(
+            doc.notices()
+                .iter()
+                .any(|n| n.reason.contains("稿件里找不到这句话")),
+            "{text}"
+        );
+    }
+    let doc = fourth_quote("“这句非常长的引文确实存在”", "这句非常长的引文确实存在");
+    assert_eq!(doc.retry_sections(), ["a"]);
+    assert!(
+        doc.notices()
+            .iter()
+            .any(|n| n.reason.contains("请改用引文占位"))
+    );
+}
+
+#[test]
+fn fourth_repeated_finding_respects_editor_in_either_order() {
+    let id = FindingId::random();
+    let item = Block::Item {
+        finding: id,
+        text: "条目".into(),
+        seen: None,
+    };
+    for (first, second, retry) in [
+        (SetBy::Editor, SetBy::Ai7, vec!["b"]),
+        (SetBy::Ai7, SetBy::Editor, vec!["a"]),
+        (SetBy::Editor, SetBy::Editor, vec![]),
+    ] {
+        let mut draft = prepared(&[("a", "甲"), ("b", "乙")]).draft;
+        for (s, by) in draft.body.sections.iter_mut().zip([first, second]) {
+            s.set_by = by;
+            s.blocks = vec![item.clone()];
+        }
+        let doc = super::PreparedDraft::structured(draft, &[], true);
+        assert_eq!(doc.retry_sections(), retry);
+        assert!(!doc.notices().is_empty());
+    }
+    let mut d = draft("条目");
+    d.body.sections[0].set_by = SetBy::Editor;
+    d.body.sections[0].blocks = vec![item.clone(), item];
+    let doc = super::PreparedDraft::structured(d, &[], true);
+    assert!(doc.retry_sections().is_empty() && !doc.notices().is_empty());
+    assert_eq!(doc.draft().body.sections[0].blocks.len(), 2);
+}
+
+#[test]
+fn fourth_editor_quotes_survive_storage_as_unverified() {
+    scenario(|w, b, d, t| {
+        let key = order(w, d, t, "one", 0, "running")?;
+        let first = begin(
+            w,
+            b,
+            t,
+            &key,
+            d,
+            Goal::New {
+                kind: DocumentKind::Press,
+                channel: Channel::Internal,
+                audience: None,
+            },
+            1,
+        )?;
+        let mut doc = draft("标题");
+        let s = &mut doc.body.sections[0];
+        s.set_by = SetBy::Editor;
+        let p = shown("旧。");
+        let q = |text: &str| ai7_protocol::work::standard::Quoted {
+            at: p.place(ai7_text::TextRange::new(0, 1)).unwrap(),
+            quote: text.into(),
+        };
+        s.blocks = vec![Block::Item {
+            finding: FindingId::random(),
+            seen: Some(q("原话甲")),
+            text: "编辑的字".into(),
+        }];
+        s.entry.get_or_insert_default().seen = vec![q("原话乙")];
+        let doc = super::PreparedDraft::structured(doc, &[], true);
+        let made = super::Made {
+            manuscript: None,
+            used: &MadeWith {
+                task: t,
+                skills: vec![],
+                model: "replay".into(),
+                method: None,
+            },
+        };
+        assert!(matches!(
+            super::publish(
+                w,
+                &first,
+                super::Delivery {
+                    prepared: &doc,
+                    context: context(),
+                    spoiler_answers: &[],
+                    made: &made,
+                    rating: super::Rating::Keep
+                },
+                2
+            )?,
+            super::Published::Written { .. }
+        ));
+        let saved = latest(w, d)?.unwrap().1;
+        let blocks = &saved.body.sections[0].blocks;
+        assert!(matches!(&blocks[0],Block::Item{text,..} if text=="编辑的字"));
+        for expected in ["原话甲", "原话乙"] {
+            assert!(
+                blocks.iter().any(
+                    |b| matches!(b,Block::Quote{verified:false,at:None,text} if text==expected)
+                )
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn fourth_author_no_numeric_scores() {
+    scenario(|w, b, d, t| {
+        let key = order(w, d, t, "one", 0, "running")?;
+        let first = begin(
+            w,
+            b,
+            t,
+            &key,
+            d,
+            Goal::New {
+                kind: DocumentKind::AuthorReport,
+                channel: Channel::Author,
+                audience: None,
+            },
+            1,
+        )?;
+        let method = Method::builtin();
+        let p = [shown("甲。")];
+        let made = super::Made {
+            manuscript: None,
+            used: &MadeWith {
+                task: t,
+                skills: vec![],
+                model: "replay".into(),
+                method: None,
+            },
+        };
+        let run = |w: &mut Write<'_>, doc: &super::PreparedDraft| {
+            super::publish(
+                w,
+                &first,
+                super::Delivery {
+                    prepared: doc,
+                    context: context(),
+                    spoiler_answers: &[],
+                    made: &made,
+                    rating: super::Rating::Rate {
+                        method: &method,
+                        reply: grade(&method, &p[0], false),
+                        paragraphs: &p,
+                        stale: &Default::default(),
+                    },
+                },
+                2,
+            )
+        };
+        for line in [
+            "总分：81。",
+            "得分八十分。",
+            "评分为 89.5。",
+            "打分９０。",
+            "百分之八十。",
+            "五分之四。",
+            "85/100。",
+            "满分一百分。",
+        ] {
+            let doc = prepared(&[("a", &format!("前句。{line}"))]);
+            assert!(
+                matches!(run(w,&doc)?,super::Published::RewriteNeeded(n) if n.iter().any(|n|n.section=="a"&&n.sentence==line)),
+                "{line}"
+            );
+        }
+        let mut doc = prepared(&[
+            ("a", "十分好，三十分钟，八点二十分。优秀。"),
+            ("b", "总分八十。"),
+        ]);
+        doc.draft.body.sections[1].set_by = SetBy::Editor;
+        doc.draft.title = "满分100分".into();
+        assert!(
+            matches!(run(w,&doc)?,super::Published::RewriteNeeded(n) if n.iter().any(|n|n.section=="标题"))
+        );
+        doc.draft.title = "意见".into();
+        assert!(
+            matches!(run(w,&doc)?,super::Published::Written{notices,..} if notices.iter().any(|n|n.section=="b"&&n.reason.contains("分数")))
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn fourth_extracted_empty_people_are_not_missing() {
+    use ai7_protocol::{ids::ChapterId, work::archive::Reveal};
+    let chapter = ChapterId::random();
+    let earlier = ChapterId::random();
+    let reveal = Reveal {
+        secret: "结局".into(),
+        chapter,
+        at: None,
+    };
+    let names = [check::Person { names: &["江舟"] }];
+    let hidden = check::Secret {
+        reveal: &reveal,
+        who: &names,
+        outcome: check::Outcome::Is,
+        words: &["凶手"],
+        told_in: &[],
+    };
+    let told = check::Secret {
+        told_in: &[earlier],
+        ..hidden
+    };
+    let people_twice = [names[0], names[0]];
+    let chapters = [earlier, chapter];
+    for (people, list, chapter_order, expected_questions, allowed_out) in [
+        (None, vec![], &chapters[..], 0, false),
+        (Some(&[][..]), vec![], &chapters[..], 0, true),
+        (Some(&names[..]), vec![hidden], &chapters[..], 1, true),
+        (Some(&names[..]), vec![hidden], &[][..], 1, true),
+        (
+            Some(&people_twice[..]),
+            vec![told, hidden],
+            &chapters[..],
+            1,
+            true,
+        ),
+        (None, vec![hidden], &chapters[..], 1, false),
+    ] {
+        scenario(|w, b, d, t| {
+            let key = order(w, d, t, "one", 0, "running")?;
+            let first = begin(
+                w,
+                b,
+                t,
+                &key,
+                d,
+                Goal::New {
+                    kind: DocumentKind::Press,
+                    channel: Channel::External,
+                    audience: None,
+                },
+                1,
+            )?;
+            let doc = prepared(&[("a", "春天来了。")]);
+            let made = super::Made {
+                manuscript: Some((ai7_protocol::ids::RoundId::random(), VersionId::random())),
+                used: &MadeWith {
+                    task: t,
+                    skills: vec![],
+                    model: "replay".into(),
+                    method: None,
+                },
+            };
+            let cx = super::ReviewContext {
+                channel: Channel::External,
+                people,
+                sources: Some(check::Sources {
+                    grounds: &[],
+                    claims: &[],
+                    answers: Some(&[check::Answer {
+                        at: check::SentenceAt {
+                            passage: 1,
+                            sentence: 0,
+                        },
+                        said: "支持",
+                    }]),
+                }),
+                secrets: Some(check::Secrets {
+                    list: &list,
+                    chapters: chapter_order,
+                }),
+                ..context()
+            };
+            let report = super::screen_draft(doc.draft(), cx);
+            let questions = super::spoiler_questions(doc.draft(), cx, &report);
+            assert_eq!(questions.len(), expected_questions);
+            let answers: Vec<_> = questions.iter().map(|q| (q.id.clone(), false)).collect();
+            assert!(matches!(
+                super::publish(
+                    w,
+                    &first,
+                    super::Delivery {
+                        prepared: &doc,
+                        context: cx,
+                        spoiler_answers: &answers,
+                        made: &made,
+                        rating: super::Rating::Keep
+                    },
+                    2
+                )?,
+                super::Published::Written { .. }
+            ));
+            let id = versions(w, d)?[0].id;
+            assert_eq!(allowed(w, id, Channel::External)?, allowed_out);
+            if people.is_none() {
+                let n:i64=w.query_row("SELECT count(*) FROM checks WHERE seal IN ('fact_scanned','spoiler_scanned')",[],|r|r.get(0)).unwrap();
+                assert_eq!(n, 0);
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn fourth_editor_title_quote_only_warns() {
+    let title = "“稿件里根本不存在的长引文”";
+    let doc = super::PreparedDraft::structured_with_title(draft(title), &[], true, SetBy::Editor);
+    assert!(!doc.retry_title());
+    assert!(doc.notices().iter().any(|n| n.section == "标题"));
+    assert!(doc.draft().title == title);
+    assert!(super::PreparedDraft::structured(draft(title), &[], true).retry_title());
+}
+
+#[test]
+fn fourth_revise_does_not_return_editor_duplicates_to_the_model() {
+    let id = FindingId::random();
+    for ai in [false, true] {
+        let mut old = prepared(&[("a", "甲"), ("b", "乙")]).draft;
+        for section in &mut old.body.sections {
+            section.set_by = SetBy::Editor;
+            section.entry.as_mut().unwrap().findings.push(id);
+        }
+        if ai {
+            old.body.sections[0].set_by = SetBy::Ai7;
+        }
+        let updated = super::revise(
+            &old,
+            &[],
+            &[
+                ("a".into(), calc::Update::Keep),
+                ("b".into(), calc::Update::Keep),
+            ],
+            prepared(&[]),
+        );
+        if ai {
+            assert_eq!(updated.prepared.retry_sections(), ["a"]);
+        } else {
+            assert!(updated.prepared.retry_sections().is_empty());
+        }
+        assert!(
+            updated
+                .prepared
+                .notices()
+                .iter()
+                .any(|n| n.reason.contains("列了多次"))
+        );
+        assert!(updated.prepared.draft().body.sections == old.body.sections);
     }
 }

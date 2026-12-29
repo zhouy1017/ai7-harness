@@ -233,6 +233,12 @@ pub(super) fn is_other(s: &Section) -> bool {
 
 /// 整稿拼好以后按照原先的归属重排。撤掉的一节也不能带走它的发现。
 pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
+    super::writing::check_findings(&mut reply.draft, &mut reply.retry, &mut reply.notices);
+    if !reply.retry.is_empty() {
+        return;
+    }
+    // 编辑改定的重复编号只提醒。对编号时只算一次，回填后保留各节列明的出处。
+    let mut editor = BTreeMap::new();
     // 新稿明确交来的归属优先；旧节被替换时未再列出的编号仍保留。
     let mut known = Vec::new();
     let mut groups = Vec::new();
@@ -241,10 +247,18 @@ pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
         if let Some(entry) = &section.entry {
             known.extend_from_slice(&entry.findings);
             if !is_other(section) {
-                assigned.extend(entry.findings.iter().copied());
+                if section.set_by == SetBy::Editor {
+                    editor.insert(section.key.clone(), entry.findings.clone());
+                }
+                let ids = entry
+                    .findings
+                    .iter()
+                    .copied()
+                    .filter(|id| assigned.insert(*id))
+                    .collect();
                 groups.push(crate::calc::Point {
                     title: section.key.clone(),
-                    ids: entry.findings.clone(),
+                    ids,
                 });
             }
         }
@@ -272,5 +286,17 @@ pub(super) fn regroup(old: &Draft, reply: &mut super::PreparedDraft) {
     }
     if regroup_body(&mut reply.draft, &known, &groups).is_err() {
         reply.retry.push("发现归并".into());
+        return;
+    }
+    for section in &mut reply.draft.body.sections {
+        if let Some(ids) = editor.remove(&section.key)
+            && let Some(entry) = &mut section.entry
+        {
+            for id in ids {
+                if !entry.findings.contains(&id) {
+                    entry.findings.push(id);
+                }
+            }
+        }
     }
 }

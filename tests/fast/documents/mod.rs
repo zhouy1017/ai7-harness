@@ -205,10 +205,10 @@ fn review_structured_publication_keeps_internal_blocks_separate() {
                     prepared: &prepared,
                     spoiler_answers: &[],
                     rating: core::Rating::Keep,
-                    context: check::Article {
+                    context: core::ReviewContext {
                         channel: Channel::External,
-                        passages: &[],
-                        people: &[],
+
+                        people: None,
                         titles: &[],
                         manuscript: Some(&[]),
                         sources: Some(check::Sources {
@@ -252,7 +252,7 @@ fn review_structured_publication_keeps_internal_blocks_separate() {
         .unwrap();
 }
 
-use ai7_documents::{calc, check};
+use ai7_documents::calc;
 use ai7_protocol::error::ServiceError;
 use ai7_protocol::{
     ids::{ParagraphId, RoundId},
@@ -365,10 +365,10 @@ fn file(
                 paragraphs: &[p],
                 stale: &Default::default(),
             },
-            context: check::Article {
+            context: core::ReviewContext {
                 channel: ai7_protocol::work::terms::Channel::Internal,
-                passages: &[],
-                people: &[],
+
+                people: None,
                 titles: &[],
                 manuscript: Some(&[]),
                 sources: None,

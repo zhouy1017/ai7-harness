@@ -24,8 +24,8 @@ pub use versions::{
 };
 pub use writing::{
     ARTICLE_DIRECTIONS, ChangedParagraph, DraftReply, DraftSection, Notice, PreparedDraft,
-    SpoilerQuestion, WritingInput, WritingMaterial, passages, prepare_draft, screen_draft,
-    spoiler_questions, update_material, writing_material,
+    ReviewContext, SpoilerQuestion, WritingInput, WritingMaterial, passages, prepare_draft,
+    screen_draft, spoiler_questions, update_material, writing_material,
 };
 
 #[cfg(test)]

@@ -22,44 +22,60 @@ pub struct Filled {
     pub(crate) review_at: Vec<usize>,
     pub(crate) dropped_at: Option<usize>,
     pub(crate) unverified_at: Option<usize>,
+    pub(crate) needs_placeholder: bool,
 }
 
-/// 【初值】概念短语最长字数，带句末标点的仍按引文核对。
+/// 【初值】不超过这个字数、又不是引出一句话的短引号，可以是概念名。
 const CONCEPT_LENGTH: usize = 8;
-/// 【初值】引出原话的词。其后的短引号也要当引文核对。
-const SPEECH: &[&str] = &[
-    "说",
+/// 【初值】在核查共用的说话词和排除表之外，补起草时常见的写法。
+const EXTRA_SPEECH: &[&str] = &[
     "道",
-    "问",
-    "答",
-    "喊",
-    "写道",
-    "写",
     "回答",
-    "表示",
-    "叫",
-    "讲",
-    "称",
     "说过",
-    "说道",
-    "问道",
-    "喊道",
     "补充",
     "指出",
     "感叹",
-    "嚷",
     "告诉我",
+    "承认",
+    "坦白",
+    "回应",
+    "吼",
+    "叹",
+    "说着",
+    "原话是",
+];
+const NON_SPEECH: &[&str] = &[
+    "知道", "报道", "味道", "道路", "渠道", "轨道", "隧道", "街道", "公道", "难道", "指导", "地道",
 ];
 
-fn concept(before: &str, said: &str) -> bool {
-    let prefix = before.trim_end_matches(|c: char| {
-        closing(c).is_some() || c.is_whitespace() || matches!(c, ':' | '：' | ',' | '，')
-    });
-    said.chars().count() <= CONCEPT_LENGTH
-        && said
-            .chars()
-            .all(|c| c.is_alphanumeric() || c.is_whitespace())
-        && !SPEECH.iter().any(|word| prefix.ends_with(word))
+fn speech(prefix: &str) -> bool {
+    crate::check::SAYS
+        .iter()
+        .chain(EXTRA_SPEECH)
+        .any(|word| prefix.ends_with(word))
+        && !crate::check::NOT_SAYS
+            .iter()
+            .chain(NON_SPEECH)
+            .any(|word| prefix.ends_with(word))
+}
+
+fn concept(before: &str, said: &str, after: &str) -> bool {
+    let separator =
+        |c: char| c.is_whitespace() || matches!(c, ':' | '：' | ',' | '，' | '—' | '–' | '-');
+    let prefix = before.trim_end_matches(|c| closing(c).is_some() || separator(c));
+    let tail = after.trim_start_matches(|c| closes_only(c) || closing(c).is_some() || separator(c));
+    let speaker = tail
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    !(speech(prefix)
+        || (speaker.chars().count() <= crate::check::limits::SAID_WITHIN && speech(speaker)))
+        && !said.contains(['，', ',', '。', '！', '!', '？', '?', '…', '；', ';'])
+        && !said.char_indices().any(|(i, c)| {
+            c == '.'
+                && !(said[..i].ends_with(|c: char| c.is_ascii_digit())
+                    && said[i + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        })
 }
 
 /// 原话在核对稿里的记号。用私用区的字，模型写的里面先去掉。
@@ -526,6 +542,7 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
     let mut original = Vec::new();
     let mut dropped_at = None;
     let mut unverified_at = None;
+    let mut needs_placeholder = false;
     let mut review_at = Vec::new();
     let draft = draft.replace(MARK, "");
     let mut text = String::new();
@@ -595,12 +612,20 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
         let known = source
             .values()
             .any(|paragraph| ground_quote(paragraph, &said, None) != Grounding::Missing);
-        if !matches!(policy, Policy::Legacy) && concept(&marked[..start], &said) {
-            if !known {
+        if !matches!(policy, Policy::Legacy) && said.chars().count() <= CONCEPT_LENGTH {
+            if known {
+                continue;
+            }
+            if concept(&marked[..start], &said, &marked[start + span.len()..]) {
                 review_at.push(original[start]);
                 review.push(said);
+                continue;
             }
-        } else if matches!(policy, Policy::Model) || !known {
+        }
+        if matches!(policy, Policy::Model) || !known {
+            if unverified_at.is_none() {
+                needs_placeholder = known;
+            }
             unverified_at.get_or_insert(original[start]);
             unverified.push(said);
         }
@@ -614,5 +639,6 @@ fn fill_impl(draft: &str, source: &BTreeMap<ParagraphId, String>, policy: Policy
         review_at,
         dropped_at,
         unverified_at,
+        needs_placeholder,
     }
 }

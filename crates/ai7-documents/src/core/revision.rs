@@ -146,6 +146,7 @@ pub fn revise(
         let changed_quote = one.entry.iter().flat_map(|entry| &entry.seen)
             .any(|q| touched.contains(&q.at.paragraph)) || one.blocks.iter().any(|block| {
                 matches!(block, Block::Quote { at: Some(at), .. } if touched.contains(&at.paragraph))
+                    || matches!(block, Block::Item { seen:Some(q),.. } if touched.contains(&q.at.paragraph))
             });
         let revise = settled.revised.contains(&one.key);
         let remove = settled.withdrawn.contains(&one.key);
@@ -180,7 +181,21 @@ pub fn revise(
             reply
                 .notices
                 .push(Notice::new(&one.key, "", "沿用旧稿结论，未复核"));
+            let mut unchecked = Vec::new();
             for block in &mut one.blocks {
+                if let Block::Item { seen, .. } = block
+                    && seen
+                        .as_ref()
+                        .is_some_and(|q| touched.contains(&q.at.paragraph))
+                    && let Some(q) = seen.take()
+                {
+                    reply.notices.push(Notice::new(
+                        &one.key,
+                        &q.quote,
+                        "原文有变，引文核不上，未核实",
+                    ));
+                    unchecked.push(q);
+                }
                 if let Block::Quote { text, at, verified } = block
                     && at.is_some_and(|p| touched.contains(&p.paragraph))
                 {
@@ -195,12 +210,16 @@ pub fn revise(
                 entry.seen.retain(|q| {
                     let keep = !touched.contains(&q.at.paragraph);
                     if !keep {
+                        unchecked.push(q.clone());
                         reply
                             .notices
                             .push(Notice::new(&one.key, &q.quote, "原文有变，引文核不上"));
                     }
                     keep
                 });
+            }
+            if one.set_by == SetBy::Editor {
+                super::writing::keep_unverified(one, unchecked);
             }
         }
     }
