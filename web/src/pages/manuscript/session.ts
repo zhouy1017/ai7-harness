@@ -3,7 +3,6 @@ import type { BookSummary } from "../../generated/BookSummary";
 import type { DataVersion } from "../../generated/DataVersion";
 import type { EditChange } from "../../generated/EditChange";
 import type { LocalDraft } from "../../generated/LocalDraft";
-import type { Paragraph } from "../../generated/Paragraph";
 import type { ParagraphId } from "../../generated/ParagraphId";
 import type { Part } from "../../generated/Part";
 import type { PartitionVersion } from "../../generated/PartitionVersion";
@@ -36,6 +35,7 @@ import { Drafts, type SaveState, type Swap, UNKNOWN } from "./drafts";
 import { Editor, type EditorEvents, type Refusal } from "./editor";
 import { LocalDrafts } from "./localDrafts";
 import { type Conflict, mergeAll, type Unsaved } from "./merging";
+import { type PageRead, readWhole, type Saved } from "./reading";
 import { headsOfNotes, leftNotes } from "./structure";
 
 const REFUSALS: Record<Refusal, string> = {
@@ -61,11 +61,6 @@ export interface Notice extends Plain {
 /** 右栏放哪一样。都不放时，稿件占满。 */
 export type Side = "marks" | "versions" | "outline";
 const SIDES: readonly Side[] = ["marks", "versions", "outline"];
-
-interface Saved {
-  all: Shown[];
-  version: DataVersion;
-}
 
 /** 两边都改过、等编辑来定的，一次问一处。 */
 interface Asking {
@@ -1003,6 +998,7 @@ export class Session {
     try {
       await work();
     } catch (caught) {
+      if (this.#gone) return;
       // 断开时没读成的，重新连上以后会再读。
       if (this.app.client.link.state !== "ready") return;
       if (this.#open && this.#restarted) this.#tellUnchecked();
@@ -1029,6 +1025,7 @@ export class Session {
   async #readNew({ editor, drafts }: Opened): Promise<Saved | undefined> {
     const { manuscript } = this.book.value;
     const since = drafts.version;
+    const links = this.#links;
     const first = await this.#readPage("body", 0, since);
     if (!first) return undefined;
     try {
@@ -1048,7 +1045,8 @@ export class Session {
     } catch {
       // 说不出改了哪几段，就从头读。
     }
-    return this.#readAll(first);
+    // 途中断开又接上过，头一页可能是换掉的那个库的。
+    return this.#readAll(links === this.#links ? first : undefined);
   }
 
   #readPage(part: Part, skip: number, known?: DataVersion) {
@@ -1060,32 +1058,20 @@ export class Session {
   }
 
   /**
-   * 读一部稿件的全部段落。脚注、尾注每次都读：正文里没有号码，也可能有留下的注文。
+   * 读一份全的，见 `readWhole`。读的途中稿件变了、断开又接上过，就从头再读；书放掉了就不读了。
    * `first` 是已经读到的第一页。
    */
   async #readAll(first?: PageRead): Promise<Saved> {
     for (;;) {
-      const all: Shown[] = [];
-      let version: DataVersion | undefined;
-      let torn = false;
-      for (const part of ["body", "footnote", "endnote"] as const) {
-        let count = 0;
-        let total = 0;
-        do {
-          const page: PageRead = first ?? (await this.#readPage(part, count))!;
-          first = undefined;
-          version ??= page.version;
-          // 读到一半稿件变了，前后两页对不上，从头再读。
-          torn = page.version !== version;
-          if (torn) break;
-          ({ total } = page.value);
-          const { paragraphs } = page.value;
-          count += paragraphs.length;
-          for (const one of paragraphs) all.push(shown(one, part));
-        } while (count < total);
-        if (torn) break;
-      }
-      if (!torn) return { all, version: version! };
+      const links = this.#links;
+      const saved = await readWhole(
+        async (part, skip) => (await this.#readPage(part, skip))!,
+        () => this.#gone || links !== this.#links,
+        first,
+      );
+      if (this.#gone) throw toFailure("这本书已经放掉了");
+      if (saved) return saved;
+      first = undefined;
     }
   }
 
@@ -1242,18 +1228,6 @@ export class Session {
     else if (this.#leftNotes.length > 0) this.#askNotes();
     else this.notice.set(undefined);
   }
-}
-
-type PageRead = {
-  value: { total: number; paragraphs: Paragraph[] };
-  version: DataVersion;
-};
-
-function shown(
-  { id, text, level, anchors, cell }: Paragraph,
-  part: Part,
-): Shown {
-  return { id, text, level, anchors, cell, part };
 }
 
 /** 这几份依次做在 `all` 上是什么样子。有一份改之前的字对不上，或者做不上去，就没有。 */
