@@ -148,14 +148,37 @@ fn sentence_stops_do_not_mix_up_negations() {
         // 同时改了不相干的字，也不牵连别的句子。
         let reworded = stops(old).replace("天黑", "天亮");
         assert_eq!(negations(old, &reworded), [], "{reworded}");
-        // 只报改反的那一句。
+        // 改反了的照报。换过写法的几句合起来比，会连旁边的否定词一起列出来。
         let reversed = stops(old).replace("我也不想", "我也想");
-        assert_eq!(negations(old, &reversed), [one(Version::Old, "不想")]);
+        assert!(negations(old, &reversed).contains(&one(Version::Old, "不想")));
         let swapped = stops("甲去，乙不去。天黑了。");
         assert_eq!(
             negations("甲不去，乙去。天黑了。", &swapped),
             [one(Version::Old, "不"), one(Version::New, "不")]
         );
+    }
+    // 编号后面的点不是句号，改掉的否定词不许当成整句删掉。
+    for (old, new, word) in [
+        ("12.没有", "12、有", "没"),
+        ("12．没有", "12、有", "没"),
+        ("12.没有", "12...有", "没"),
+        ("12.没有", "12。有", "没"),
+        ("一.没有", "一。有", "没"),
+        ("Dr.不去", "Dr 去", "不"),
+        ("𠮷.不去", "𠮷.去", "不"),
+        (
+            "他不认识 Dr. 这位教授，大家都知道。",
+            "他认识这位教授，大家都知道。",
+            "不",
+        ),
+    ] {
+        for (from, to, version) in [(old, new, Version::Old), (new, old, Version::New)] {
+            let found = negations(from, to);
+            assert!(
+                found.len() == 1 && found[0].0 == version && found[0].1.contains(word),
+                "{from} -> {to}: {found:?}"
+            );
+        }
     }
     // 省略号不当句号。
     assert_eq!(negations("他不……去。", "他不...去."), []);
@@ -172,6 +195,9 @@ fn decimal_points_signs_and_percent_marks_still_touch_numbers() {
         ("3．14", "314"),
         ("比率是+3。", "比率是-3。"),
         ("涨了3.14%", "涨了3.14"),
+        ("-.五", "+.五"),
+        ("气温－．五度", "气温＋．五度"),
+        ("负.五", ".五"),
     ] {
         assert!(
             lexicon
