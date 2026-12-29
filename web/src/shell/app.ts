@@ -5,7 +5,12 @@ import type { Position } from "../generated/Position";
 import type { ServiceError } from "../generated/ServiceError";
 import { packageSession } from "../pages/library/session";
 import { type Kept, LocalDrafts, worst } from "../pages/manuscript/localDrafts";
-import { Session, type Step, undone } from "../pages/manuscript/session";
+import {
+  Session,
+  type Step,
+  tellOfCards,
+  undone,
+} from "../pages/manuscript/session";
 import { versionsOf } from "../pages/versions/state";
 import { type Link, ServiceClient } from "../transport/client";
 import { ServiceFailure } from "../transport/frame";
@@ -312,19 +317,24 @@ export class App {
   }
 
   /**
-   * 和 `release` 一样，只是编辑说了没存的字不要了（或者已经另存过）：本机记着的那一份先清掉。
-   * 没清掉返回 `false`，这一页和字都还在。
+   * 和 `release` 一样，只是编辑说了手里的都不要了（或者字已经另存过）：没存的字、写到一半的批注、
+   * 排着的几步。本机记着的先清。
+   *
+   * 几本要么都放，要么都不放：有一本没清掉，或者等的时候又改了、又点了别的，就返回 `false`，
+   * 当什么都没有丢，由调用方再问。
    */
-  async discard(book: BookId): Promise<boolean> {
-    const session = this.#sessions.get(book);
-    if (!session) return true;
-    const decided = this.#steps;
-    // 等的时候又点的几步，编辑没有说不要。
-    if (!(await session.leave()) || this.#addedSince(decided)) {
-      session.stay();
+  async discard(...books: BookId[]): Promise<boolean> {
+    const sessions = books.flatMap((id) => this.#sessions.get(id) ?? []);
+    const agreed = sessions.map((session) => session.held);
+    const cleared = await Promise.all(
+      sessions.flatMap((one) => [one.leave(), one.leaveHalfWritten()]),
+    );
+    const more = sessions.some((one, nth) => one.heldMore(agreed[nth]!));
+    if (more || !cleared.every((one) => one)) {
+      for (const session of sessions) session.stay();
       return false;
     }
-    this.#forget(session);
+    for (const session of sessions) this.#forget(session);
     return true;
   }
 
@@ -848,7 +858,7 @@ export class App {
         changed() ? this.#askAgain() : act();
     const more = (): boolean => this.#left.length > 0;
     return {
-      text: `${tellOfCards(half)}窗口先没有关。${how[kept]}`,
+      text: `${half.map(tellOfCards).join("")}窗口先没有关。${how[kept]}`,
       buttons: [
         [
           "回去接着写",
@@ -999,7 +1009,7 @@ export class App {
     };
     const cards =
       half.length > 0
-        ? `${tellOfCards(half)}另存的文件里没有它们，${how[keptOf(half)]}`
+        ? `${half.map(tellOfCards).join("")}另存的文件里没有它们，${how[keptOf(half)]}`
         : "";
     return {
       text: `${copied ? "文字已经另存成文件了，" : words ? "还有文字没有保存，" : "还有没做完的，"}窗口先没有关。${tellOf(left, this.#laterWords)}${cards}`,
@@ -1053,16 +1063,4 @@ function tellOf(sessions: readonly Session[], later: string): string {
     return undoneYet ? `${words}另外${undoneYet}` : words;
   });
   return books.join("") || "没有还没保存的字。";
-}
-
-/** 每本书有几条批注写到一半，写了些什么。 */
-function tellOfCards(sessions: readonly Session[]): string {
-  return sessions
-    .map(({ halfWritten: { written: all }, book }) => {
-      const begins = all.slice(0, 3).map((one) => `“${one}”`);
-      const more = all.length > begins.length ? "等" : "";
-      const { title } = book.value.info;
-      return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;
-    })
-    .join("");
 }

@@ -455,7 +455,7 @@ test("合并要动的书还有没存好的字：先说出来，不合并", async
   await readyToMerge(page);
   await button(page, "开始合并").click();
   await expect(page.getByRole("alert")).toContainText(
-    "《桂花巷》还有没存好的文字，现在什么都没有动",
+    "《桂花巷》还有没存好的文字、批注或还没做完的一步，现在什么都没有动",
   );
   await expect(button(page, "开始合并")).toBeEnabled();
   expect(await sent(page, "merge.apply")).toEqual([]);

@@ -96,6 +96,8 @@ export interface Adding {
 /** 写到一半的批注：各是怎么开头的，本机记得怎么样。 */
 export interface HalfWritten {
   written: string[];
+  /** 各写了什么，全的。 */
+  words: string[];
   kept: Kept;
 }
 
@@ -668,7 +670,7 @@ export class Model {
     for (const one of this.#asides.values()) {
       if (!written.some((other) => other.includes(one))) written.push(one);
     }
-    return { written: written.map(beginning), kept: this.kept };
+    return { written: written.map(beginning), words: written, kept: this.kept };
   }
 
   /** 写到一半的，本机记得怎么样。 */

@@ -122,6 +122,13 @@ interface Left {
   readonly steps: readonly Step[];
 }
 
+/** 问编辑要不要丢的时候，这一页手里是什么样子，见 `Session.held`。 */
+export interface Held {
+  readonly text: string;
+  readonly cards: string;
+  readonly steps: ReadonlySet<Step>;
+}
+
 /** 这几步还没有做：说得出名字的说名字。 */
 export function undone(steps: readonly Step[]): string {
   const names = new Set(steps.flatMap(({ name }) => name ?? []));
@@ -129,6 +136,16 @@ export function undone(steps: readonly Step[]): string {
   const count = steps.length > 1 ? `${steps.length} 步` : "一步";
   const some = steps.length > 1 ? " " : "";
   return `刚才点的${which && `${which}那${some}`}${count}还没有做完`;
+}
+
+/** 这本书有几条批注写到一半，写了些什么。没有就是空的。 */
+export function tellOfCards({ halfWritten, book }: Session): string {
+  const { written: all } = halfWritten;
+  if (all.length === 0) return "";
+  const begins = all.slice(0, 3).map((one) => `“${one}”`);
+  const more = all.length > begins.length ? "等" : "";
+  const { title } = book.value.info;
+  return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;
 }
 
 /**
@@ -310,6 +327,25 @@ export class Session {
   /** 现在放掉这一页就会丢东西：上面那些，和写到一半、本机还没有记下的批注。 */
   get holds(): boolean {
     return this.unfinished || this.unsettled.cards !== "stored";
+  }
+
+  /** 手里现在的样子。编辑说了不要，只算说到问他的那一刻；以后变了没有，拿 `heldMore` 比。 */
+  get held(): Held {
+    return {
+      text: this.#open ? this.#copyText() : "",
+      cards: JSON.stringify(this.halfWritten.words),
+      steps: new Set(this.#undone),
+    };
+  }
+
+  /** 那时以后又改了字、又写了批注、又点了别的。 */
+  heldMore(then: Held): boolean {
+    const { text, cards, steps } = this.held;
+    return (
+      text !== then.text ||
+      cards !== then.cards ||
+      [...steps].some((one) => !then.steps.has(one))
+    );
   }
 
   /** 眼前的字都在另存的那份文件里，之后没有再改过。 */
@@ -602,6 +638,19 @@ export class Session {
     return this.#load(
       open ? () => this.#check(open) : () => this.#openEditor(),
     );
+  }
+
+  /**
+   * 这本书在库里换成了备份、合并里的那一份，这一页手里还有没存的，放不掉：和换过服务进程一样，
+   * 整份核对过才接着交。
+   */
+  swapped(): void {
+    if (!this.#open) return this.missed();
+    this.#open.drafts.pause();
+    this.#links += 1;
+    this.#restarted = true;
+    this.#renewNext = this.#loading;
+    void this.refresh();
   }
 
   /**
