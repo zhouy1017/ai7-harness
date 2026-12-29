@@ -18,7 +18,7 @@ use ai7_store::{
     queue::{Write, identity},
     unreadable,
 };
-use rusqlite::{Connection, Params, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::Serialize;
 
 pub(super) fn broken() -> ServiceError {
@@ -334,6 +334,7 @@ pub enum Delivery {
     Paused,
     Inactive,
     Done,
+    DoneWithGaps { rejected: usize },
     Missing(Vec<Span>),
 }
 
@@ -349,8 +350,28 @@ pub fn deliver_list(
 ) -> Result<Delivery, ServiceError> {
     use ai7_model::send::{Outcome, Refusal};
     use ai7_protocol::work::status::SendOutcome;
-    if !matches!(guard::look(w,p,line,now)?,Answered::Collect{attempt} if attempt==id) {
-        return Ok(Delivery::Inactive);
+    let step = step_id(p);
+    match guard::look(w, p, line, now)? {
+        Answered::Collect { attempt } if attempt == id => {}
+        Answered::Reuse { artifact, .. } if artifact == id.to_string() => {}
+        _ => {
+            // 同一份坏回执只计一次，其他订阅者也能读到处理结果。
+            let previous = w
+                .query_row(
+                    "SELECT json_extract(c.body,'$.retry') FROM checkpoints c
+                JOIN run_steps r ON r.task=c.task AND r.order_key=c.order_key
+                WHERE c.id=?1 AND r.id=?2 AND r.state IN ('ready','parked')",
+                    params![format!("format/{id}/{step}"), step],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()
+                .map_err(unreadable)?;
+            return Ok(match previous {
+                Some(true) => Delivery::AskAgain,
+                Some(false) => Delivery::Paused,
+                None => Delivery::Inactive,
+            });
+        }
     }
     let Some(receipt) = guard::answer(w, id)? else {
         return Ok(Delivery::Inactive);
@@ -365,10 +386,11 @@ pub fn deliver_list(
         }
         _ => return Ok(Delivery::Inactive),
     };
+    let text = unfence(&text);
     let items = if cut {
-        prefix(&text)
+        prefix(text)
     } else {
-        serde_json::from_str::<Vec<serde_json::Value>>(&text).ok()
+        serde_json::from_str::<Vec<serde_json::Value>>(text).ok()
     };
     let mut valid = Vec::new();
     let mut checked = Vec::new();
@@ -376,7 +398,8 @@ pub fn deliver_list(
     asked
         .add(&p.draft, &guard::asked(w, id, p)?.spans)
         .map_err(|_| broken())?;
-    let mut malformed = items.is_none();
+    let malformed = items.is_none();
+    let mut rejected = 0;
     for item in items.into_iter().flatten() {
         if let Some(span) = check(&item)
             && asked
@@ -386,31 +409,11 @@ pub fn deliver_list(
             valid.push(item);
             checked.push(span);
         } else {
-            malformed = true;
+            rejected += 1;
         }
     }
     if !cut && malformed {
-        guard::unusable(w, id)?;
-        let next = guard::look(w, p, line, now)?;
-        if matches!(next, Answered::Go(_)) {
-            change(
-                w,
-                "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch()
-                WHERE state IN ('running','held') AND id IN (SELECT step FROM subscriptions
-                WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1))",
-                [id.to_string()],
-            )?;
-            change(
-                w,
-                "UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
-                WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1)",
-                [id.to_string()],
-            )?;
-            touch(w)?;
-            return Ok(Delivery::AskAgain);
-        }
-        park(w, &step_id(p), &GapWhy::BadAnswer {}, false)?;
-        return Ok(Delivery::Paused);
+        return malformed_list(w, p, line, now, id);
     }
     let body = json(&valid);
     let made = Made {
@@ -419,7 +422,84 @@ pub fn deliver_list(
         body: &body,
         checked: cut.then_some(&checked),
     };
-    deliver(w, p, line, now, id, made, None)
+    let result = deliver(w, p, line, now, id, made, None)?;
+    if result == Delivery::Done && rejected > 0 {
+        list_gaps(w, &step, &id.to_string(), rejected as i64)?;
+        return Ok(Delivery::DoneWithGaps { rejected });
+    }
+    Ok(result)
+}
+
+fn list_gaps(w: &Write<'_>, step: &str, id: &str, rejected: i64) -> Result<(), ServiceError> {
+    change(w,"INSERT INTO checkpoints(id,task,order_key,kind,body)
+        SELECT ?2,task,order_key,'list_gaps',json_object('artifact',?3,'rejected',?4) FROM run_steps WHERE id=?1",
+        params![step,format!("gaps/{id}/{step}"),id,rejected])?;
+    Ok(())
+}
+
+fn unfence(text: &str) -> &str {
+    let t = text.trim();
+    let Some(fenced) = t.strip_prefix("```") else {
+        return t;
+    };
+    let Some((_, body)) = fenced.split_once('\n') else {
+        return t;
+    };
+    body.trim_end().strip_suffix("```").unwrap_or(body).trim()
+}
+
+fn malformed_list(
+    w: &mut Write<'_>,
+    p: &Piece,
+    line: &Through,
+    now: &Now,
+    id: AttemptId,
+) -> Result<Delivery, ServiceError> {
+    let waiting = {
+        let mut q=w.prepare("SELECT s.step,a.send_key FROM subscriptions s JOIN attempts a USING(send_key)
+            JOIN run_steps r ON r.id=s.step WHERE a.id=?1 AND s.delivery='waiting' AND r.state IN ('running','ready','held')").map_err(unreadable)?;
+        q.query_map([id.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(unreadable)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unreadable)?
+    };
+    let step = step_id(p);
+    let Some((_, key)) = waiting.iter().find(|(s, _)| s == &step) else {
+        return Ok(Delivery::Inactive);
+    };
+    guard::unusable(w, id)?;
+    let already=w.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints c JOIN subscriptions s ON s.step=json_extract(c.body,'$.step')
+        WHERE c.kind='list_format' AND json_extract(c.body,'$.key')=?1 AND s.send_key=?1 AND s.delivery='waiting'
+        AND json_extract(c.body,'$.retry')=1)",[key],|r|r.get::<_,bool>(0)).map_err(unreadable)?;
+    let retry = !already && matches!(guard::look(w, p, line, now)?, Answered::Go(_));
+    for (s, k) in waiting {
+        change(w,"INSERT INTO checkpoints(id,task,order_key,kind,body)
+            SELECT ?2,task,order_key,'list_format',json_object('key',?3,'step',?1,'retry',?4) FROM run_steps WHERE id=?1",
+            params![s,format!("format/{id}/{s}"),k,retry])?;
+        if retry {
+            change(
+                w,
+                "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch() WHERE id=?1",
+                [s],
+            )?;
+        } else {
+            park(w, &s, &GapWhy::BadAnswer {}, false)?;
+        }
+    }
+    change(
+        w,
+        "UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
+                WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1)",
+        [id.to_string()],
+    )?;
+    touch(w)?;
+    Ok(if retry {
+        Delivery::AskAgain
+    } else {
+        Delivery::Paused
+    })
 }
 
 fn prefix(text: &str) -> Option<Vec<serde_json::Value>> {
@@ -533,7 +613,7 @@ pub fn deliver(
               params![json(&stage).trim_matches('"'),para.id.to_string(),p.order.task.to_string()])?;
         }
     }
-    let done = left.is_empty() && made.checked.is_none();
+    let done = left.is_empty();
     change(
         w,
         "UPDATE run_steps SET state=?2,result=?3,spans=?4,why=NULL,at=unixepoch() WHERE id=?1",
@@ -553,4 +633,52 @@ pub fn deliver(
     } else {
         Delivery::Missing(left)
     })
+}
+
+/// 直接复用没有订阅。写之前重查轻门和稿件，崩溃时尚未写成的步骤仍能重新领取。
+pub(super) fn reuse(
+    w: &mut Write<'_>,
+    p: &Piece,
+    line: &Through,
+    now: &Now,
+    ids: &[String],
+) -> Result<bool, ServiceError> {
+    let found = match guard::look(w, p, line, now)? {
+        Answered::Reuse { artifact, .. } => vec![artifact],
+        Answered::Covered { artifacts } => artifacts,
+        _ => return Ok(false),
+    };
+    if ids != found || ids.is_empty() || !unchanged(w, p, &p.spans)? {
+        return Ok(false);
+    }
+    let step = step_id(p);
+    if change(w,"UPDATE run_steps SET state='done',why=NULL,result=?2,at=unixepoch()
+        WHERE id=?1 AND state='running' AND task IN (SELECT id FROM tasks WHERE state IN ('running','waiting'))
+        AND (task,order_key) IN (SELECT task,key FROM work_orders WHERE state IN ('waiting','running'))",
+        params![step,ids[0]])?==0{return Ok(false)}
+    if ids.len() > 1 {
+        change(
+            w,
+            "INSERT INTO checkpoints(id,task,order_key,kind,body) SELECT ?2,task,order_key,'covered',?3 FROM run_steps WHERE id=?1",
+            params![step, format!("covered/{step}"), json(&ids)],
+        )?;
+    }
+    for id in ids {
+        let gaps = w
+            .query_row(
+                "SELECT coalesce(max(json_extract(body,'$.rejected')),0) FROM checkpoints
+            WHERE kind='list_gaps' AND json_extract(body,'$.artifact')=?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(unreadable)?;
+        if gaps > 0 {
+            list_gaps(w, &step, id, gaps)?;
+        }
+    }
+    change(w,"UPDATE subscriptions SET delivery='received',at=unixepoch() WHERE step=?1 AND delivery='waiting'
+        AND send_key IN (SELECT send_key FROM attempts WHERE id IN (SELECT value FROM json_each(?2)))",params![step,json(&ids)])?;
+    touch(w)?;
+    listing::post(w, p.order.task)?;
+    Ok(true)
 }

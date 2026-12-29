@@ -13,7 +13,7 @@ mod dispatch;
 mod tree;
 pub use book::{Delivery, Restart, cancel, deliver, deliver_list, restart, withdraw};
 pub use dispatch::{Dispatch, Engine};
-pub use tree::{Start, finish_batch, pick, reorder};
+pub use tree::{Start, finish_batch, finish_order, pick, reorder};
 mod limits;
 mod rotation;
 pub use rotation::{Rotation, Schedule, Trying};

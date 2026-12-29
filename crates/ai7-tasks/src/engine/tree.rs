@@ -313,3 +313,54 @@ pub fn finish_batch(
     guard::save_tally(w, task, key, &tally)?;
     Ok(Some(judged))
 }
+
+/// 调用者给出核验过的回执。工单、任务页和事件要么一起前进，要么都不动。
+pub fn finish_order(
+    w: &mut Write<'_>,
+    receipt: &ai7_protocol::work::order::Receipt,
+) -> Result<bool, ServiceError> {
+    use ai7_protocol::work::order::Ending;
+    let state = match &receipt.ending {
+        Ending::Done {} => "done",
+        Ending::DoneWithGaps { gaps } if !gaps.is_empty() => "done_with_gaps",
+        _ => return Ok(false),
+    };
+    let task = receipt.task.to_string();
+    let key = &receipt.order.0;
+    let body:Option<String>=w.query_row("SELECT o.body FROM work_orders o JOIN tasks t ON t.id=o.task
+        WHERE o.task=?1 AND o.key=?2 AND t.state IN ('running','waiting') AND o.state IN ('running','waiting')
+        AND NOT EXISTS(SELECT 1 FROM run_steps s WHERE s.task=o.task AND s.order_key=o.key AND s.state<>'done')
+        AND (?3<>'done' OR NOT EXISTS(SELECT 1 FROM checkpoints c WHERE c.task=o.task AND c.order_key=o.key AND c.kind='list_gaps'))",
+        params![task,key,state], |r|r.get(0)).optional().map_err(unreadable)?;
+    let Some(body) = body else { return Ok(false) };
+    let o: WorkOrder = serde_json::from_str(&body).map_err(|_| broken())?;
+    if o.task != receipt.task
+        || o.key != receipt.order
+        || o.grant.round != receipt.round
+        || o.grant.version != receipt.version
+        || o.work != receipt.work
+        || o.target != receipt.target
+        || o.format != receipt.format
+    {
+        return Ok(false);
+    }
+    change(
+        w,
+        "UPDATE work_orders SET state=?3,receipt=?4,why=NULL,at=unixepoch() WHERE task=?1 AND key=?2",
+        params![task, key, state, json(receipt)],
+    )?;
+    let root:String=w.query_row("SELECT CASE WHEN sum(state NOT IN ('done','done_with_gaps'))>0 THEN 'running'
+        WHEN sum(state='done_with_gaps')>0 THEN 'done_with_gaps' ELSE 'done' END FROM work_orders WHERE task=?1",[&task],|r|r.get(0)).map_err(unreadable)?;
+    change(
+        w,
+        "UPDATE tasks SET state=?2,page=CASE WHEN ?2='running' THEN 'running' ELSE 'finished' END,why=NULL WHERE id=?1",
+        [&task, &root],
+    )?;
+    event(
+        w,
+        receipt.task,
+        "state",
+        &json(&json!({"state":root,"order":key,"ending":state})),
+    )?;
+    Ok(true)
+}

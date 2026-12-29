@@ -548,16 +548,27 @@ impl<'a> Engine<'a> {
             return Ok(Dispatch::Blocked(Blocked::Halted));
         }
         let revocation = now.revocation;
-        let permit = match guard::register(store, p, line.clone(), sending, now)? {
+        let response = guard::register(store, p.clone(), line.clone(), sending, now.clone())?;
+        let complete = |ids: Vec<String>| {
+            let route = line.clone();
+            store.finish(move |w| book::reuse(w, &p, &route, &now, &ids))
+        };
+        let permit = match response {
             Answered::Go(ticket) => ticket,
             Answered::Wait { attempt } => return Ok(Dispatch::Local(Answered::Wait { attempt })),
             Answered::Collect { attempt } => {
                 return Ok(Dispatch::Local(Answered::Collect { attempt }));
             }
             Answered::Reuse { artifact, differs } => {
+                if !complete(vec![artifact.clone()])? {
+                    return Ok(Dispatch::Blocked(Blocked::Halted));
+                }
                 return Ok(Dispatch::Local(Answered::Reuse { artifact, differs }));
             }
             Answered::Covered { artifacts } => {
+                if !complete(artifacts.clone())? {
+                    return Ok(Dispatch::Blocked(Blocked::Halted));
+                }
                 return Ok(Dispatch::Local(Answered::Covered { artifacts }));
             }
             Answered::Narrow { spans } => return Ok(Dispatch::Local(Answered::Narrow { spans })),

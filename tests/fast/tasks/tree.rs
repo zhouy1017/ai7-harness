@@ -18,6 +18,8 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
     let secret = "合成保密段落不应出现在本社库";
     a.asked = Some(secret.into());
     a.why = secret.into();
+    a.steps.retain(|s| s.id == "find");
+    a.steps[0].takes.clear();
     let mut b = a.clone();
     b.key = OrderKey("b".into());
     b.depends_on = vec![a.key.clone()];
@@ -31,7 +33,7 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
             asked: secret.into(),
             chapters: vec![],
         },
-        orders: vec![a.clone(), b],
+        orders: vec![a.clone(), b.clone()],
         routes: vec![],
         lines: vec![line.clone()],
         versions: versions.clone(),
@@ -52,14 +54,6 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
     );
 
     assert!(e.same_origin(&d.store(), id).unwrap());
-    library
-        .run(|w| {
-            w.execute("DELETE FROM settings WHERE id='engine.origin'", [])
-                .unwrap();
-            Ok(())
-        })
-        .unwrap();
-    assert!(!e.same_origin(&d.store(), id).unwrap());
     assert!(d.write(move |w| engine::reorder(
         w,
         id,
@@ -69,15 +63,108 @@ fn starting_freezes_one_view_and_never_relays_editor_text_or_runs_closed_work() 
         d.count("SELECT count(*) FROM work_orders WHERE key='a' AND place=1"),
         1
     );
-    d.sql("UPDATE work_orders SET state='done',receipt='{}' WHERE key='a'");
-    assert!(!d.write(move |w| engine::reorder(
-        w,
-        id,
-        &[OrderKey("a".into()), OrderKey("b".into())]
-    )));
-    d.sql("UPDATE tasks SET state='done',page='finished'");
+    let close = |order: &ai7_protocol::work::order::WorkOrder, gaps: bool| {
+        use ai7_protocol::work::order::{Ending, Gap, GapWhy};
+        let mut r = ai7_protocol::work::samples::sample("normal").receipt;
+        r.task = order.task;
+        r.order = order.key.clone();
+        r.round = order.grant.round;
+        r.version = order.grant.version;
+        r.target = order.target;
+        r.work = order.work.clone();
+        r.ending = if gaps {
+            Ending::DoneWithGaps {
+                gaps: vec![Gap {
+                    step: Some("find".into()),
+                    spans: vec![],
+                    why: GapWhy::BadAnswer {},
+                }],
+            }
+        } else {
+            Ending::Done {}
+        };
+        d.write(move |w| engine::finish_order(w, &r))
+    };
+    assert!(!close(&a, false));
+    let version = || d.count("SELECT max(version) FROM partition_versions WHERE area='tasks'");
+    for order in [&a, &b] {
+        assert!(
+            e.pick(&d.store())
+                .unwrap()
+                .unwrap()
+                .contains(&format!("/{}/", order.key.0))
+        );
+        let mut p = d.whole(order);
+        if order == &b {
+            p.rules.insert(text_digest("第二组规则"));
+        }
+        let attempt = d.send(&p, &line).attempt();
+        d.receive(
+            attempt,
+            super::desk::receipt(ai7_protocol::work::status::SendOutcome::Completed),
+        );
+        let l = line.clone();
+        let now = d.now();
+        assert_eq!(
+            d.write(move |w| engine::deliver(
+                w,
+                &p,
+                &l,
+                &now,
+                attempt,
+                ai7_runtime::guard::Made {
+                    kind: ai7_protocol::work::terms::Artifact::FindingList,
+                    seen: &[],
+                    body: "[]",
+                    checked: None
+                },
+                None
+            )),
+            engine::Delivery::Done
+        );
+        assert!(e.pick(&d.store()).unwrap().is_none());
+        let before = version();
+        assert!(close(order, order == &b));
+        assert!(version() > before);
+        if order == &a {
+            assert!(!d.write(move |w| engine::reorder(
+                w,
+                id,
+                &[OrderKey("a".into()), OrderKey("b".into())]
+            )));
+        }
+    }
+    assert_eq!(
+        d.count("SELECT count(*) FROM tasks WHERE state='done_with_gaps' AND page='finished'"),
+        1
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM work_orders WHERE receipt IS NOT NULL"),
+        2
+    );
+    assert_eq!(
+        d.count("SELECT count(*) FROM task_events WHERE kind='state'"),
+        3
+    );
+    library
+        .run(|w| {
+            w.execute("DELETE FROM settings WHERE id='engine.origin'", [])
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert!(!e.same_origin(&d.store(), id).unwrap());
+
+    // 模拟另一台机器合回未完成的一张单，根任务已经收尾。
+    d.sql("INSERT INTO work_orders(task,key,kind,target,body,place)
+        SELECT task,'merged',kind,target,body,2 FROM work_orders WHERE key='a';
+        INSERT INTO run_steps(id,task,order_key,step,place,op,state)
+        SELECT task||'/merged/find/0',task,'merged','find',0,op,'ready' FROM run_steps WHERE order_key='a'");
     assert!(d.write(move |w| engine::pick(w, 100)).is_none());
-    assert_eq!(d.count("SELECT count(*) FROM attempts"), 0);
+    assert_eq!(
+        d.count("SELECT count(*) FROM attempts WHERE stage='received'"),
+        2
+    );
     relay::deliver(
         &d.store(),
         (library, Target::Library),
