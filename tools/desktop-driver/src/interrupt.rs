@@ -239,6 +239,8 @@ const RECORD_S: u64 = 15;
 ///
 /// 打完到这时候以前页面没了，字本来就保不住（`editor.ts` 的 `SKETCH_MS`，加上写盘的工夫），
 /// 不能拿那一段来说丢字；用了多久写进报告，机器慢不慢一看就知道。
+///
+/// 还要看到这几个字在页面上已经打全：机器忙时按键到得晚，头一个字先存好了，也写着“已保存”。
 fn recorded(page: &mut Page, words: &str) -> Done<String> {
     let begun = Instant::now();
     let quoted = serde_json::to_string(words).map_err(text)?;
@@ -247,6 +249,9 @@ fn recorded(page: &mut Page, words: &str) -> Done<String> {
            const log = window.ai7Driver.log;
            const since = log.slice(log.findLastIndex((one) => one.kind === 'beforeinput') + 1);
            // 字画出来了、状态还没有改的那一下也写着“已保存”，要看到它存过。
+           const boxes = [...document.querySelectorAll('textarea, input')].map((one) => one.value);
+           const lines = ai7Driver.paragraphs().map((one) => one.textContent);
+           const whole = [...lines, ...boxes].some((one) => one.includes({quoted}));
            const saved = since.some((one) => one.status === '正在保存…') && since.at(-1).status === '已保存';
            const asked = indexedDB.open('ai7-drafts');
            // 库是软件建的。还没有就不替它建：建出个空的，软件就再也建不成了。
@@ -257,7 +262,7 @@ fn recorded(page: &mut Page, words: &str) -> Done<String> {
              read.onsuccess = () => {{
                asked.result.close();
                const here = JSON.stringify(read.result).includes({quoted});
-               resolve(here ? '记进这台电脑' : saved ? '服务存好' : '');
+               resolve(!whole ? '' : here ? '记进这台电脑' : saved ? '服务存好' : '');
              }};
            }};
          }})"
@@ -435,6 +440,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn software_that_crashed_was_not_closed_by_the_button() {
+        let _alone = crate::desk::tests::alone();
         let why = shut(crate::app::tests::gone_app()).unwrap_err();
         assert!(why.contains("软件自己没了"), "{why}");
     }

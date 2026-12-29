@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    desk::{self, Button, Done, Key, Running, Window, family, pause, text, wait},
+    desk::{self, Button, Done, Key, Running, Window, family, pause, text, wait, whole_family},
     page::Page,
 };
 
@@ -170,7 +170,7 @@ impl App {
     /// 点窗口右上角关闭，等到全部进程都退出。
     pub fn close(mut self) -> Done {
         self.still_there()?;
-        let all = family(self.pid());
+        let all = whole_family(self.pid())?;
         self.window.close();
         let left = || -> Vec<_> { all.iter().filter(|one| one.alive()).collect() };
         wait("软件和它的全部进程退出", 20, || {
@@ -207,10 +207,14 @@ fn page_env(portable: &Portable, arguments: String) -> Vec<(&'static str, String
     env
 }
 
+/// 光标到位最多等几秒。
+const CURSOR_S: u64 = 10;
+
 pub fn check_cursor(page: &mut Page, start: (usize, usize), end: (usize, usize)) -> Done {
     let wanted = [start, end];
     let mut last = None;
-    wait("", 2, || {
+    // 百万字短段稿在忙的电脑上，光标几秒才到位。慢不慢另有按键的数来说，这里只看到没到。
+    wait("", CURSOR_S, || {
         last = page.selection().ok();
         (last == Some(wanted)).then_some(())
     })
@@ -336,6 +340,7 @@ pub mod tests {
 
     #[test]
     fn closing_software_that_already_left_is_a_failure() {
+        let _alone = desk::tests::alone();
         let why = gone_app().close().unwrap_err();
         assert!(why.contains("软件自己没了"), "{why}");
     }
