@@ -3068,7 +3068,8 @@
       "read_only_refs": [
         "docs/0.9/ui-template.md",
         "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
-        "docs/0.9/srs/functions-a.md#FR-REV-055,FR-REV-058",
+        "docs/0.9/srs/functions-a.md#FR-REV-055,FR-REV-058,FR-TSK-003",
+        "docs/0.9/adr/0006-new-store-with-separate-read-and-write-paths.md#@12",
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
