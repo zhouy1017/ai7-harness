@@ -2188,7 +2188,7 @@
         "docs/0.9/research/02-map-extraction.md#§解析和坏条目隔离",
         "docs/0.9/research/00-selection-proposal.md#§落地约定"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model -p ai7-replay -p ai7-lab && cargo test --locked -p ai7-tests --test fast -- tasks:: quota:: http_track:: cli_track::",
+      "acceptance_cmd": "cargo test --locked -p ai7-tasks engine:: && cargo test --locked -p ai7-model && cargo test --locked -p ai7-replay && cargo test --locked -p ai7-lab && cargo test --locked -p ai7-tests --test fast -- tasks:: quota:: http_track:: cli_track:: && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-402.md",
       "status": "in_progress"
     },
