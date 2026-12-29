@@ -2022,7 +2022,7 @@
         "T-408",
         "T-500",
         "T-501",
-        "T-434"
+        "T-453"
       ],
       "allowed_write_paths": [
         "crates/ai7-service/src/act.rs",
@@ -3037,7 +3037,7 @@
     },
     {
       "id": "T-434",
-      "title": "R3 前端四页与外壳收尾",
+      "title": "R3 前端四页收尾",
       "phase": "r3_core",
       "execution_mode": "serial_chain",
       "model_tier": "T1_FLAGSHIP",
@@ -3049,36 +3049,21 @@
         "T-422",
         "T-424",
         "T-500",
-        "T-235"
+        "T-235",
+        "T-453"
       ],
       "allowed_write_paths": [
-        "web/src/shell/**",
-        "web/src/features/marks/**",
         "web/src/features/why/**",
         "web/src/pages/tasks/**",
         "web/src/pages/review/**",
         "web/src/pages/documents/**",
         "web/src/pages/knowledge/**",
         "web/src/pages/settings/**",
-        "web/src/pages/versions/**",
-        "web/src/pages/library/**",
-        "web/src/pages/import/unsaved.ts",
-        "web/src/pages/delivery/index.tsx",
-        "web/tests/delivery/**",
-        "web/tests/shell/**",
         "web/tests/tasks/**",
         "web/tests/review/**",
         "web/tests/documents/**",
         "web/tests/knowledge/**",
-        "web/tests/settings/**",
-        "web/tests/versions/**",
-        "web/tests/marks/**",
-        "web/tests/library/**",
-        "web/tests/import/**",
-        "web/tests/keepalive/**",
-        "web/src/pages/manuscript/session.ts",
-        "web/src/features/data/**",
-        "web/tests/data/**"
+        "web/tests/settings/**"
       ],
       "read_only_refs": [
         "docs/0.9/ui-template.md",
@@ -3087,7 +3072,7 @@
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
-      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/versions tests/marks tests/library tests/import tests/data tests/shell tests/delivery tests/keepalive",
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell tests/keepalive",
       "card_path": "tasks/cards/T-434.md",
       "status": "pending"
     },
@@ -4925,6 +4910,48 @@
       "acceptance_cmd": "cargo test --locked -p ai7-text && cargo test --locked -p ai7-tests --test fast text:: && cargo test --locked -p ai7-reading returned:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && python -B tools/novel-tests/run.py daily",
       "card_path": "tasks/cards/T-452.md",
       "status": "done"
+    },
+    {
+      "id": "T-453",
+      "title": "试用包以前的外壳和页面收口",
+      "phase": "r2_manuscript",
+      "execution_mode": "serial_chain",
+      "model_tier": "T1_FLAGSHIP",
+      "depends_on": [
+        "T-232",
+        "T-233",
+        "T-235",
+        "T-424",
+        "T-500"
+      ],
+      "allowed_write_paths": [
+        "web/src/shell/**",
+        "web/src/features/marks/**",
+        "web/src/features/data/**",
+        "web/src/pages/library/**",
+        "web/src/pages/import/unsaved.ts",
+        "web/src/pages/delivery/index.tsx",
+        "web/src/pages/versions/**",
+        "web/src/pages/settings/**",
+        "web/src/pages/manuscript/session.ts",
+        "web/tests/shell/**",
+        "web/tests/marks/**",
+        "web/tests/data/**",
+        "web/tests/library/**",
+        "web/tests/import/**",
+        "web/tests/delivery/**",
+        "web/tests/versions/**",
+        "web/tests/settings/**",
+        "web/tests/keepalive/**"
+      ],
+      "read_only_refs": [
+        "docs/0.9/ui-template.md",
+        "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
+        "docs/0.9/verification.md#§从样稿提取的回归规则"
+      ],
+      "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/shell tests/marks tests/data tests/library tests/import tests/delivery tests/versions tests/settings tests/keepalive",
+      "card_path": "tasks/cards/T-453.md",
+      "status": "pending"
     }
   ]
 }
