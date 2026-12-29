@@ -562,22 +562,22 @@ fn ambiguous(word: &str) -> bool {
 /// 不换写法时本来的结果。两种写法各比一遍：编号“12.没有”照“。”断会碎成两句，长句照点连起来又可能分不清否定了谁。
 fn restyled_stops(old: &str, new: &str, edits: &[crate::diff::Edit]) -> Option<[String; 2]> {
     const FULL: u16 = '。' as u16;
-    let stop = |text: &str, range: TextRange| {
-        range
-            .slice(text)
-            .is_ok_and(|part| part.contains(['。', '.', '．']))
+    let dot = |unit: u16| unit == '.' as u16 || unit == '．' as u16;
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    let (olds, news) = (units(old), units(new));
+    let stop = |units: &[u16], range: TextRange| {
+        let part = &units[range.start as usize..range.end as usize];
+        part.iter().any(|&unit| unit == FULL || dot(unit))
     };
     // 改动没碰到这几种标点，就没有换过写法，不必再比一遍。
     if !edits
         .iter()
-        .any(|edit| stop(old, edit.old) || stop(new, edit.new))
+        .any(|edit| stop(&olds, edit.old) || stop(&news, edit.new))
     {
         return None;
     }
     // 三种写法的 UTF-16 长度一样，换过以后位置不变。
     let plain = |text: &str| text.replace(['。', '．'], ".");
-    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
-    let (olds, news) = (units(old), units(new));
     let (mut old_as_new, mut new_as_old) = (olds.clone(), news.clone());
     let mut swaps = Vec::new();
     let (mut old_at, mut new_at) = (0, 0);
@@ -597,15 +597,16 @@ fn restyled_stops(old: &str, new: &str, edits: &[crate::diff::Edit]) -> Option<[
     }
     swaps.sort_unstable();
     swaps.dedup();
-    // 删掉和新加的句子也跟着换，不然新加的一句会和旁边的连成一句。
+    // 删掉和新加的句子也跟着换，不然新加的一句会和旁边的连成一句。半角、全角的点混着用的，算同一种。
+    let same = |one: u16, other: u16| one == other || dot(one) && dot(other);
     for edit in &edits {
         for at in edit.old.start as usize..edit.old.end as usize {
-            if let Some(swap) = swaps.iter().find(|swap| swap.0 == olds[at]) {
+            if let Some(swap) = swaps.iter().find(|swap| same(swap.0, olds[at])) {
                 old_as_new[at] = swap.1;
             }
         }
         for at in edit.new.start as usize..edit.new.end as usize {
-            if let Some(swap) = swaps.iter().find(|swap| swap.1 == news[at]) {
+            if let Some(swap) = swaps.iter().find(|swap| same(swap.1, news[at])) {
                 new_as_old[at] = swap.0;
             }
         }

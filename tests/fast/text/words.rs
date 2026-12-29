@@ -197,6 +197,11 @@ fn sentence_stops_do_not_mix_up_negations() {
         assert_eq!(negations(&old, &new), [], "{old} -> {new}");
         assert_eq!(negations(&new, &old), [], "{new} -> {old}");
     }
+    // 半角、全角的点混着用，也是换过写法。
+    for new in ["下雨．去.", "下雨.去．"] {
+        assert_ne!(negations("下雨！不去。", new), [], "{new}");
+        assert_ne!(negations(new, "下雨！不去。"), [], "{new}");
+    }
     // 编号后面的点不是句号，改掉的否定词不许当成整句删掉。
     for (old, new, word) in [
         ("12.没有", "12、有", "没"),
