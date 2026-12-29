@@ -84,13 +84,19 @@ export function writable() {
     unreadable: [],
     next: null,
   }));
-  window.fake.on("library.book", ({ book }) => ({
-    summary: window.fake.books.find(({ summary }) => summary.id === book)!
-      .summary,
-    people: people as never,
-    credits: null,
-    created_at: 0,
-  }));
+  window.fake.on("library.book", ({ book }) => {
+    // 没有的、删掉的书读不到，和真的服务一样。
+    const found = window.fake.books.find(({ summary }) => summary.id === book);
+    if (!found || removed.has(book)) {
+      throw window.failure({ code: "NOT_FOUND", reason: { kind: "book" } });
+    }
+    return {
+      summary: found.summary,
+      people: people as never,
+      credits: null,
+      created_at: 0,
+    };
+  });
   window.fake.on("library.removal", () => ({
     rounds: 1,
     versions: 1,
@@ -143,16 +149,6 @@ export async function cutOff(
 
 export const notice = (page: Page) => page.locator(".ai7-notice");
 
-/** 发过的几次写入各用的什么号。 */
-export const writeIds = (page: Page, name: Written) =>
-  page.evaluate(
-    (name) =>
-      window.fake.calls.flatMap((call) =>
-        call.mode === "write" && call.op.name === name ? [call.write_id] : [],
-      ),
-    name,
-  );
-
 export async function remove(page: Page) {
   await button(page, "《渡口》的书目").click();
   await button(page, "删掉这本书").click();
@@ -177,3 +173,141 @@ export async function retitleUnsaved(page: Page): Promise<void> {
 
 export const infoOf = (page: Page, nth: number) =>
   page.evaluate((nth) => window.fake.books[nth]!.summary.info, nth);
+
+export const title = (page: Page) => page.getByLabel("书名");
+export const newName = (page: Page) => page.getByLabel("新名字");
+export const count = async (page: Page, name: string) =>
+  (await sent(page, name)).length;
+
+/** 点关闭，问的话里有这几样，窗口没有关。 */
+export async function asksAbout(page: Page, ...words: string[]): Promise<void> {
+  const before = await page.evaluate(() => window.fake.closeAnswers.length);
+  await close(page);
+  await expect
+    .poll(() => page.evaluate(() => window.fake.closeAnswers.length))
+    .toBe(before + 1);
+  for (const one of words) await expect(notice(page)).toContainText(one);
+  expect(await page.evaluate(() => window.fake.closeAnswers.at(-1))).toBe(
+    false,
+  );
+}
+
+/** 新建照真服务的样子应：书架上多一本，读得到。 */
+export function creatable() {
+  window.fake.on("library.create_book", ({ book, info }) => {
+    const made = structuredClone(window.fake.books[1]!);
+    Object.assign(made.summary, { id: book, info, paragraphs: 0 });
+    window.fake.books.push(made);
+  });
+  window.fake.on("library.book", ({ book }) => {
+    const made = window.fake.books.find(({ summary }) => summary.id === book);
+    if (!made) {
+      throw window.failure({
+        code: "NOT_FOUND",
+        reason: { kind: "book" },
+      });
+    }
+    return { summary: made.summary, people: [], credits: null, created_at: 0 };
+  });
+}
+
+// 下面的假服务严格核“看到的是哪一版”，和真服务一样；写下一次，版本加一。
+
+/** 渡口的名单在 `window.people`，换库时直接改。 */
+export function strict() {
+  const { fake } = window;
+  const people = [
+    { person: "p1", name: "周安", role: "author" },
+    { person: "p2", name: "李平", role: "editor" },
+  ];
+  const all = window as unknown as { people: typeof people };
+  all.people = people;
+  const landed = (base: unknown, write: () => void) => {
+    const current = fake.version("catalog", null);
+    if (base !== current) {
+      throw window.failure(
+        {
+          code: "EDIT_STALE",
+          reason: {
+            kind: "catalog_changed",
+            base: base as never,
+            current: current as never,
+          },
+        },
+        { next: "refresh_compare" },
+      );
+    }
+    write();
+    fake.change("catalog", null, false);
+  };
+  const of = (book: string) =>
+    fake.books.find(({ summary }) => summary.id === book)!.summary;
+  fake.on("library.book", ({ book }) => ({
+    summary: structuredClone(of(book)),
+    people: structuredClone(all.people) as never,
+    credits: null,
+    created_at: 0,
+  }));
+  fake.on("library.change_book", ({ base, book, info }) =>
+    landed(base, () => (of(book).info = info)),
+  );
+  fake.on("library.rename_person", ({ base, person, name }) =>
+    landed(base, () => {
+      for (const one of all.people) if (one.person === person) one.name = name;
+    }),
+  );
+  fake.on("library.shelve_book", ({ base }) => landed(base, () => {}));
+}
+
+export type Person = { person: string; name: string; role: string };
+export const peopleNow = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { people: Person[] }).people.map(({ name }) => name),
+  );
+
+export async function openStrict(page: Page): Promise<void> {
+  await openLibrary(page, writable);
+  await page.evaluate(strict);
+  await button(page, "《渡口》的书目").click();
+  await expect(title(page)).toHaveValue("渡口");
+}
+
+/** 换上恢复回来的库：书号、第一个人的名字不一样，版本号碰巧没变。等接上新的进程。 */
+export async function swap(
+  page: Page,
+  { number, name = "周安" }: { number?: string; name?: string },
+): Promise<void> {
+  await page.evaluate(
+    ([number, name]) => {
+      const { summary } = window.fake.books[1]!;
+      if (number) summary.info = { ...summary.info, number };
+      (window as unknown as { people: Person[] }).people[0]!.name = name!;
+      window.fake.disconnect();
+    },
+    [number, name],
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const link = window.app.link.value;
+        return link.state === "ready" && link.epoch;
+      }),
+    )
+    .toBe("epoch-2");
+}
+
+export const hold = (
+  page: Page,
+  name: Parameters<typeof window.fake.hold>[0],
+  answered = false,
+) =>
+  page.evaluate(([name, answered]) => window.fake.hold(name, { answered }), [
+    name,
+    answered,
+  ] as const);
+export const release = (
+  page: Page,
+  name: Parameters<typeof window.fake.release>[0],
+) => page.evaluate((name) => window.fake.release(name), name);
+/** 发完这一下，等它该做的都做了。 */
+export const settle = (page: Page) => page.waitForTimeout(300);

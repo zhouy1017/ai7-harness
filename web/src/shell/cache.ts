@@ -239,6 +239,17 @@ export class Cache {
     }
   }
 
+  /**
+   * 刚写成了，手里这一份照写成的换：重读没读成，摆着的也不是旧的。随后照样要叫 `changed` 去核对。
+   * 返回换成的样子；手里没有这一份的不动。
+   */
+  wrote<Name extends ReadOp["name"]>(
+    op: Extract<ReadOp, { name: Name }>,
+    change: (value: ReadResult<Name>) => ReadResult<Name>,
+  ): ReadResult<Name> | undefined {
+    return this.#entry(op).wrote(change);
+  }
+
   /** 漏了通知，哪一份都可能旧了。 */
   missed(): void {
     for (const entry of this.#entries.values()) entry.outdated();
@@ -289,6 +300,8 @@ class Entry<Value> {
   /** 说过几次“旧了”。 */
   #told = 0;
   #reading = false;
+  /** 照写成的换过几次。换以前就在路上的，读到的可能还是旧的。 */
+  #writes = 0;
 
   constructor(
     readonly name: ReadOp["name"],
@@ -321,6 +334,19 @@ class Entry<Value> {
     if (this.watched) void this.#read();
   }
 
+  /** 见 `Cache.wrote`。没有对过版本，不带版本号。 */
+  wrote(change: (value: Value) => Value): Value | undefined {
+    const { value, epoch } = this.#store.value;
+    if (value === undefined) return undefined;
+    this.#writes += 1;
+    this.#version = undefined;
+    this.#old = true;
+    this.#told += 1;
+    const now = change(value);
+    this.#store.set({ value: now, epoch });
+    return now;
+  }
+
   async #read(): Promise<void> {
     if (this.#reading) return;
     this.#reading = true;
@@ -340,9 +366,11 @@ class Entry<Value> {
   }
 
   async #ask(): Promise<boolean> {
+    const writes = this.#writes;
     try {
       // 不跟着分区走的，版本号说明不了变没变，每次都要整份。
       const fresh = await this.ask(this.areas ? this.#version : undefined);
+      if (writes !== this.#writes) return true;
       if (fresh) {
         this.#version = fresh.version;
         this.#store.set(fresh);

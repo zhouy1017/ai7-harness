@@ -32,13 +32,15 @@ export interface Turn<Value> {
 }
 
 /**
- * 一样东西的草稿：书目、一个人名、要新建的书，各有一份。只有下面这几种状态：
+ * 一样东西的草稿：书目、一个人名、要新建的书，各有一份。只有三种状态：
  *
  * - 空着：没有在填，不登记。
- * - 没改：填的和 `from` 一样，也没有交出去过别的。不登记。
- * - 没存：填的和 `from` 不一样，或者和哪一份 `sent` 不一样（库里可能已经是那一份了）。登记着。
+ * - 没改：填的和 `from` 一样，也和每一份 `sent` 一样。不登记。
+ * - 没存：和其中哪一份不一样。登记着，关窗口要问。
  *
- * 让它变的只有这几个方法。`turn` 是操作开始时的第几稿，对不上的什么都不做。
+ * 让它变的只有这几个方法：`open` 起一稿，`type` 接着填，`submit` 交出去；交出去的有了着落，存成了
+ * 叫 `landed`，没有写叫 `refused`，重读过叫 `reread`；`stored`、`giveUp` 收走。查结果只读不写，读到的也
+ * 只经 `landed`、`reread` 进来。`turn` 是操作开始时的第几稿，对不上的什么都不做。
  */
 export class Sheet<Value> extends Held<Turn<Value>> {
   #turns = 0;
@@ -82,13 +84,18 @@ export class Sheet<Value> extends Held<Turn<Value>> {
 
   /**
    * 交出去的这一份存成了，比它早的也就定了。框里还是它的，这一稿到此为止；又填过的留着，拿它当底接着比。
+   * `there` 是查结果时读到的那一份。
    */
-  landed(turn: number, one: Sent<Value>): void {
+  landed(
+    turn: number,
+    one: Sent<Value>,
+    there: Seen<Value> = { value: one.value },
+  ): void {
     const now = this.value;
     if (now?.turn !== turn) return;
     if (this.same(now.typed, one.value)) return this.stored();
     const sent = now.sent.slice(now.sent.indexOf(one) + 1);
-    this.set({ ...now, from: { value: one.value }, sent });
+    this.set({ ...now, from: there, sent });
   }
 
   /** 服务说清了这一份没有写。 */
@@ -100,7 +107,7 @@ export class Sheet<Value> extends Held<Turn<Value>> {
 
   /**
    * 重读过了，往后照新的一份改；`typed` 是和它合过以后的。交给早先那个进程的，写没写下都在新的
-   * 这一份里了，不再算没定。
+   * 这一份里了，不再算没定；交给眼前这个进程的可能还在路上，读完才写下，仍算没定。
    */
   reread(turn: number, from: Seen<Value>, typed: Value): void {
     const now = this.value;

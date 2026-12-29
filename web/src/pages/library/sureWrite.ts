@@ -1,8 +1,7 @@
-// 书目这几件写入：回话没收到时，“查一下结果”用同一个写入号、同样的内容再交一次。
-// 存过的服务认得，只答原来那份回执；没存过的这次存上。
+// 没等到回话的写入，“查一下结果”怎么查。给了 `check` 的只读不写（第 245 条，书目这几件都是）；没给的用
+// 同一个写入号、同样的内容再交一次：存过的服务认得，只答原来那份回执，没存过的这次存上。
 
 import { useState } from "preact/hooks";
-import type { ServiceEpoch } from "../../generated/ServiceEpoch";
 import type { WriteId } from "../../generated/WriteId";
 import type { WriteOp } from "../../generated/WriteOp";
 import type { App } from "../../shell/app";
@@ -27,12 +26,12 @@ interface After {
   /** 服务说清了没有写。`again` 是查头一次的结果时说的。 */
   failed: (caught: unknown, again: boolean) => unknown;
   /**
-   * 换过服务进程以后，“查一下结果”再交以前先核对：现在的库还认不认得头一次照着写的那一份。库可能是
-   * 恢复回来的，版本号碰巧一样，再交就盖掉了。答假的不再交，改叫 `moved`。
+   * 给了它，“查一下结果”就只读不写：读一遍现在的样子，返回接着怎么办，那条提示收走以后再做。读到的和
+   * 交出去的一样就照存成了办，不一样就说没有存上，填的留着，由编辑自己再点一次。没读成就抛错：还算
+   * 不知道，提示留着能再查。
    */
-  stands?: () => Promise<boolean>;
-  moved?: () => unknown;
-  /** 没等到回话，写没写下不知道。 */
+  check?: () => Promise<() => unknown>;
+  /** 没等到回话，写没写下不知道，编辑也没有说不要。 */
   unknown?: () => unknown;
   /** 没等到回话、摆着“查一下结果”时怎么说。不给就说“还不知道刚才的修改存上了没有”，见 `App.fail`。 */
   doubt?: string;
@@ -47,6 +46,8 @@ export class SureWriter {
   #writes = 0;
   /** 编辑说过几次不要写这一样了。在他说以前交出去的，回来时不再给“查一下结果”。 */
   readonly #dropped = new Map<string, number>();
+  /** 各样写到第几次为止有着落了。 */
+  readonly #settled = new Map<string, number>();
 
   constructor(
     private readonly app: App,
@@ -66,47 +67,52 @@ export class SureWriter {
     const nth = (this.#writes += 1);
     const over = () => told.gone || this.#dropped.get(of) !== dropped;
     let unknown: unknown;
-    /** 头一次交给了哪个进程。 */
-    const first = this.#epoch;
+    /** 还不知道写没写下：给个办法查，编辑已经离开的只说一声。 */
+    const unsure = async (): Promise<void> => {
+      // 只读不写的，后来又写成了一次，这一次就不用再问了。
+      if (after.check && this.#has(of, nth)) return;
+      // 说了不要的，不再回到“还不知道”：那一处已经放开让编辑接着填了。
+      if (over()) return void app.failAs(unknown, after.unsure);
+      const look = after.check ? check : send;
+      const notice = app.fail(unknown, { check_result: look }, after.doubt);
+      told.notice = notice;
+      const doubts = this.#doubts.get(of) ?? [];
+      this.#doubts.set(of, [...doubts, { nth, notice }]);
+      await after.unknown?.();
+    };
     const send = async (): Promise<void> => {
       const again = unknown !== undefined;
-      let checking = again && !!after.stands && first !== this.#epoch;
+      if (after.may && !after.may(again)) return;
       try {
-        if (checking) {
-          const stands = await after.stands!();
-          checking = false;
-          // 核对的这会儿说了不要的，不再交。
-          if (over()) return;
-          if (!stands) {
-            this.#settle(of, nth);
-            await after.moved?.();
-            return;
-          }
-        }
-        if (after.may && !after.may(again)) return;
         await app.client.write(op, id);
       } catch (caught) {
         const { code } = toFailure(caught).error;
-        // 核对都没做成的，更没有交，还是不知道。
         if (code === "OUTCOME_UNKNOWN") unknown = caught;
-        else if (!unknown || !(checking || UNSENT.includes(code))) {
+        else if (!unknown || !UNSENT.includes(code)) {
           await after.failed(caught, again);
           return;
         }
-        if (over()) {
-          app.failAs(unknown, after.unsure);
-        } else {
-          const notice = app.fail(unknown, { check_result: send }, after.doubt);
-          told.notice = notice;
-          const doubts = this.#doubts.get(of) ?? [];
-          this.#doubts.set(of, [...doubts, { nth, notice }]);
-        }
-        await after.unknown?.();
-        return;
+        return unsure();
       }
-      this.#settle(of, nth);
+      await settled(after.done);
+    };
+    const check = async (): Promise<void> => {
+      let then: () => unknown;
       try {
-        await after.done();
+        then = await after.check!();
+      } catch {
+        return unsure();
+      }
+      // 读的这会儿说了不要的、后来又写成了一次的，读到的不算数。
+      if (this.#dropped.get(of) !== dropped || this.#has(of, nth)) return;
+      await settled(then);
+    };
+    /** 有着落了：这一次和更早的提示收走，接着办。 */
+    const settled = async (then: () => unknown): Promise<void> => {
+      this.#settle(of, nth);
+      this.#settled.set(of, Math.max(nth, this.#settled.get(of) ?? 0));
+      try {
+        await then();
       } catch (caught) {
         app.fail(caught);
       }
@@ -115,7 +121,7 @@ export class SureWriter {
   };
 
   /**
-   * 编辑说不要了：“查一下结果”再交一次是会写下去的，跟着收走。`of` 是只说不要这一样，
+   * 编辑说不要了，或者已经用不着查了：“查一下结果”跟着收走。`of` 是只说不要这一样，
    * 不给就是这一处摆着的都不要了。
    */
   forget(of?: string): void {
@@ -136,9 +142,9 @@ export class SureWriter {
     );
   }
 
-  get #epoch(): ServiceEpoch | undefined {
-    const { link } = this.app.client;
-    return link.state === "ready" ? link.epoch : undefined;
+  /** 这一样的第 `nth` 次写有着落了。 */
+  #has(of: string, nth: number): boolean {
+    return nth <= (this.#settled.get(of) ?? 0);
   }
 }
 

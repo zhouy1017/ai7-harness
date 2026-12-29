@@ -6,12 +6,14 @@
 //
 // 每个操作开始时记下是第几稿，等过一次就核对一次：放弃以后，早先的操作一律作废，不再动草稿，也不再交
 // 东西。拿来写的版本号要是现在这个服务进程读给的，不是就先重读、合过再交。
+//
+// 没等到回话的，“查一下结果”只读不写：读到的正是交出去的那一份，照存成了办；不是，就说没有存上，填的留着，
+// 由编辑自己再点一次。
 
 import type { BookDetail } from "../../generated/BookDetail";
 import type { BookId } from "../../generated/BookId";
 import type { BookInfo } from "../../generated/BookInfo";
 import type { BookPerson } from "../../generated/BookPerson";
-import type { DataVersion } from "../../generated/DataVersion";
 import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { PersonId } from "../../generated/PersonId";
 import type { PersonRole } from "../../generated/PersonRole";
@@ -22,6 +24,15 @@ import { Store } from "../../shell/store";
 import { ServiceFailure } from "../../transport/frame";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
+import {
+  asDraft,
+  type Draft,
+  holds,
+  merge,
+  NOTHING,
+  same,
+  written,
+} from "./details";
 import { packageSession } from "./session";
 import { type Seen, type Sent, Sheet } from "./sheet";
 import { SureWriter } from "./sureWrite";
@@ -40,11 +51,6 @@ const LIBRARY = { page: "library" } as const;
 /** 正在给哪本书导稿件。刷新以后还要记得。 */
 const INTO = "ai7.import-into";
 
-export interface Draft {
-  info: BookInfo;
-  people: BookPerson[];
-}
-
 /** 一个人和他的名字。正在改名的那一稿，填的也是这个样子。 */
 export interface Named {
   id: PersonId;
@@ -57,31 +63,10 @@ export interface Adding {
   name: string;
 }
 
-export const NOTHING: Draft = {
-  info: { title: "", number: null, series: null, volume: null, stage: null },
-  people: [],
-};
 export const NOBODY: Adding = { role: "author", name: "" };
-
-export const asDraft = ({ summary, people }: BookDetail): Draft => ({
-  info: summary.info,
-  people,
-});
-
-const same = (one: Draft, other: Draft): boolean =>
-  JSON.stringify([one.info, one.people]) ===
-  JSON.stringify([other.info, other.people]);
 
 const sameName = (one: Named, other: Named): boolean =>
   one.id === other.id && one.name.trim() === other.name.trim();
-
-const FIELDS: Record<keyof BookInfo, string> = {
-  title: "书名",
-  number: "本社书号",
-  series: "书系",
-  volume: "第几册",
-  stage: "阶段",
-};
 
 /** 接着的是哪个服务进程。没接上就没有。 */
 function epochOf(app: App): ServiceEpoch | undefined {
@@ -89,11 +74,32 @@ function epochOf(app: App): ServiceEpoch | undefined {
   return link.state === "ready" ? link.epoch : undefined;
 }
 
-/** 说一句，只能收起来。 */
-function say(app: App, text: string): void {
-  const close = (): void => app.notice.set(undefined);
-  app.notice.set({ text, buttons: [["知道了", close]] });
+/** 服务里现在这本书的样子，连着是哪个进程读给的。不在书架上的就没有：没有这一本，或者删掉了。 */
+export async function lookUp(
+  app: App,
+  book: BookId,
+): Promise<Seen<BookDetail> | undefined> {
+  const epoch = epochOf(app);
+  try {
+    const params = { book };
+    const read = await app.client.read({ name: "library.book", params });
+    return { ...read!, epoch };
+  } catch (caught) {
+    if (toFailure(caught).error.code === "NOT_FOUND") return undefined;
+    throw caught;
+  }
 }
+
+/** 书目里这个人换成这个名字。 */
+const called = (draft: Draft, person: PersonId, name: string): Draft => ({
+  ...draft,
+  people: draft.people.map((one) =>
+    one.person === person ? { ...one, name } : one,
+  ),
+});
+
+const tellChanged = (columns: readonly string[]): string =>
+  `这几栏在别处变过：${columns.join("、")}。你填的还在，没动过的栏换成了新的。看一下，再点“存好修改”。`;
 
 /** 手里填着的一样，不管里面是什么。 */
 interface Kept {
@@ -150,10 +156,9 @@ abstract class Form {
   protected ready(info?: BookInfo): boolean {
     const adding = this.adding.value?.name.trim();
     if (info && !info.title.trim()) {
-      say(this.app, "书名还空着，存不了。先写上书名，再存。");
+      this.app.tell("书名还空着，存不了。先写上书名，再存。");
     } else if (adding) {
-      say(
-        this.app,
+      this.app.tell(
         `“${adding}”还没有添进名单。在下面点一下是哪一位，或者把姓名清掉，再存。`,
       );
     } else return true;
@@ -170,6 +175,8 @@ export class NewForm extends Form {
     book: randomId<BookId>(),
     manuscript: randomId<ManuscriptId>(),
   };
+  /** 交出去建过了。库里可能已经有这一本，再建以前先看。 */
+  #tried = false;
   /** 正在建的那一回。 */
   #building: Promise<boolean> | undefined;
 
@@ -214,26 +221,44 @@ export class NewForm extends Form {
 
   /** 建成了返回真。建的途中又填了的，已经带到那本书的书目去了，返回假。 */
   async #create(): Promise<boolean> {
-    const { app, told } = this;
     this.busy.set(true);
-    const { turn } = this.draft.value!;
-    const sent = this.draft.submit(epochOf(app));
+    try {
+      return await this.#createNow();
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async #createNow(): Promise<boolean> {
+    const { app, told, draft } = this;
+    const { turn } = draft.value!;
+    try {
+      if (this.#tried) {
+        // 上次说不准建成没有，库也可能换过：已经有这一本的，拿填的去建就把它盖掉了。
+        const there = await lookUp(app, this.#ids.book);
+        if (!draft.is(turn)) return false;
+        if (there) return this.#built(there);
+      }
+      this.#tried = true;
+    } catch (caught) {
+      if (!told.gone) told.notice = app.fail(caught, { retry: this.build });
+      return false;
+    }
+    const sent = draft.submit(epochOf(app));
     try {
       const { info, people } = sent.value;
       const params = { ...this.#ids, info, people };
       await app.client.act({ name: "library.create_book", params });
-      return this.#built(sent.value);
+      return this.#built({ value: sent.value });
     } catch (caught) {
       const unsure = toFailure(caught).error.code === "OUTCOME_UNKNOWN";
-      if (!unsure) this.draft.refused(turn, sent);
+      if (!unsure) draft.refused(turn, sent);
       if (told.gone) app.fail(caught);
       else {
         const check_status = () => this.#check(caught, turn, sent);
         told.notice = app.fail(caught, { retry: this.build, check_status });
       }
       return false;
-    } finally {
-      this.busy.set(false);
     }
   }
 
@@ -244,50 +269,52 @@ export class NewForm extends Form {
     sent: Sent<Draft>,
   ): Promise<void> {
     const { app, told } = this;
+    let there;
     try {
-      const params = { book: this.#ids.book };
-      const read = await app.client.read({ name: "library.book", params });
+      there = await lookUp(app, this.#ids.book);
+    } catch {
       if (told.gone) return;
-      app.go(LIBRARY);
-      if (this.#built(asDraft(read!.value))) this.#toBook();
-    } catch (caught) {
-      if (told.gone) return;
-      if (toFailure(caught).error.code !== "NOT_FOUND") {
-        // 这次没查成，头一次的事还是不知道。
-        const again = () => this.#check(unsure, turn, sent);
-        told.notice = app.fail(unsure, { check_status: again });
-        return;
-      }
-      this.draft.refused(turn, sent);
-      const title = sent.value.info.title.trim();
-      told.notice = {
-        text: `《${title}》没有建成，可以再建一次。`,
-        buttons: [["知道了", () => app.notice.set(undefined)]],
-      };
-      app.notice.set(told.notice);
+      // 这次没查成，头一次的事还是不知道。
+      const again = () => this.#check(unsure, turn, sent);
+      told.notice = app.fail(unsure, { check_status: again });
+      return;
     }
+    if (told.gone) return;
+    if (there) {
+      app.go(LIBRARY);
+      if (this.#built(there)) this.#toBook();
+      return;
+    }
+    this.draft.refused(turn, sent);
+    const title = sent.value.info.title.trim();
+    told.notice = app.tell(`《${title}》没有建成，可以再建一次。`);
   }
 
   /**
-   * 这本书有了，`made` 是它现在的样子。交出去以后又填的不是那一份，建好的书里没有：带到那本书的
-   * 书目里接着改，过去看。没有带的返回真。
+   * 这本书有了，`made` 是它现在的样子：刚建成的，或者库里本来就有的。填着的和它按栏合，还有不一样的带到
+   * 那本书的书目里接着改，过去看，不拿填的盖它。没有带的、也没有要说的返回真。
    */
-  #built(made: Draft): boolean {
+  #built(made: Seen<BookDetail> | { value: Draft }): boolean {
     this.app.cache.changed("catalog");
     this.told.withdraw();
     if (this.told.gone) return true;
     const { adding } = this;
-    const now = this.#typed;
-    const more = !same(now, made);
+    const now = "info" in made.value ? made.value : asDraft(made.value);
+    const sent = this.draft.value?.sent.map(({ value }) => value) ?? [];
+    const { typed, changed } = merge(this.#typed, NOTHING, sent, now);
+    const more = !same(typed, now);
     const added = adding.unstored;
     const form = this.desk.form(this.#ids.book);
-    if (more) form.edited.open(now, { value: made });
+    if (more) form.edited.open(typed, { ...made, value: now });
     if (added) form.adding.set(adding.value);
     this.draft.stored();
     adding.stored();
-    if (!more && !added) return true;
+    if (!more && !added && changed.length === 0) return true;
+    const { title } = now.info;
     form.said.set(
-      `《${made.info.title}》建好了。你后来填的还在，没有存。看一下，再点“存好修改”。`,
+      changed.length > 0
+        ? `《${title}》已经在书库里了，没有再建。这几栏和你填的不一样：${changed.join("、")}。你填过的还在框里，没填的照书库里的。看一下，要改就再点“存好修改”。`
+        : `《${title}》建好了。你后来填的还在，没有存。看一下，再点“存好修改”。`,
     );
     this.#toBook();
     return false;
@@ -432,8 +459,7 @@ export class BookForm extends Form {
     if (renaming.unstored) {
       const { typed, from } = renaming.value!;
       if (!typed.name.trim()) {
-        say(
-          this.app,
+        this.app.tell(
           `${from.value.name}的新名字还空着，存不了。写上新名字，或者点“不改了”。`,
         );
         return false;
@@ -456,23 +482,20 @@ export class BookForm extends Form {
   async #remove(there: Seen<BookDetail>): Promise<void> {
     const { app, book, removing } = this;
     const { title } = there.value.summary.info;
-    const as = asDraft(there.value);
-    const asSeen = (now: BookDetail): boolean => same(asDraft(now), as);
-    const changed = (): void => {
-      removing.set(undefined);
-      app.cache.check(this.#op);
-      say(
-        app,
-        `《${title}》现在的样子，和你点删掉的时候不一样了，没有删。看一下，还要删就再点一次。`,
-      );
-    };
     removing.set("sent");
     let base = there.version;
     if (base === undefined || !this.#fresh(there)) {
       try {
         const now = await this.#read();
         if (this.told.gone) return;
-        if (!asSeen(now.value)) return changed();
+        if (!same(asDraft(now.value), asDraft(there.value))) {
+          removing.set(undefined);
+          app.cache.check(this.#op);
+          app.tell(
+            `《${title}》现在的样子，和你点删掉的时候不一样了，没有删。看一下，还要删就再点一次。`,
+          );
+          return;
+        }
         base = now.version!;
       } catch (caught) {
         removing.set(undefined);
@@ -480,25 +503,43 @@ export class BookForm extends Form {
         return;
       }
     }
-    const seen = base;
     const params = { base, book, shelf: "removed" } as const;
+    const removed = (): void => {
+      app.cache.changed("catalog");
+      if (this.told.gone) return;
+      this.close();
+      this.desk.leaveBook(book);
+    };
     await this.#sure.write(
       { name: "library.shelve_book", params },
       {
-        stands: () => this.#stands(seen, asSeen),
-        moved: changed,
         of: "removal",
-        may: (again) => {
-          const free = this.#release(title, again);
-          if (free) removing.set("sent");
-          else if (!again) removing.set(undefined);
+        may: () => {
+          const free = this.#release(
+            `《${title}》还有没存好的文字、批注或还没做完的一步，没有删掉。先打开它，等存好了再删。`,
+          );
+          if (!free) removing.set(undefined);
           return free;
         },
-        done: () => {
-          app.cache.changed("catalog");
-          if (this.told.gone) return;
-          this.close();
-          this.desk.leaveBook(book);
+        done: removed,
+        check: async () => {
+          const still = await lookUp(app, book);
+          return () => {
+            if (still) {
+              app.cache.changed("catalog");
+              if (this.told.gone) return;
+              removing.set(undefined);
+              app.tell(
+                `《${title}》没有删掉，还在书库里。还要删，就再点一次“确认删掉”。`,
+              );
+            } else if (
+              this.#release(
+                `《${title}》已经不在书库里了，可是它还有没存好的文字、批注或还没做完的一步。先打开它，把要留的另存出来。`,
+              )
+            ) {
+              removed();
+            }
+          };
         },
         failed: (caught) => {
           removing.set(undefined);
@@ -507,7 +548,7 @@ export class BookForm extends Form {
           });
         },
         unknown: () => removing.set("unknown"),
-        doubt: `还不知道《${title}》删掉了没有。可能已经删了，也可能没有。点“查一下结果”，不会删两遍。`,
+        doubt: `还不知道《${title}》删掉了没有。可能已经删了，也可能没有。点“查一下结果”，只去看，不会再删。`,
         unsure: `还不知道《${title}》删掉了没有。看看书库里还有没有它。`,
       },
     );
@@ -520,15 +561,10 @@ export class BookForm extends Form {
     this.asking.set(false);
   };
 
-  /** 打开着的那一页先放掉。还有没落定的就不交。 */
-  #release(title: string, again: boolean): boolean {
+  /** 打开着的那一页先放掉。还有没落定的放不掉，照 `held` 说一声，返回假。 */
+  #release(held: string): boolean {
     if (this.app.release(this.book)) return true;
-    say(
-      this.app,
-      again
-        ? `《${title}》还有没存好的文字、批注或还没做完的一步。先打开它，等存好了，再到书库看看它删掉了没有。`
-        : `《${title}》还有没存好的文字、批注或还没做完的一步，没有删掉。先打开它，等存好了再删。`,
-    );
+    this.app.tell(held);
     return false;
   }
 
@@ -544,22 +580,12 @@ export class BookForm extends Form {
     return { ...read!, epoch };
   }
 
-  /**
-   * 换过服务进程，头一次的写入能不能照原样再交。`base` 是它照着的那一版：现在的版本比它新，服务自己
-   * 分得清写过没有；正好一样的，内容也要和那时看到的一样；反而旧了，就是换回了从前的库。
-   */
-  async #stands(
-    base: DataVersion,
-    asSeen: (now: BookDetail) => boolean,
-  ): Promise<boolean> {
-    try {
-      const { value, version } = await this.#read();
-      return version! > base || (version === base && asSeen(value));
-    } catch (caught) {
-      // 这本书不在了，再交也写不到别的上面，由服务来答。
-      if (toFailure(caught).error.code === "NOT_FOUND") return true;
-      throw caught;
-    }
+  /** 这本书不在书库里了，`what` 是没有地方存的那一样。填的留着，不交。 */
+  #tellGone(title: string, what: string): void {
+    this.app.cache.check(this.#op);
+    this.app.tell(
+      `《${title}》已经不在书库里了，${what}。填的还在，要留着就先复制下来。`,
+    );
   }
 
   /** 一次只存一件。 */
@@ -572,12 +598,18 @@ export class BookForm extends Form {
     return (this.#saving = one);
   }
 
-  /** 书名这些改了以后，打开着的那一页也要换上新的。 */
-  async #refreshOpen(): Promise<void> {
-    this.app.cache.changed("catalog");
+  /**
+   * 写成了：这一页、打开着的稿件页先摆写成的样子，再去重读。没有重读成的，摆着的也不是旧的，这一页上
+   * 另说一句。
+   */
+  async #show(change: (book: BookDetail) => BookDetail): Promise<void> {
+    const { cache } = this.app;
+    const now = cache.wrote(this.#op, change);
+    cache.changed("catalog");
     const session = this.app.session(this.book);
     if (!session) return;
-    const found = await this.app.client.read(this.#op);
+    if (now) session.book.set(now.summary);
+    const found = await lookUp(this.app, this.book).catch(() => undefined);
     if (found) session.book.set(found.value.summary);
   }
 
@@ -592,29 +624,54 @@ export class BookForm extends Form {
     const { info, people } = typed;
     const sent = edited.submit(from.epoch);
     let stored = false;
+    /** 存成了。`there` 是查结果时读到的。 */
+    const landed = async (there?: Seen<BookDetail>): Promise<void> => {
+      stored = edited.is(turn);
+      edited.landed(
+        turn,
+        sent,
+        there && { ...there, value: asDraft(there.value) },
+      );
+      if (stored) this.said.set(undefined);
+      await this.#show((book) => there?.value ?? written(book, sent.value));
+    };
     await this.#sure.write(
       { name: "library.change_book", params: { base, book, info, people } },
       {
         of: "details",
-        stands: () =>
-          this.#stands(base, (now) => same(asDraft(now), from.value)),
-        moved: () => this.#rebase(turn, { store: false }),
-        done: async () => {
-          stored = edited.is(turn);
-          edited.landed(turn, sent);
-          if (stored) this.said.set(undefined);
-          await this.#refreshOpen();
+        done: () => landed(),
+        check: async () => {
+          const there = await lookUp(app, book);
+          return () => {
+            if (!there) {
+              const { title } = from.value.info;
+              return this.#tellGone(title, "刚才改的书目没有地方存");
+            }
+            const now = asDraft(there.value);
+            if (holds(now, sent.value)) return landed(there);
+            app.cache.check(this.#op);
+            const changed = this.#merge(turn, there);
+            if (!changed) return;
+            // 填的又改回了库里的样子，没有要存的了。
+            if (!edited.unstored) edited.giveUp();
+            this.said.set(
+              `刚才那次没有存上。${
+                changed.length > 0
+                  ? tellChanged(changed)
+                  : edited.value
+                    ? "你填的还在，要存就再点“存好修改”。"
+                    : "书库里还是现在这个样子。"
+              }`,
+            );
+          };
         },
-        failed: async (caught, again) => {
+        failed: async (caught) => {
           edited.refused(turn, sent);
           const stale =
             caught instanceof ServiceFailure &&
             caught.error.code === "EDIT_STALE";
           if (!stale) app.fail(caught);
-          else if (edited.is(turn)) {
-            // 只是来查结果的，不顺手把后来填的也交了。
-            stored = await this.#rebase(turn, { store: !again });
-          }
+          else if (edited.is(turn)) stored = await this.#rebase(turn);
         },
         unsure:
           "离开以前存的那次修改，还不知道存上了没有。看看书目，没存上就再改一次。",
@@ -623,123 +680,84 @@ export class BookForm extends Form {
     return stored;
   }
 
+  /** 读到的 `there` 和第 `turn` 稿合好，往后照它改。返回在别处变过的几栏；不是这一稿了就没有。 */
+  #merge(turn: number, there: Seen<BookDetail>): string[] | undefined {
+    const mine = this.edited.value;
+    if (mine?.turn !== turn) return undefined;
+    const now = asDraft(there.value);
+    const sent = mine.sent.map(({ value }) => value);
+    const { typed, changed } = merge(mine.typed, mine.from.value, sent, now);
+    this.edited.reread(turn, { ...there, value: now }, typed);
+    return changed;
+  }
+
   /**
    * 书目在别处变了（多半是后台刚数完字数），或者换过服务进程：重读一份，编辑填的留着，没动过的栏换成
-   * 新的。要存的，表里的栏一样都没变就照着新的一版直接存；`store` 是假的只合不存。存成了返回真。
+   * 新的。表里的栏一样都没变就照着新的一版直接存。存成了返回真。
    */
-  async #rebase(turn: number, { store = true } = {}): Promise<boolean> {
+  async #rebase(turn: number): Promise<boolean> {
     const { app, edited } = this;
-    let fresh;
+    let there;
     try {
-      fresh = await this.#read();
+      there = await this.#read();
     } catch (caught) {
       if (edited.is(turn)) app.fail(caught);
       return false;
     }
     app.cache.check(this.#op);
     // 读的这会儿编辑可能又填了，也可能说了不要：照这时眼前的来，不是这一稿就算了。
-    const mine = edited.value;
-    if (mine?.turn !== turn) return false;
-    const now = asDraft(fresh.value);
-    // 库里正是自己交出去的那一份，就拿它当底，不当成别处改的。
-    const own = mine.sent.find((one) => same(one.value, now));
-    const seen = (own ?? mine.from).value;
-    const changed: string[] = [];
-    const keep = <Value>(
-      name: string,
-      seen: Value,
-      typed: Value,
-      there: Value,
-    ): Value => {
-      const [was, mine, is] = [seen, typed, there].map((one) =>
-        JSON.stringify(one),
-      );
-      if (was === is || mine === is) return typed;
-      changed.push(name);
-      return was === mine ? there : typed;
-    };
-    const info = { ...mine.typed.info };
-    for (const key of Object.keys(FIELDS) as (keyof BookInfo)[]) {
-      Object.assign(info, {
-        [key]: keep(FIELDS[key], seen.info[key], info[key], now.info[key]),
-      });
-    }
-    const people = keep(
-      "作者、责编和其他人",
-      seen.people,
-      mine.typed.people,
-      now.people,
-    );
-    const typed = { info, people };
-    edited.reread(turn, { ...fresh, value: now }, typed);
-    if (same(typed, now)) {
-      // 库里已经是这个样子，用不着再写。
+    const changed = this.#merge(turn, there);
+    if (!changed) return false;
+    if (!edited.unstored) {
+      // 库里已经是这个样子，也没有还在路上的，用不着再写，早先那几次也不用再查。
+      this.#sure.forget("details");
       edited.stored();
       return true;
     }
     if (changed.length > 0) {
-      this.said.set(
-        `这几栏在别处变过：${changed.join("、")}。你填的还在，没动过的栏换成了新的。看一下，再点“存好修改”。`,
-      );
-      return false;
-    }
-    if (!store) {
-      this.said.set("刚才那次没有存上。你填的还在，要存就再点“存好修改”。");
+      this.said.set(tellChanged(changed));
       return false;
     }
     // 途中把书名清空了的，存不了，留给编辑接着填。
-    return info.title.trim() ? this.#write(turn) : false;
+    return edited.value!.typed.info.title.trim() ? this.#write(turn) : false;
   }
 
   /** 名字改成了。改名途中又改过书目的，那一份里也换上，不当成别处改的。 */
   #nowCalled(person: PersonId, name: string): void {
     const { value } = this.edited;
     if (!value) return;
-    const call = (draft: Draft): Draft => ({
-      ...draft,
-      people: draft.people.map((one) =>
-        one.person === person ? { ...one, name } : one,
-      ),
-    });
     const { typed, from } = value;
     this.edited.set({
       ...value,
-      typed: call(typed),
-      from: { ...from, value: call(from.value) },
+      typed: called(typed, person, name),
+      from: { ...from, value: called(from.value, person, name) },
     });
   }
 
   /**
-   * 重读一份，看正改着名的那个人还在不在、现在叫什么。能接着交的返回真；不在了、在别处改过名的，
+   * 照读到的 `there` 看正改着名的那个人还在不在、现在叫什么。能接着交的返回真；不在了、在别处改过名的，
    * 说清楚，返回假。`was` 是编辑点的时候看到的：重读的这会儿页面可能先读到了，不能照那时的比。
    */
-  async #lookAtName(
+  #lookAtName(
     turn: number,
-    was = this.renaming.value?.from,
-  ): Promise<boolean> {
+    there: Seen<BookDetail>,
+    was: Seen<Named>,
+  ): boolean {
     const { app, renaming } = this;
-    let fresh;
-    try {
-      fresh = await this.#read();
-    } catch (caught) {
-      if (renaming.is(turn)) app.fail(caught);
-      return false;
-    }
     app.cache.check(this.#op);
     if (!renaming.is(turn)) return false;
     const { typed, from } = renaming.value!;
     const { id } = typed;
-    const one = fresh.value.people.find(({ person }) => person === id);
+    const one = there.value.people.find(({ person }) => person === id);
     if (!one) {
-      say(
-        app,
+      app.tell(
         `${from.value.name}已经不在名单里了，“${typed.name.trim()}”存不进去。要留着就先复制下来，再点“不要这个名字”。`,
       );
       return false;
     }
-    const there = { ...fresh, value: { id, name: one.name } };
-    const told = this.#nowNamed(there, was);
-    renaming.reread(turn, there, typed);
+    const now = { ...there, value: { id, name: one.name } };
+    const told = this.#nowNamed(now, was);
+    renaming.reread(turn, now, typed);
     return !told;
   }
 
@@ -747,56 +765,77 @@ export class BookForm extends Form {
   async #rename(turn: number): Promise<boolean> {
     const { app, renaming } = this;
     this.nameSaid.set(undefined);
+    if (!renaming.is(turn)) return false;
+    const was = renaming.value!.from;
     // “存好再回去”时书目可能刚存过；断开过的，手里的版本不是这个进程给的。
-    if (!renaming.is(turn) || !(await this.#lookAtName(turn))) return false;
+    let seen;
+    try {
+      seen = await this.#read();
+    } catch (caught) {
+      if (renaming.is(turn)) app.fail(caught);
+      return false;
+    }
+    if (!this.#lookAtName(turn, seen, was)) return false;
+    const { title } = seen.value.summary.info;
     const { typed, from } = renaming.value!;
+    const { id: person } = typed;
+    const of = `name ${person}`;
     const name = typed.name.trim();
     if (!name) return false;
-    if (sameName(typed, from.value)) {
-      // 他现在就叫这个名字。
+    if (!renaming.unstored) {
+      // 他现在就叫这个名字，也没有还在路上的，早先那几次不用再查。
+      this.#sure.forget(of);
       renaming.stored();
       return true;
     }
     // 重读以后又断了的，这一回不交。
     if (!this.#fresh(from)) {
-      this.#notRenamed(turn);
+      this.#notRenamed(turn, name);
       return false;
     }
-    const { id: person } = typed;
     const base = from.version!;
     const sent = renaming.submit(from.epoch);
     let renamed = false;
+    /** 改成了。`there` 是查结果时读到的。 */
+    const landed = async (there?: Seen<BookDetail>): Promise<void> => {
+      renamed = renaming.is(turn);
+      renaming.landed(turn, sent, there && { ...there, value: sent.value });
+      if (renamed) this.nameSaid.set(undefined);
+      this.#nowCalled(person, name);
+      await this.#show(
+        (book) =>
+          there?.value ?? written(book, called(asDraft(book), person, name)),
+      );
+    };
     await this.#sure.write(
       { name: "library.rename_person", params: { base, person, name } },
       {
-        of: `name ${person}`,
-        stands: () =>
-          this.#stands(base, ({ people }) =>
-            people.some(
-              (one) => one.person === person && one.name === from.value.name,
-            ),
-          ),
-        moved: async () => {
-          if (await this.#lookAtName(turn, from)) this.#notRenamed(turn);
-        },
-        done: async () => {
-          renamed = renaming.is(turn);
-          renaming.landed(turn, sent);
-          if (renamed) this.nameSaid.set(undefined);
-          this.#nowCalled(person, name);
-          await this.#refreshOpen();
+        of,
+        done: () => landed(),
+        check: async () => {
+          const there = await lookUp(app, this.book);
+          return () => {
+            if (!there) {
+              return this.#tellGone(title, "人名改成没有，在这里看不到");
+            }
+            const one = there.value.people.find((one) => one.person === person);
+            if (one?.name === name) return landed(there);
+            if (this.#lookAtName(turn, there, from)) {
+              this.#notRenamed(turn, name);
+            }
+          };
         },
         failed: (caught) => {
           // 又填过的，这句话说的不是眼前的。
           const now = renaming.value;
           const shown = now?.turn === turn && sameName(now.typed, typed);
           renaming.refused(turn, sent);
-          if (shown) this.#notRenamed(turn);
+          if (shown) this.#notRenamed(turn, name);
           app.fail(caught, {
             refresh_compare: () => app.cache.check(this.#op),
           });
         },
-        doubt: `还不知道人名改成“${name}”了没有。可能已经改了，也可能没有。点“查一下结果”，不会改两遍。`,
+        doubt: `还不知道人名改成“${name}”了没有。可能已经改了，也可能没有。点“查一下结果”，只去看，不会再改。`,
         unsure:
           "离开以前改的人名，还不知道改成了没有。看看书目，没改成就再改一次。",
       },
@@ -804,11 +843,16 @@ export class BookForm extends Form {
     return renamed;
   }
 
-  #notRenamed(turn: number): void {
+  /** 交出去的 `name` 没有改成。 */
+  #notRenamed(turn: number, name: string): void {
     const { value } = this.renaming;
     if (value?.turn !== turn) return;
+    const { typed, from } = value;
+    const again = sameName(typed, from.value)
+      ? ""
+      : "填的新名字还在，可以再点“改名”。";
     this.nameSaid.set(
-      `名字没有改成，还是${value.from.value.name}。填的新名字还在，可以再点“改名”。`,
+      `名字没有改成“${name}”，还是${from.value.name}。${again}`,
     );
   }
 }

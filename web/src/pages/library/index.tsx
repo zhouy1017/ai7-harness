@@ -9,7 +9,7 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { ImportPage } from "../import";
 import { Book, NewBook } from "./book";
-import { libraryDesk, type View } from "./desk";
+import { libraryDesk, lookUp, type View } from "./desk";
 import { Find } from "./find";
 import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
@@ -115,8 +115,18 @@ function Books({
       { name: "library.shelve_book", params },
       {
         done: catalog,
+        check: async () => {
+          const there = await lookUp(app, book.id);
+          return () => {
+            catalog();
+            if (there) return;
+            app.tell(
+              `《${book.info.title}》没有找回来。还要找回，就在删掉的书里再点一次“找回来”。`,
+            );
+          };
+        },
         failed: (caught) => app.fail(caught, { refresh_compare: catalog }),
-        doubt: `还不知道《${book.info.title}》找回来了没有。可能已经找回来了，也可能没有。点“查一下结果”，不会做两遍。`,
+        doubt: `还不知道《${book.info.title}》找回来了没有。可能已经找回来了，也可能没有。点“查一下结果”，只去看，不会再做。`,
         unsure: `还不知道《${book.info.title}》找回来了没有。看看书库里有没有它。`,
       },
     );

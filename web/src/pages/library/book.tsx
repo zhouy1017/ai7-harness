@@ -14,14 +14,12 @@ import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
 import {
   type Adding,
-  asDraft,
   type BookForm,
-  type Draft,
+  type Named,
   type NewForm,
   NOBODY,
-  NOTHING,
-  type Named,
 } from "./desk";
+import { asDraft, type Draft, NOTHING } from "./details";
 import { Pages } from "./list";
 import type { Seen } from "./sheet";
 import { ROLES, STAGES } from "./words";
@@ -108,6 +106,8 @@ export function Book({
     );
   }
   const there = { value, version, epoch };
+  // 断开时没读成的，接上以后会再读，断开的事另有地方说。
+  const stale = error && error.code !== "SERVICE_INTERRUPTED";
   const draft = edited?.typed ?? asDraft(value);
   const named = renaming?.typed;
   /** 正改着名的那个人已经不在名单里了。同名的不是他，不能套过去。 */
@@ -121,6 +121,14 @@ export function Book({
         返回书库
       </button>
       <h2>《{title}》</h2>
+      {stale && (
+        <>
+          <p class="ai7-attention">
+            书目没有重新读成，眼前这一份可能不是最新的。
+          </p>
+          <ReadFailed op={op} error={error} />
+        </>
+      )}
       {paragraphs === 0 ? (
         <p>
           这本书还没有稿件。{" "}

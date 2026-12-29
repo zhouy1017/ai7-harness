@@ -19,7 +19,6 @@ import {
   sent,
   shelfOf,
   writable,
-  writeIds,
 } from "./open";
 
 test("搜索和筛选一起交给服务，没找到时照实说", async ({ page }) => {
@@ -319,7 +318,7 @@ async function retitle(page: Page) {
 }
 
 for (const landed of [true, false]) {
-  test(`改书目时断开（${landed ? "存上了" : "没存上"}）：查一下结果用同一个号，有结果就收`, async ({
+  test(`改书目时断开（${landed ? "存上了" : "没存上"}）：查一下结果只读不写，有结果就收`, async ({
     page,
   }) => {
     await openLibrary(page, writable);
@@ -327,9 +326,15 @@ for (const landed of [true, false]) {
     await expect(notice(page)).toContainText("还不知道刚才的修改存上了没有");
     await button(page, "查一下结果").click();
     await expect(notice(page)).toBeHidden();
-    await expect(button(page, "放弃修改")).toHaveCount(0);
-    const [first, second] = await writeIds(page, "library.change_book");
-    expect(second).toBe(first);
+    if (landed) {
+      await expect(button(page, "放弃修改")).toHaveCount(0);
+      await expect(page.getByText("没有存上")).toHaveCount(0);
+    } else {
+      await expect(page.getByText("刚才那次没有存上")).toBeVisible();
+      await expect(button(page, "放弃修改")).toBeVisible();
+    }
+    await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+    expect(await sent(page, "library.change_book")).toHaveLength(1);
   });
 }
 
@@ -346,17 +351,10 @@ test("断开后又改了几个字再查结果：后改的留着，能接着存",
           summary.info.title.startsWith("渡口"),
         )!.summary.info,
     );
-  const reads = (await sent(page, "library.book")).length;
   await button(page, "查一下结果").click();
-  // 提示一点就收，说明不了什么。换过进程的先读一遍核对，再交；假服务写下了不发通知，交过以后页面再读
-  // 书目，就是回话到了、存成了。
-  await expect
-    .poll(async () => (await sent(page, "library.change_book")).length)
-    .toBe(2);
-  await expect
-    .poll(async () => (await sent(page, "library.book")).length)
-    .toBeGreaterThan(reads + 1);
-  expect(await info()).toMatchObject({ title: "渡口故人", number: null });
+  await expect(page.getByText("刚才那次没有存上")).toBeVisible();
+  expect(await sent(page, "library.change_book")).toHaveLength(1);
+  expect(await info()).toMatchObject({ title: "渡口", number: null });
   await expect(page.getByLabel("本社书号")).toHaveValue("A-12");
   await button(page, "存好修改").click();
   await expect.poll(info).toMatchObject({ title: "渡口故人", number: "A-12" });
@@ -413,12 +411,9 @@ test("改人名时断开：查一下结果有结果", async ({ page }) => {
   );
   await button(page, "查一下结果").click();
   await expect(notice(page)).toBeHidden();
-  // 换过进程的，先读一遍核对再交。
-  await expect
-    .poll(async () => (await sent(page, "library.rename_person")).length)
-    .toBe(2);
-  const [first, second] = await writeIds(page, "library.rename_person");
-  expect(second).toBe(first);
+  await expect(page.getByLabel("新名字")).toHaveCount(0);
+  await expect(button(page, "给周平改名")).toBeVisible();
+  expect(await sent(page, "library.rename_person")).toHaveLength(1);
 });
 
 test("删书时断开：查一下结果查到删掉了，回书库", async ({ page }) => {
@@ -607,11 +602,21 @@ test("两件写入都没有回话：两条都看得到，各说各的，各查�
   await expect(second).toHaveCount(0);
   await page.waitForTimeout(600);
   await expect(first).toBeVisible();
+  await page.evaluate(() =>
+    window.fake.on("library.book", ({ book }) => ({
+      summary: window.fake.books.find(({ summary }) => summary.id === book)!
+        .summary,
+      people: [],
+      credits: null,
+      created_at: 0,
+    })),
+  );
   await first.getByRole("button", { name: "查一下结果" }).click();
   await expect(notice(page)).toBeHidden();
-  const ids = await writeIds(page, "library.shelve_book");
-  expect(ids).toHaveLength(3);
-  expect(ids[2]).toBe(ids[0]);
+  expect(await sent(page, "library.shelve_book")).toHaveLength(2);
+  expect(await sent(page, "library.book")).toMatchObject([
+    { book: await page.evaluate(() => window.fake.books[0]!.summary.id) },
+  ]);
 });
 
 test("两件都没有回话，编辑离开了那里：两条的按钮都收走", async ({ page }) => {
@@ -779,7 +784,10 @@ test("正存着就点“存好再回去”：等那一回，不交两遍；没�
   await lookFirst(page);
   await button(page, "查一下结果").click();
   await expect(notice(page)).toBeHidden();
+  await expect(page.getByText("刚才那次没有存上")).toBeVisible();
+  expect(await sent(page, "library.change_book")).toHaveLength(1);
   await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
   await expect(button(page, "《渡口故人》的书目")).toBeVisible();
 });
 

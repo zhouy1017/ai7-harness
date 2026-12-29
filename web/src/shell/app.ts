@@ -505,6 +505,12 @@ export class App {
     return notice;
   }
 
+  /** 说一句，只能收起来。眼前那条说的是没等到回话的事的，不盖掉，让它跟在后面。 */
+  tell(text: string): Notice {
+    this.#setAside();
+    return this.#say(text);
+  }
+
   /** 这条提示说的事有结果了，还摆着就收走。 */
   withdraw(notice: Notice | undefined): void {
     if (!notice) return;
