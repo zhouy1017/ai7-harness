@@ -2593,7 +2593,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-documents && cargo test --locked -p ai7-tests --test fast -- documents:: score:: skills::",
       "card_path": "tasks/cards/T-415.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-416",
