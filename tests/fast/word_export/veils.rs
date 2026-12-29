@@ -2,7 +2,10 @@
 //!
 //! 藏不藏照稿面上的标记算，粗体、斜体照这个字原来的样子算；文件用 [`reader::dressed`] 自己的读法读。
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Mutex,
+};
 
 use ai7_docx::{
     export::{Built, ExportOptions, Lost, Mark, Which},
@@ -60,10 +63,11 @@ pub fn dress(look: &str, text: &str) -> String {
     format!("<w:r>{look}<w:t xml:space=\"preserve\">{text}</w:t></w:r>")
 }
 
-/// 几个样式：整段隐藏的、整段白字的、隐藏的和粗的字符样式、带隐藏的表格样式。
+/// 几个样式：整段隐藏的、整段白字的、整段粗斜的、隐藏的和粗的字符样式、带隐藏的表格样式。
 pub const STYLES: &str = "\
     <w:style w:type=\"paragraph\" w:styleId=\"Unseen\"><w:name w:val=\"藏段\"/><w:rPr><w:vanish/></w:rPr></w:style>\
     <w:style w:type=\"paragraph\" w:styleId=\"White\"><w:name w:val=\"白段\"/><w:rPr><w:color w:val=\"FFFFFF\"/></w:rPr></w:style>\
+    <w:style w:type=\"paragraph\" w:styleId=\"Heavy\"><w:name w:val=\"粗段\"/><w:rPr><w:b/><w:i/></w:rPr></w:style>\
     <w:style w:type=\"character\" w:styleId=\"Veiled\"><w:name w:val=\"藏字\"/><w:rPr><w:vanish/></w:rPr></w:style>\
     <w:style w:type=\"character\" w:styleId=\"Strong\"><w:name w:val=\"粗字\"/><w:rPr><w:b/></w:rPr></w:style>\
     <w:style w:type=\"table\" w:styleId=\"Ghost\"><w:name w:val=\"藏表\"/><w:rPr><w:vanish/></w:rPr></w:style>";
@@ -94,20 +98,32 @@ fn seen(one: &ai7_docx::export::Paragraph) -> Vec<(char, char)> {
     letters.collect()
 }
 
+/// 第几个 UTF-16 码元以前，是第几个字节以前。
+fn byte(text: &str, units: u32) -> usize {
+    let mut at = 0;
+    let mut all = text.char_indices();
+    let found = all.find(|one| {
+        let here = at >= units;
+        at += one.1.len_utf16() as u32;
+        here
+    });
+    found.map_or(text.len(), |one| one.0)
+}
+
 /// 照稿面排好。作者插在同一处的几条，照原件里的先后：收进来编的号和回车合在一起算，不一定是字的先后，
 /// 照哪个先后接起来在原件里读得到，就是哪个。
 pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
-    /// `at` 以后的几条怎么接，`words` 是前面已经接好的。
-    fn chain(original: &str, marks: &mut [&Mark], at: usize, words: &str) -> bool {
+    /// `at` 以后的几条怎么接，`words` 是前面已经接好的，`tail` 是最后还要接上的。
+    fn chain(original: &str, marks: &mut [&Mark], at: usize, words: &str, tail: &str) -> bool {
         for next in at..marks.len() {
             marks[at..=next].rotate_right(1);
             let words = words.to_string() + marks[at].replacement.as_deref().unwrap();
-            if original.contains(&words) && chain(original, marks, at + 1, &words) {
+            if original.contains(&words) && chain(original, marks, at + 1, &words, tail) {
                 return true;
             }
             marks[at..=next].rotate_left(1);
         }
-        at == marks.len()
+        at == marks.len() && original.contains(&(words.to_string() + tail))
     }
     let nth = |one: &Mark| match one.imported.map(|one| one.which) {
         Some(Which::Suggestion(nth)) => nth,
@@ -132,7 +148,18 @@ pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
         let mut mine: Vec<&Mark> = fresh.marks.iter().filter(here).collect();
         mine.sort_by_key(|one| (one.start, one.end, nth(one)));
         for all in mine.chunk_by_mut(meet) {
-            chain(&original, all, 0, "");
+            // 字少的稿子，不照原来的先后接也可能碰巧读得到：先连前后的字一起接，接不上（旁边另有改动）
+            // 的再单接。回车不算字，另敲的回车不一定在稿子里。
+            let (front, rear) = paragraph.text.split_at(byte(&paragraph.text, all[0].start));
+            let start = front.char_indices().rev().take(3).last();
+            let front = start.map_or("", |one| &front[one.0..]);
+            let rear: String = rear.chars().take(3).collect();
+            let flat = original.replace('\n', "");
+            // 空段前后没有字可连，直接认带回车的：抹掉回车，会和下一段的字接错。
+            let beside = !front.is_empty() || !rear.is_empty();
+            let _ = beside && chain(&flat, all, 0, front, &rear)
+                || chain(&original, all, 0, "", "")
+                || chain(&flat, all, 0, "", "");
             turns.extend(all.iter().map(|one| nth(one)));
         }
     }
@@ -210,31 +237,44 @@ fn show(all: &[Vec<(char, char)>]) -> String {
     out
 }
 
+/// 作者删掉的段落标记，接受以后会让几个字变样：原样照抄的一份里另外说的。
+fn warned(one: &Lost) -> bool {
+    one.body.contains("接受这处修订以后")
+}
+
+/// 这样的提醒里，一共说了几个字会怎么样。
+fn counted(built: &Built, how: &str) -> usize {
+    let mut count = 0;
+    for one in built.lost.iter().filter(|one| warned(one)) {
+        for part in one
+            .body
+            .split(['，', '。'])
+            .filter(|one| one.ends_with(how))
+        {
+            let digits = part.chars().filter(char::is_ascii_digit);
+            count += digits.collect::<String>().parse::<usize>().unwrap();
+        }
+    }
+    count
+}
+
 /// 导一份，逐字核藏不藏；记修订的，全部拒绝以后每个字和原件里一模一样，格式也算。
 pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let built = book.build(options).map_err(|why| format!("{why:?}"))?;
     reader::sound(&built.bytes);
     reader::lawful(&built.bytes);
-    // 一处也没有要写的，正文照原件抄；作者删掉的段落标记让哪几个字接受以后变样的，要说出来。
+    // 一处也没有要写的，正文照原件抄；作者删掉的段落标记让哪几个字接受以后变样的，要说出来，别的字照核。
     let texts = |bytes: &[u8]| {
         let mut parts = reader::unzip(bytes);
         ["document", "footnotes", "endnotes"].map(|one| parts.remove(&format!("word/{one}.xml")))
     };
-    let told = |one: &Lost| one.body.contains("接受这处修订以后");
-    if built.lost.iter().any(told) {
-        return match texts(&built.bytes) == texts(&book.original) {
-            true => Ok(built),
-            false => Err("改了文件，却没有把接受以后会变样的字补上".into()),
-        };
+    let told = built.lost.iter().any(warned);
+    if told && texts(&built.bytes) != texts(&book.original) {
+        return Err("改了文件，却没有把接受以后会变样的字补上".into());
     }
-    // 换了一种藏法、还是看不见的，不用说。
-    let as_is = texts(&built.bytes) == texts(&book.original);
     // 空白和底色一样不一样都看不出来。
     let flat = |mut all: Vec<Vec<(char, char)>>| {
         for one in all.iter_mut().flatten() {
-            if as_is && one.1 != '见' {
-                one.1 = '藏';
-            }
             if one.0.is_whitespace() && one.1 == '色' {
                 one.1 = '见';
             }
@@ -243,7 +283,39 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     };
     let found = dressed(&built.bytes, View::Accept).into_iter();
     let found = found.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
-    let found = flat(found.collect());
+    let mut found = flat(found.collect());
+    if told {
+        // 几个字怎么变的，提醒里都要算到；算到了的，照它在自己那一段里的样子比。连着删掉几个段落标记的，
+        // 只接受前面几处会变的也说，所以说的可以多。
+        let stay = dressed(&book.original, View::Stay);
+        let mut stay = flat(
+            stay.iter()
+                .map(|one| one.iter().map(|one| (one.letter, one.sight)).collect())
+                .collect(),
+        )
+        .concat()
+        .into_iter();
+        let mut turned = [0; 3];
+        for one in found.iter_mut().flatten() {
+            let own = stay.next().filter(|own| own.0 == one.0).unwrap();
+            match (own.1, one.1) {
+                (own, now) if own == now => {}
+                (_, '见') => turned[0] += 1,
+                ('见', _) => turned[1] += 1,
+                _ => turned[2] += 1,
+            }
+            *one = own;
+        }
+        for (count, how) in turned
+            .into_iter()
+            .zip(["露出来", "看不见", "换一种样子藏着"])
+        {
+            let said = counted(&built, how);
+            if said < count {
+                return Err(format!("{count} 个字会{how}，只说了 {said} 个"));
+            }
+        }
+    }
     if let Some(wanted) = wanted(book, options, &built).map(flat)
         && found != wanted
     {
@@ -260,6 +332,7 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
         let [found, before] = [&built.bytes, &book.original].map(|one| dressed(one, View::Reject));
         // 作者新敲的回车，拒绝以后前一段并到后一段去，样子照后一段的。前一段的字要是另写了格式（搬动、
         // 并段要它在别处也藏着），拒绝以后就是它在自己那一段里的样子：编辑在稿面上看见的也是这个样子。
+        // 粗体、斜体只有自己带着的跟着字，别的总是照落到的那一段。
         // 转成标记带进来的，这个回车的记号不一定留得住，断没断开也不比。
         let either = || {
             let apart = dressed(&book.original, View::Apart).concat();
@@ -267,7 +340,13 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
             let mut all = now.iter().zip(joined.iter().zip(&apart));
             let sizes = |all: &[Vec<Dressed>]| all.iter().map(Vec::len).collect::<Vec<_>>();
             (book.choice == AsMarks && joined.len() == now.len() || sizes(&found) == sizes(&before))
-                && all.all(|(one, (joined, apart))| one == joined || one == apart)
+                && all.all(|(one, (joined, apart))| {
+                    let look = |one: &Dressed| [one.bold, one.italic];
+                    let kept = |nth: usize| apart.carried[nth].unwrap_or(one.ground[nth]);
+                    let stressed = look(one) == look(joined) || look(one) == [0, 1].map(kept);
+                    let sight = one.sight == joined.sight || one.sight == apart.sight;
+                    one.letter == joined.letter && sight && stressed
+                })
         };
         if found != before && !either() {
             let plain = |all: &[Vec<Dressed>]| -> Vec<Vec<(char, char)>> {
@@ -282,20 +361,39 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     Ok(built)
 }
 
-/// 原件里的每个字原来粗不粗、斜不斜。只对每个字各不相同的稿子有用。
-fn styled(original: &[u8]) -> HashMap<char, (bool, bool)> {
-    let all = [View::Accept, View::Reject].map(|view| dressed(original, view));
+/// 原件里的每个字在它自己那一段里，粗体、斜体有哪样是自己带着的。只对每个字各不相同的稿子有用。
+fn styled(original: &[u8]) -> HashMap<char, [Option<bool>; 2]> {
+    let all = [View::Stay, View::Apart].map(|view| dressed(original, view));
     let all = all.into_iter().flatten().flatten();
-    all.map(|one: Dressed| (one.letter, (one.bold, one.italic)))
-        .collect()
+    all.map(|one: Dressed| (one.letter, one.carried)).collect()
 }
 
-/// 搬了地方的字，粗体、斜体照旧。
+/// 搬了地方的字，自己带着的粗体、斜体照旧，别的照落到的那一段的样式。原样照抄的，变了几个字要说。
 pub fn keeps_style(book: &Book, built: &Built) -> Result<(), String> {
     let styled = styled(&book.original);
-    for one in dressed(&built.bytes, View::Accept).iter().flatten() {
+    let mut spare = counted(built, "的粗体、斜体会变");
+    let found = dressed(&built.bytes, View::Accept);
+    let found = found.iter().flatten();
+    // 从旧版返回以后稿子里会有两份一样的，多出来的一份是新写的，不认得原来是什么样。
+    let twice = |letter: char| found.clone().filter(|one| one.letter == letter).count() > 1;
+    let mut right = HashSet::new();
+    let mut doubtful = HashSet::new();
+    for one in found.clone() {
         let known = styled.get(&one.letter);
-        if known.is_some_and(|known| *known != (one.bold, one.italic)) {
+        let wanted = |known: &[Option<bool>; 2]| {
+            [0, 1].map(|nth| known[nth].unwrap_or(one.ground[nth])) == [one.bold, one.italic]
+        };
+        if known.is_some_and(wanted) {
+            right.insert(one.letter);
+        } else if known.is_some() {
+            if twice(one.letter) {
+                doubtful.insert(one.letter);
+                continue;
+            }
+            if spare > 0 {
+                spare -= 1;
+                continue;
+            }
             let lines = |bytes: &[u8], view| {
                 let spell = |line: &Vec<Dressed>| -> String {
                     let all = line.iter().map(|one| {
@@ -320,7 +418,10 @@ pub fn keeps_style(book: &Book, built: &Built) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    match doubtful.difference(&right).next() {
+        None => Ok(()),
+        Some(one) => Err(format!("“{one}”有两份，粗体、斜体没有一份是原来的")),
+    }
 }
 
 /// 原件里的字从哪里来：只有几个的，认错的机会多；各不相同的，能认出搬去了哪里。
@@ -353,7 +454,7 @@ fn typed(dice: &mut Dice, unique: bool) -> String {
     }
 }
 
-const LOOKS: [&str; 12] = [
+const LOOKS: [&str; 14] = [
     "",
     "",
     "<w:b/>",
@@ -366,15 +467,18 @@ const LOOKS: [&str; 12] = [
     "<w:color w:val=\"C00000\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"C00000\"/>",
     "<w:rStyle w:val=\"Veiled\"/>",
     "<w:rStyle w:val=\"Strong\"/>",
+    "<w:rStyle w:val=\"Strong\"/><w:i w:val=\"0\"/>",
+    "<w:b w:val=\"0\"/>",
 ];
 
-/// 段落的样子：多半没有，有的整段隐藏、整段白字，有的是黑底。
-const SHAPES: [&str; 6] = [
+/// 段落的样子：多半没有，有的整段隐藏、整段白字、整段粗斜，有的是黑底。
+const SHAPES: [&str; 7] = [
     "",
     "",
     "",
     "<w:pStyle w:val=\"Unseen\"/>",
     "<w:pStyle w:val=\"White\"/>",
+    "<w:pStyle w:val=\"Heavy\"/>",
     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>",
 ];
 
@@ -426,7 +530,7 @@ impl Maker<'_> {
                 open = Some(id);
             }
             let words = self.words();
-            out += &match self.dice.under(9) {
+            out += &match self.dice.under(10) {
                 0 if !inner => format!("<w:ins {}>{words}</w:ins>", self.who()),
                 1 if !inner => {
                     let words = words
@@ -446,6 +550,16 @@ impl Maker<'_> {
                         + &format!(
                             "<w:r><w:pict><w:txbxContent>{framed}</w:txbxContent></w:pict></w:r>"
                         )
+                }
+                4 => {
+                    // 注音：底字有两截，各有各的格式，外层又是另一样。
+                    let base = words + &self.words();
+                    let outer = LOOKS[self.dice.under(LOOKS.len())];
+                    let above = dress("", "yin");
+                    format!(
+                        "<w:r><w:rPr>{outer}</w:rPr><w:ruby><w:rt>{above}</w:rt>\
+                         <w:rubyBase>{base}</w:rubyBase></w:ruby></w:r>"
+                    )
                 }
                 _ => words,
             };
@@ -656,6 +770,9 @@ fn edit(desk: &Desk, dice: &mut Dice, unique: bool) {
     }
 }
 
+/// 哪几局里有分不清文本框、没有导的。
+static UNCLEAR: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
 /// 一局：拼一份，改一通，中间存几版，恢复、返回、撤销，再把现稿和存着的每一版都导一遍。
 ///
 /// `unique`：稿子里每个字各不相同，连粗体、斜体一起核。
@@ -687,6 +804,11 @@ pub fn play(seed: u64, unique: bool) -> Result<(), String> {
                 false => Ok(()),
             });
             let old = version.is_some();
+            // 几个文本框的叫法一样，旁边的字又差不多的，分不清挪去了哪里：按定好的不猜，不导。
+            if !unique && matches!(&one, Err(why) if why.contains("分不清是哪一个")) {
+                UNCLEAR.lock().unwrap().insert(seed);
+                continue;
+            }
             done = done.and(one.map_err(|why| format!("{choice:?} 旧版 {old} {options:?}\n{why}")));
         }
     }
@@ -696,5 +818,9 @@ pub fn play(seed: u64, unique: bool) -> Result<(), String> {
 
 /// 几个种子各玩一局。
 pub fn play_all(seeds: impl IntoIterator<Item = u64>, unique: bool) {
-    rounds(seeds, |seed| play(seed, unique));
+    let seeds: Vec<u64> = seeds.into_iter().collect();
+    rounds(seeds.iter().copied(), |seed| play(seed, unique));
+    let unclear = UNCLEAR.lock().unwrap();
+    let count = seeds.iter().filter(|one| unclear.contains(one)).count();
+    assert!(count * 50 <= seeds.len(), "分不清、不导的太多：{unclear:?}");
 }

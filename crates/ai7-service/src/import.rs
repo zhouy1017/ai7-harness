@@ -755,21 +755,20 @@ impl Draft {
                 .collect(),
             ..self.bare(MarkKind::Comment, one.paragraph, (one.start, one.end))
         };
-        // 照原件里的那一条算，不照下面去掉了短号的算。
+        // 早先导入时加的说明，说的是作者改了什么，还是说明：短号去掉了再记编号，导出时才认得出是说明，
+        // 不是作者自己写了一样的话。
+        let told = one.told().filter(|_| one.own);
+        if let Some(said) = told {
+            mark.body = Some(said.to_owned());
+        }
+        // 照原件里的那一条算，不照下面改过的算。
         let mut from = Some(imported(Which::Comment(nth), &mark, &laid[one.paragraph]));
         // 从这里导出去的，末尾的短号是写文件时加的，不是批注里的话：再写一遍会有新的，留在原件里不重写的，
-        // 导出时不看短号也认得出。
-        if one.own {
-            match one.told() {
-                // 早先导入时加的说明，说的是作者改了什么，还是说明。
-                Some(said) => mark.body = Some(said.to_owned()),
-                // 别的不是作者的话，算编辑自己的。
-                None => {
-                    mark.body = Some(without_code(&one.body).unwrap_or(&one.body).to_owned());
-                    mark.source = MarkSource::Editor;
-                    from = None;
-                }
-            }
+        // 导出时不看短号也认得出。除了说明，别的不是作者的话，算编辑自己的。
+        if one.own && told.is_none() {
+            mark.body = Some(without_code(&one.body).unwrap_or(&one.body).to_owned());
+            mark.source = MarkSource::Editor;
+            from = None;
         }
         for (reply, read) in mark.replies.iter_mut().zip(&one.replies) {
             if let Some(body) = without_code(&read.body).filter(|_| read.own) {

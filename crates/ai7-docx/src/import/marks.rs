@@ -109,7 +109,8 @@ const AWAY: &str = "作者把这几个字移到了别处。";
 const MOVED: (&str, &str) = ("作者把这几个字移到了“", "”那一段。");
 
 impl Annotation {
-    /// 早先导入时按作者的修订写的说明，导出时写成了批注，末尾带着短号：给出去掉短号的话。
+    /// 早先导入时按作者的修订写的说明，导出时写成了批注，末尾带着短号：给出去掉短号的话。只看话像不像，
+    /// 作者自己也写得出来：是不是本机导出去的，要看 [`own`](Self::own)。
     pub fn told(&self) -> Option<&str> {
         let said = without_code(&self.body).filter(|_| self.comment.is_some())?;
         let known = [NUMBER_GONE, NUMBER_NEW, GONE, JOINED, PARTED, AWAY].contains(&said);

@@ -1,4 +1,4 @@
-//! 一截字放在哪一段里看不看得见；该藏的没藏、不该藏的藏了，要改哪几样格式。
+//! 一截字放在哪一段里看不看得见、粗不粗；该藏的没藏、不该藏的藏了，要改哪几样格式。
 //!
 //! 和读原件时标“看不见的字”是同一个算法。导出搬动、新写的字靠它，写完也按同一个算法核。
 
@@ -42,9 +42,19 @@ pub(crate) struct Ground {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Fix {
     pub vanish: Option<bool>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
     pub color: Option<String>,
     pub size: Option<u32>,
     pub fill: Option<String>,
+}
+
+/// 字自己带着的粗体、斜体：文字样式让它和段落的不一样，到哪里都还是这个样子。跟着段落走的，和直接写在
+/// 字上、到哪里都一样的，没有。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stress {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
 }
 
 /// 字的格式里叫这个名字的那一样，和它的这个属性。没写这一样的没有。
@@ -78,6 +88,8 @@ impl Fix {
     fn over(&self, mut look: Look) -> Look {
         look.under(&Look {
             vanish: self.vanish,
+            bold: self.bold,
+            italic: self.italic,
             color: self.color.clone(),
             fill: self.fill.clone(),
             size: self.size,
@@ -102,7 +114,7 @@ impl Sight {
         Ground {
             look: resolved.look,
             around: around.or_else(|| spot.cell.clone().filter(|_| cell)),
-            veiled: spot.veiled && cell,
+            veiled: resolved.veiled || spot.veiled && cell,
         }
     }
 
@@ -118,17 +130,39 @@ impl Sight {
         ground.sees(&self.look(ground, find))
     }
 
-    /// 要这样格式的字放在 `here` 照 `want` 的样子藏着（或者看得见），另写哪几样。
+    /// 这样格式的字在这里，粗体、斜体有哪样是它自己带着的。
+    pub(crate) fn stress(&self, ground: &Ground, find: Find<'_, '_>) -> Stress {
+        let look = self.look(ground, find);
+        let own = |name: &str, word: Option<bool>, paragraph: Option<bool>| {
+            let carried = find(name, "w:val").is_none() && word != Some(paragraph == Some(true));
+            word.filter(|_| carried)
+        };
+        Stress {
+            bold: own("w:b", look.bold, ground.look.bold),
+            italic: own("w:i", look.italic, ground.look.italic),
+        }
+    }
+
+    /// 要这样格式的字放在 `here` 照 `want` 的样子藏着（或者看得见），照 `stress` 粗着、斜着，另写哪几样。
     /// `others`：接受、拒绝修订以后它会到那样的段里去，到那时也要是这个样子。不用另写的没有。
     pub(crate) fn fix(
         &self,
         here: &Ground,
         others: &[&Ground],
         find: Find<'_, '_>,
-        want: Option<HiddenWhy>,
+        (want, stress): (Option<HiddenWhy>, Stress),
     ) -> Option<Fix> {
         let look = self.look(here, find);
         let mut fix = Fix::default();
+        for ground in others.iter().chain([&here]) {
+            let look = self.look(ground, find);
+            fix.bold = fix
+                .bold
+                .or(stress.bold.filter(|_| look.bold != stress.bold));
+            fix.italic = fix
+                .italic
+                .or(stress.italic.filter(|_| look.italic != stress.italic));
+        }
         if here.sees(&look) != want {
             if want == Some(HiddenWhy::Hidden) {
                 fix.vanish = Some(true);

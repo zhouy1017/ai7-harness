@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
     ops::Range,
+    rc::Rc,
 };
 
 use super::{
@@ -13,7 +14,7 @@ use super::{
     check::Elements,
     compose::{Book, Place, Region},
     copies::Copies,
-    dress::{Grounds, dressed, inside},
+    dress::{Grounds, dressed, inside, layered},
     flatten::{How, move_range, whole},
     leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion},
     marks::Marks,
@@ -22,7 +23,7 @@ use super::{
 };
 use crate::{
     import::{Fix, Ground, Sight},
-    model::{Inline, Paragraph, Style},
+    model::{Inline, Style},
 };
 
 /// 一个部件和它用的前缀。
@@ -80,6 +81,8 @@ struct Line {
     body: String,
     open: Vec<Link>,
     pen: Option<Pen>,
+    /// 正开着的 run 写出来的格式。
+    written: String,
     /// `w:t` 还开着。
     text: bool,
     /// 有看得见的东西，或者有不能往前放的。
@@ -168,6 +171,10 @@ pub(super) struct Writer<'w, 'a, 'x> {
     fields: HashMap<u32, (usize, usize)>,
     /// 作者的哪几处修订里有字：这样的都是建议，编辑处置得了。
     worded: HashSet<usize>,
+    /// 收在原件哪一段的段落标记上的，是现稿的哪一段。挪走了的、没有了的没有。
+    homes: HashMap<usize, usize>,
+    /// 原件的哪一段会并到什么样的几段去，见 [`Self::following`]。
+    joins: HashMap<usize, Rc<Vec<Ground>>>,
 }
 
 impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
@@ -180,6 +187,12 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         how: How<'w>,
         (ids, copies): (Ids, Copies),
     ) -> Self {
+        let places = book.places.iter().enumerate();
+        let homes = places.filter_map(|(current, &laid)| {
+            let unit = &book.units[book.unit_of[laid?]];
+            (unit.laids.end - 1 == laid?).then(|| (unit.paragraphs.end - 1, current))
+        });
+        let homes = homes.collect();
         let mut out = Self {
             book,
             leaves,
@@ -195,6 +208,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             known: HashMap::new(),
             fields: HashMap::new(),
             worded: HashSet::new(),
+            homes,
+            joins: HashMap::new(),
         };
         if book.marked && book.strip.is_none() {
             out.know();
@@ -516,7 +531,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
     /// 这支笔照着哪里的格式写。
     fn properties_of(&self, pen: &Pen) -> Option<&'x El> {
         match (pen.run.or(pen.look), pen.like) {
-            (Some(at), _) => self.leaves.runs[at as usize].el.child("w:rPr"),
+            (Some(at), _) => self.leaves.look(at),
             (None, Some(like)) => first_look(self.elements[like].0),
             _ => None,
         }
@@ -530,7 +545,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         run: u32,
         (copy, gone): (bool, bool),
     ) -> Option<Fix> {
-        let look = self.leaves.runs[run as usize].el.child("w:rPr");
+        let look = self.leaves.look(run);
         let own = self.leaves.toks[tok as usize].paragraph;
         let grounds = line.grounds.as_mut()?;
         grounds.kept(self.sight, look, (own, !copy), gone)
@@ -541,14 +556,6 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             return;
         }
         let prefix = source.prefix;
-        self.close_pen(line, prefix);
-        let run = |at: u32| self.leaves.runs[at as usize].el;
-        match pen.run {
-            Some(at) => line.body.push_str(source.part.open_tag(run(at))),
-            None => {
-                let _ = write!(line.body, "<{prefix}r>");
-            }
-        }
         // 格式的修订记录留在原来那个 run 的头一截上。
         let first = pen.run.is_some_and(|at| self.recorded.insert(at));
         let records = self.book.records && first;
@@ -557,7 +564,22 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             Some(fix) => dressed(source.part, properties, records, fix, prefix),
             None => self.look(source, properties, records),
         };
+        // 新字照的地方不一样、写出来一样的，接着写。切碎了，作者在 Word 里改这个词会很别扭。
+        let fresh = |one: &Pen| one.run.is_none() && one.deleted == pen.deleted;
+        if fresh(&pen) && line.pen.as_ref().is_some_and(fresh) && line.written == look {
+            line.pen = Some(pen);
+            return;
+        }
+        self.close_pen(line, prefix);
+        let run = |at: u32| self.leaves.runs[at as usize].el;
+        match pen.run {
+            Some(at) => line.body.push_str(source.part.open_tag(run(at))),
+            None => {
+                let _ = write!(line.body, "<{prefix}r>");
+            }
+        }
         line.body.push_str(&look);
+        line.written = look;
         line.pen = Some(pen);
     }
 
@@ -721,8 +743,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 continue;
             };
             let letter = matches!(self.leaves.toks[tok as usize].kind, Kind::Char(_));
-            if letter && leaf.run != NONE {
-                ahead[nth].1 = Some(leaf.run);
+            if letter && let Some(run) = self.leaves.run(tok) {
+                ahead[nth].1 = Some(run);
             }
         }
 
@@ -766,7 +788,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let first = || self.book.units[region.units.start].paragraphs.start;
             let like = before.unwrap_or_else(first);
             let here = self.sight.ground(like, None, true);
-            line.grounds = Some(Grounds::new(here, None));
+            line.grounds = Some(Grounds::new(here, &[]));
             let rest = end..items.len();
             self.fill(
                 &mut line,
@@ -869,8 +891,12 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                         fix: None,
                     };
                     let look = self.properties_of(&pen);
+                    let own = match pen.look {
+                        Some(run) => self.leaves.runs[run as usize].paragraph,
+                        None => like as u32,
+                    };
                     let grounds = line.grounds.as_mut();
-                    pen.fix = grounds.and_then(|all| all.fresh(self.sight, look, item.veil));
+                    pen.fix = grounds.and_then(|all| all.fresh(self.sight, look, own, item.veil));
                     self.take_pen(line, source, pen);
                     let written = match one {
                         '\r' => Err('\r'),
@@ -945,7 +971,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         if letter {
             let removed = item.ed == Ed::Deleted || item.sg.is_some_and(|sg| !sg.add);
             line.replaced = removed;
-            let run = Some(leaf.run).filter(|&run| run != NONE);
+            let run = self.leaves.run(tok);
             match removed {
                 true => line.hunk = line.hunk.or(run),
                 false => (line.hunk, line.letter) = (None, run.or(line.letter)),
@@ -1008,11 +1034,10 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         // 接受以后没有了的。
         let struck = item.ed == Ed::Deleted || item.sg.is_some_and(|sg| !sg.add);
         let fix = self.carried(line, tok, leaf.run, (copy, struck));
-        // 注音里面的字另有格式，段落变了就一截截看。
+        // 注音这类外壳里面的字另有格式，段落变了就一截截看。
         let own = one.paragraph;
         let grounds = line.grounds.as_ref();
-        let odd = run.el.child("w:ruby").is_some()
-            && grounds.is_some_and(|all| !all.still(self.sight, own));
+        let odd = layered(run.el) && grounds.is_some_and(|all| !all.still(self.sight, own));
         let whole_run = tok == run.toks.start && fix.is_none() && !odd;
         if whole_run && self.untouched(items, nth, run.toks.clone()) {
             self.sync(line, source, &links)?;
@@ -1030,7 +1055,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                     && matches!(self.leaves.toks[tok as usize].kind, Kind::Char(_))
                 {
                     (line.replaced, line.hunk) = (false, None);
-                    line.letter = Some(leaf.run);
+                    line.letter = self.leaves.run(tok);
                 }
             }
             return Ok(count - 1);
@@ -1248,33 +1273,38 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         (!same && !gone).then_some(level)
     }
 
-    /// 一处里的每一行落在什么样的段里：[`properties`](Self::properties) 写出来的样子，和段落标记
-    /// 记成删掉的，接受以后并到的那一段。
-    fn grounds(&self, items: &[Item], lines: &[(usize, Mark)], likes: &[usize]) -> Vec<Grounds> {
+    /// 照 `like` 的样子写、收在 `mark` 上的一段，落在什么样的段里：和 [`properties`](Self::properties)
+    /// 写出来的一样。
+    fn landing(&self, mark: Mark, like: usize, current: Option<usize>) -> Ground {
+        let cell = matches!(mark, Mark::Own { .. });
+        let Some(level) = self.changed(mark, like, current) else {
+            return self.sight.ground(like, None, cell);
+        };
+        let body = match level {
+            0 if self.book.doc.paragraphs[like].level > 0 => self.body_like(like),
+            _ => None,
+        };
+        let body = body.unwrap_or(like);
+        let style = match level {
+            0 => self.sight.style(body).filter(|id| !self.heading(id)),
+            level => self.style_of(level).map(|one| &*one.id),
+        };
+        self.sight.ground(body, Some(style), cell)
+    }
+
+    /// 一处里的每一行落在什么样的段里，和段落标记记成删掉的，接受以后会并到的那几段。
+    fn grounds(
+        &mut self,
+        items: &[Item],
+        lines: &[(usize, Mark)],
+        likes: &[usize],
+    ) -> Vec<Grounds> {
         let current = |to: usize| items[to].at.map(|at| at.0);
-        let all = lines.iter().zip(likes);
-        let grounds: Vec<Ground> = all
-            .map(|(&(to, mark), &like)| {
-                let cell = matches!(mark, Mark::Own { .. });
-                let Some(level) = self.changed(mark, like, current(to)) else {
-                    return self.sight.ground(like, None, cell);
-                };
-                let body = match level {
-                    0 if self.book.doc.paragraphs[like].level > 0 => self.body_like(like),
-                    _ => None,
-                };
-                let body = body.unwrap_or(like);
-                let style = match level {
-                    0 => self.sight.style(body).filter(|id| !self.heading(id)),
-                    level => self.style_of(level).map(|one| &*one.id),
-                };
-                self.sight.ground(body, Some(style), cell)
-            })
-            .collect();
         let mut out = Vec::with_capacity(lines.len());
-        // 后面最近的、段落标记还在的那一段。
-        let mut last: Option<Ground> = None;
-        for (&(to, mark), here) in lines.iter().zip(grounds).rev() {
+        // 后面的几段，到最近的、段落标记还在的那一段为止。
+        let mut after: Option<Vec<Ground>> = None;
+        for (&(to, mark), &like) in lines.iter().zip(likes).rev() {
+            let here = self.landing(mark, like, current(to));
             let gone = match mark {
                 Mark::Own {
                     paragraph,
@@ -1286,37 +1316,58 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 }
                 Mark::New(_) => false,
             };
-            let after = || match mark {
-                Mark::Own { paragraph, .. } => self.following(paragraph),
-                Mark::New(_) => None,
+            let mut all = match mark {
+                Mark::Own { paragraph, .. } if gone => after
+                    .take()
+                    .unwrap_or_else(|| self.following(paragraph).to_vec()),
+                _ => Vec::new(),
             };
-            if !gone {
-                last = Some(here.clone());
-            } else if last.is_none() {
-                last = after().or_else(|| Some(here.clone()));
+            out.push(Grounds::new(here.clone(), &all));
+            if !all.contains(&here) {
+                all.push(here);
             }
-            out.push(Grounds::new(here, last.clone()));
+            after = Some(all);
         }
         out.reverse();
         out
     }
 
-    /// 这一处以外，原件的这一段并到后一段去是哪一段。一格、一条注、整份的最后一段后面没有，还是它自己。
-    fn following(&self, paragraph: usize) -> Option<Ground> {
+    /// 这一处以外，原件的这一段会并到后面的哪几段去。一格、一条注、整份的最后一段后面没有。
+    fn following(&mut self, paragraph: usize) -> Rc<Vec<Ground>> {
         let all = &self.book.doc.paragraphs;
-        let mine = &all[paragraph];
-        let same = |one: &&Paragraph| {
-            (one.part, &one.note, one.cell) == (mine.part, &mine.note, mine.cell)
+        let same = |at: usize| {
+            let (one, two) = (&all[at], all.get(at + 1));
+            two.is_some_and(|two| {
+                (one.part, &one.note, one.cell) == (two.part, &two.note, two.cell)
+            })
         };
-        let after = all[paragraph + 1..].iter().take_while(same);
-        let mut end = None;
-        for (at, one) in (paragraph + 1..).zip(after) {
-            end = Some(at);
-            if one.mark.deleted.is_none() {
-                break;
+        // 作者整章删掉的，一串段落标记都没有了：从后往前排，排过的记着。
+        let mut end = paragraph;
+        let known = loop {
+            if !same(end) || end > paragraph && all[end].mark.deleted.is_none() {
+                break Rc::default();
             }
+            if let Some(known) = self.joins.get(&end) {
+                break known.clone();
+            }
+            end += 1;
+        };
+        let mut now = known;
+        for at in (paragraph..end).rev() {
+            // 后面那一段也可能改过层级。
+            let next = at + 1;
+            let mark = Mark::Own {
+                paragraph: next,
+                deleted: false,
+                bare: false,
+            };
+            let ground = self.landing(mark, next, self.homes.get(&next).copied());
+            if !now.contains(&ground) {
+                Rc::make_mut(&mut now).push(ground);
+            }
+            self.joins.insert(at, now.clone());
         }
-        end.map(|at| self.sight.ground(at, None, true))
+        now
     }
 
     /// 段落属性。

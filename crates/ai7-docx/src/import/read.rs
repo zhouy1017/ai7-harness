@@ -307,6 +307,8 @@ struct Piece<'a> {
     converted: bool,
     /// 这里面有目录域显示的字。
     toc: bool,
+    /// 在注音这类外壳里面的 run 里。
+    inner: bool,
 }
 
 impl Reader {
@@ -665,17 +667,8 @@ impl Reader {
         element: &Element,
         revised: Revised,
     ) {
-        let rpr = element.child("w:rPr");
-        let style = rpr
-            .and_then(|rpr| rpr.child("w:rStyle"))
-            .and_then(Element::val)
-            .map(str::to_string);
-        let ground = &context.paragraph.look;
-        let look = Look::read(rpr);
-        let look = self
-            .styles
-            .word(ground, walk.veiled, style.as_deref(), &look);
-        if let Some(rpr) = rpr {
+        let (style, look) = self.dress(walk, context, element);
+        if let Some(rpr) = element.child("w:rPr") {
             line.formatted |= formatted(rpr);
             if let Some(change) = rpr.child("w:rPrChange") {
                 self.revision(change, RevisionKind::RunFormat);
@@ -690,9 +683,23 @@ impl Reader {
             text: String::new(),
             converted: false,
             toc: false,
+            inner: false,
         };
         self.run_content(walk, line, context, &mut piece, element);
         flush(line, context, &mut piece);
+    }
+
+    /// 这个 run 用的文字样式，和它的字最后是什么样子。
+    fn dress(&self, walk: &Walk, context: &Context, run: &Element) -> (Option<String>, Look) {
+        let rpr = run.child("w:rPr");
+        let style = rpr
+            .and_then(|rpr| rpr.child("w:rStyle"))
+            .and_then(Element::val);
+        let ground = &context.paragraph;
+        let veiled = walk.veiled || ground.veiled;
+        let look = Look::read(rpr);
+        let look = self.styles.word(&ground.look, veiled, style, &look);
+        (style.map(str::to_string), look)
     }
 
     fn run_content(
@@ -823,10 +830,21 @@ impl Reader {
                     self.find(What::Ruby, How::Changed);
                     piece.converted = true;
                     if let Some(base) = one.child("w:rubyBase") {
-                        for run in base.elements() {
-                            self.run_content(walk, line, context, piece, run);
-                        }
+                        self.run_content(walk, line, context, piece, base);
                     }
+                }
+                // 外壳里面另有 run 的（注音的底字），字是什么样子照最里面的那个，外面的格式管不到。
+                "w:r" => {
+                    flush(line, context, piece);
+                    let (style, look) = self.dress(walk, context, one);
+                    let outer = (
+                        std::mem::replace(&mut piece.style, style),
+                        std::mem::replace(&mut piece.look, look),
+                        std::mem::replace(&mut piece.inner, true),
+                    );
+                    self.run_content(walk, line, context, piece, one);
+                    flush(line, context, piece);
+                    (piece.style, piece.look, piece.inner) = outer;
                 }
                 "w:drawing" | "w:pict" => {
                     flush(line, context, piece);
@@ -1096,7 +1114,7 @@ fn flush(line: &mut Line, context: &mut Context, piece: &mut Piece<'_>) {
         hidden: hidden(&piece.look, context.around.as_deref(), &text),
         text,
         bytes: piece.element.bytes.clone(),
-        converted: std::mem::take(&mut piece.converted),
+        converted: std::mem::take(&mut piece.converted) || piece.inner,
         style: piece.style.clone(),
         revised: piece.revised,
     }));

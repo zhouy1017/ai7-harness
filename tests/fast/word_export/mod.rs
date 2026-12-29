@@ -6,6 +6,7 @@ mod boxes;
 pub mod dice;
 mod edits;
 mod hidden;
+mod layers;
 pub mod library;
 pub mod make;
 mod marks;

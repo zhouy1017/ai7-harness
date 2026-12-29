@@ -115,11 +115,13 @@ pub enum View {
     Reject,
     /// 全部拒绝，只是新敲的回车算断开的。只有 [`dressed`] 认。
     Apart,
+    /// 全部接受，只是删掉的回车还算断开的：每个字在它自己那一段里是什么样。只有 [`dressed`] 认。
+    Stay,
 }
 
 fn gone(name: &str, view: View) -> bool {
     match view {
-        View::Accept => matches!(name, "w:del" | "w:moveFrom"),
+        View::Accept | View::Stay => matches!(name, "w:del" | "w:moveFrom"),
         View::Reject | View::Apart => matches!(name, "w:ins" | "w:moveTo"),
     }
 }
@@ -530,13 +532,24 @@ pub fn apart(docx: &[u8], original: &[u8]) {
 }
 
 /// 一个字在 Word 里是什么样子。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Dressed {
     pub letter: char,
     /// 设成隐藏的写 `藏`，小得看不见的写 `小`，和底色一样的写 `色`，看得见的写 `见`。
     pub sight: char,
     pub bold: bool,
     pub italic: bool,
+    /// 段落给的粗体、斜体，和字自己带着的：直接写的，文字样式和段落不一样的。
+    pub ground: [bool; 2],
+    pub carried: [Option<bool>; 2],
+}
+
+/// 看着一样就是一样，不管是谁带来的。
+impl PartialEq for Dressed {
+    fn eq(&self, two: &Self) -> bool {
+        let look = |one: &Self| (one.letter, one.sight, one.bold, one.italic);
+        look(self) == look(two)
+    }
 }
 
 /// 段落样式、段落、字各写了什么格式，后面的盖过前面的。
@@ -547,6 +560,8 @@ struct Look {
     size: Option<u32>,
     color: Option<String>,
     fill: Option<String>,
+    /// 段落样式绕成了一圈，圈里有写着隐藏的。
+    ring: bool,
 }
 
 const SWITCHES: [&str; 3] = ["w:vanish", "w:b", "w:i"];
@@ -609,14 +624,29 @@ impl Sheet {
             all.find(|one| one.attr("w:default") == Some("1"))
         };
         let mut next = id.and_then(find).or_else(usual);
-        let mut out = Vec::new();
-        while let Some(one) = next {
+        let mut out: Vec<&Node> = Vec::new();
+        while let Some(one) = next.filter(|one| !out.iter().any(|two| std::ptr::eq(*one, *two))) {
             out.push(one);
             let based = one.child("w:basedOn").and_then(|one| one.attr("w:val"));
             next = based.and_then(find);
         }
         out.reverse();
         out
+    }
+
+    /// 写坏了，绕成一圈，圈里又有写着隐藏的：真 Word 怎么算说不准，当藏着。
+    fn ring(&self, chain: &[&Node]) -> bool {
+        let id = |one: &Node| one.attr("w:styleId").map(str::to_owned);
+        // 近的在后；最底下那个又照着链上的，就是一圈。
+        let next = chain.first().and_then(|one| one.child("w:basedOn"));
+        let next = next.and_then(|one| one.attr("w:val"));
+        let mut from = chain.iter().rev();
+        let within = next.is_some() && from.any(|one| id(one).as_deref() == next);
+        let hides = |one: &&Node| {
+            let look = one.child("w:rPr").and_then(|one| one.child("w:vanish"));
+            look.is_some_and(switched)
+        };
+        within && chain.iter().any(hides)
     }
 
     /// 段落样式给字的格式，和段落的底色。
@@ -633,6 +663,7 @@ impl Sheet {
         look.fill = shade(properties)
             .or_else(|| styled.next())
             .or(around.fill.clone());
+        look.ring = self.ring(&chain);
         let all = chain.into_iter();
         all.fold(look, |look, one| look.over(one.child("w:rPr")))
     }
@@ -653,7 +684,7 @@ impl Sheet {
         for nth in 0..SWITCHES.len() {
             look.on[nth] = ground.on[nth] != (named.on[nth] != usual.on[nth]);
         }
-        look.on[0] |= around.veiled;
+        look.on[0] |= around.veiled || ground.ring || self.ring(&chain);
         look.over(direct)
     }
 }
@@ -754,7 +785,7 @@ fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut V
         let mark = properties.and_then(|one| one.child("w:rPr"));
         // 一格、一条注、整份的最后一段，标记没有了字也还在：后面没有段可并。
         let gone = mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view)));
-        let gone = gone && view != View::Apart;
+        let gone = gone && !matches!(view, View::Apart | View::Stay);
         if gone && all.peek().is_some_and(|next| next.name == "w:p") {
             continue;
         }
@@ -766,6 +797,11 @@ fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut V
                 sight: look.sight(letter),
                 bold: look.on[1],
                 italic: look.on[2],
+                ground: [ground.on[1], ground.on[2]],
+                carried: [1, 2].map(|nth| {
+                    let direct = direct.is_some_and(|one| one.child(SWITCHES[nth]).is_some());
+                    (direct || look.on[nth] != ground.on[nth]).then_some(look.on[nth])
+                }),
             }
         });
         out.push(line.collect::<Vec<_>>());

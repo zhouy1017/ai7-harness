@@ -4,7 +4,7 @@
 //! 每一遍都核：全部接受、全部拒绝以后的字，每条修订，每条批注的话、圈着哪几个字、回复、已解决；
 //! 没有带出去的，都要列着。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ai7_docx::{
     export::{Built, Mark},
@@ -436,6 +436,28 @@ fn revised(bytes: &[u8], twice: bool) -> Changes {
     if twice { both } else { all_of }
 }
 
+/// `few` 的字照先后都在 `all` 里。
+fn within(few: &str, all: &str) -> bool {
+    let mut all = all.chars();
+    few.chars().all(|one| all.any(|two| two == one))
+}
+
+/// `all` 里去掉 `few` 有的那几个，还剩哪些字。
+fn without(all: &str, few: &str) -> String {
+    let mut left = all.to_string();
+    for one in few.chars() {
+        if let Some(at) = left.find(one) {
+            left.remove(at);
+        }
+    }
+    left
+}
+
+/// `one` 的字，每一个在 `all` 里都有，不比它多。
+fn made_of(one: &str, all: &str) -> bool {
+    without(one, all).is_empty()
+}
+
 fn name_of(source: &MarkSource) -> &str {
     match source {
         MarkSource::Author { name } => name,
@@ -474,28 +496,40 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
         }
     }
     let mut found = revised(&built.bytes, false);
-    // 插进来又被删掉的字，收回来时两边都不算，书库里没有它；文件里照原样留着。
-    for one in revised(&book.original, true).into_keys() {
-        found.remove(&one);
-        wanted.remove(&one);
-    }
     // 编辑自己的不算：他改稿也署这个名。
     found.retain(|(who, _), _| who != "编辑");
-    if found != wanted {
-        return Err(format!("修订读出 {found:?}，该是 {wanted:?}"));
+    // 插进来又被删掉的字，收回来时两边都不算，书库里没有它；文件里照原样留着，它那一处重写过的可以没有。
+    // 多出来的只能是这样的字，别的一个不多、一个不少，先后也不变。
+    let spare = revised(&book.original, true);
+    let keys: BTreeSet<_> = found.keys().chain(wanted.keys()).cloned().collect();
+    for key in keys {
+        let all = [&found, &wanted, &spare].map(|one| one.get(&key).map_or("", |one| one));
+        let [found, wanted, spare] = all;
+        if !within(wanted, found) || !made_of(&without(found, wanted), spare) {
+            return Err(format!(
+                "{key:?} 的修订读出“{found}”，该是“{wanted}”，插进来又删掉的有“{spare}”"
+            ));
+        }
     }
 
     let mut found = threads(&built.bytes);
-    let mut take = |one: &Thread, words: Option<&str>, strict: bool| {
-        let same = |two: &(Thread, String)| two.0 == *one;
-        let exact = |two: &(Thread, String)| same(two) && words.is_none_or(|one| two.1 == one);
-        // 一样的有几条：先认圈着同样几个字的，再认停在一个点上的。
-        let empty = |two: &(Thread, String)| same(two) && two.1.is_empty();
-        let nth = found.iter().position(exact);
-        let nth = nth.or_else(|| found.iter().position(empty));
-        nth.or_else(|| found.iter().position(|two| same(two) && !strict))
-            .map(|nth| found.remove(nth).1)
-    };
+    // `fits`：圈着这几个字对不对，几条一样的先认圈得对的。
+    let mut take =
+        |one: &Thread, words: Option<&str>, fits: &dyn Fn(&str) -> bool, strict: bool| {
+            let same = |two: &(Thread, String)| two.0 == *one;
+            let exact = |two: &(Thread, String)| same(two) && words.is_none_or(|one| two.1 == one);
+            // 一样的有几条：先认圈着同样几个字的，再认停在一个点上的。
+            let empty = |two: &(Thread, String)| same(two) && two.1.is_empty();
+            let nth = found.iter().position(exact);
+            let nth = nth.or_else(|| {
+                found
+                    .iter()
+                    .position(|two| same(two) && !two.1.is_empty() && fits(&two.1))
+            });
+            let nth = nth.or_else(|| found.iter().position(empty));
+            nth.or_else(|| found.iter().position(|two| same(two) && !strict))
+                .map(|nth| found.remove(nth).1)
+        };
     let mut groups: HashMap<BundleId, Vec<&Mark>> = HashMap::new();
     for one in &book.marks {
         if let Some(group) = one.group {
@@ -514,6 +548,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
     let mut seen = Vec::new();
     let mut late = Vec::new();
     let mut told_again = Vec::new();
+    let mut held = Vec::new();
     // 位置待确认的、挨着建议的后认：它圈着哪几个字说不准。
     let beside = |one: &Mark, two: &Mark| {
         (two.kind, two.state) == (MarkKind::Suggestion, MarkState::Open)
@@ -526,7 +561,13 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
         None => sure(one),
     };
     let (sure, unsure): (Vec<_>, Vec<_>) = book.marks.iter().partition(whole);
-    for mark in sure.into_iter().chain(unsure) {
+    let settled = |one: &&Mark| match one.group {
+        Some(group) => groups[&group].iter().all(|one| one.placed),
+        None => one.placed,
+    };
+    let (beside, adrift): (Vec<_>, Vec<_>) = unsure.into_iter().partition(settled);
+    let before = threads(&book.original);
+    for mark in sure.into_iter().chain(beside).chain(adrift) {
         let replies = mark.replies.iter();
         let replies = replies.map(|one| (one.author.clone(), one.body.clone()));
         let mut one = Thread {
@@ -542,7 +583,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
                     continue;
                 }
                 if !out {
-                    if !one.replies.is_empty() && take(&one, None, false).is_none() {
+                    if !one.replies.is_empty() && take(&one, None, &|_| false, false).is_none() {
                         return Err(format!("建议下面的回复没有写出去：{one:?}"));
                     }
                 } else if mark.placed {
@@ -552,7 +593,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
                         words => format!("建议改为“{words}”。"),
                     };
                     one.body = what + &one.body;
-                    if take(&one, None, false).is_none() {
+                    if take(&one, None, &|_| false, false).is_none() {
                         return Err(format!("改成批注的建议没有写出去：{one:?}"));
                     }
                 }
@@ -592,32 +633,94 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
                 words.extend(mine.map(|one| one.0));
             }
         }
-        // 旁边有建议的，换上的字也在里面。原来停在一个点上、只圈着作者插的字的，导入时扩成了旁边一个字，
+        // 旁边有建议的，换上的字也在里面。原来停在一个点上、只圈着修订里插的字的，导入时扩成了旁边一个字，
         // 文件里还在原处。别处另有用例。
-        let near = parts.iter().any(|one| !one.placed)
-            || book.marks.iter().any(|two| {
-                let Some(nth) = place(two) else { return false };
-                let (from, to) = (ends.iter().min(), ends.iter().max());
-                (two.kind, two.state) == (MarkKind::Suggestion, MarkState::Open)
-                    && Some(&(nth, two.start)) <= to
-                    && from <= Some(&(nth, two.end))
-            });
+        let near_by = |two: &Mark| {
+            let Some(nth) = place(two) else { return false };
+            let (from, to) = (ends.iter().min(), ends.iter().max());
+            (two.kind, two.state) == (MarkKind::Suggestion, MarkState::Open)
+                && Some(&(nth, two.start)) <= to
+                && from <= Some(&(nth, two.end))
+        };
+        let near = parts.iter().any(|one| !one.placed) || book.marks.iter().any(near_by);
+        // 圈着几个字、旁边有建议的：建议在不在圈里、换上的字算哪一头，两种都对，范围核不了，字照核。
+        // 建议没有碰到的字都要圈着，多出来的只能是建议去掉的、换上的，和作者插的。
+        let beside: Vec<&Mark> = match parts.iter().all(|one| one.placed) {
+            true => book.marks.iter().filter(|two| near_by(two)).collect(),
+            false => Vec::new(),
+        };
+        let mut sure = String::new();
+        let mut spare = inserted.clone();
+        if let (Some(from), Some(to)) = (ends.iter().min(), ends.iter().max()) {
+            for (nth, one) in book.paragraphs.iter().enumerate() {
+                for (letter, at) in one.text.chars().zip(0..) {
+                    let mut mine = beside.iter().filter(|two| two.paragraph == one.id);
+                    if mine.any(|two| two.start <= at && at < two.end) {
+                        spare.push(letter);
+                    } else if (nth, at) >= *from && (nth, at) < *to {
+                        sure.push(letter);
+                    }
+                }
+            }
+        }
+        spare.extend(
+            beside
+                .iter()
+                .flat_map(|one| one.replacement.iter().flat_map(|one| one.chars())),
+        );
+        // 原件里这一条本来就圈着的字也算：它跨过几段删掉的字的，稿子里只落在头一段。
+        let mine = before.iter().filter(|two| {
+            let body = two.0.body == one.body || bare(&two.0.body) == one.body;
+            mark.imported.is_some() && two.0.who == one.who && body
+        });
+        let mine: Vec<String> = mine.map(|two| two.1.clone()).collect();
+        spare.extend(mine.iter().flat_map(|one| one.chars()));
+        // 位置待确认的，圈着哪里稿子里说不准，字也核不了。
+        let placed = parts.iter().all(|one| one.placed);
         let loose = near || mark.imported.is_some();
         // 导入时加的说明，那一处修订原样还在的，收回来又会说一遍，不用写成批注。别的都认完了再认它。
         let said = (one.who.clone(), one.body.clone());
         let unseen = unchanged && words.is_empty() && told(&one.body);
         let told = !one.done && one.replies.is_empty() && (unseen || still.contains(&said));
-        match take(&one, Some(&words), told) {
+        let mut lone: Vec<String> = match loose {
+            true => vec![inserted.clone()],
+            false => Vec::new(),
+        };
+        lone.extend(beside.iter().filter_map(|one| one.replacement.clone()));
+        // 原件里圈着的几个字接着两条建议的，照样在原处。
+        if near {
+            lone.extend(mine);
+        }
+        let circle = Circle {
+            words: words.clone(),
+            near,
+            placed,
+            sure,
+            spare,
+            lone,
+        };
+        match take(&one, Some(&words), &|covered| circle.fits(covered), told) {
             None if told => told_again.push((one, said, words, near)),
-            None => return Err(format!("批注没有写出去，也没有列着：{one:?}")),
-            Some(covered) if covered == words || near || loose && inserted.contains(&covered) => {}
-            Some(covered) => {
-                return Err(format!("{one:?} 圈着“{covered}”，该是“{words}”"));
+            Some(mut covered) => {
+                if !circle.fits(&covered) {
+                    // 几条一模一样的批注，前面有一条认走了这一条的，换得过来就换。
+                    let swap = |two: &&mut (Thread, String, Circle)| {
+                        two.0 == one && circle.fits(&two.1) && two.2.fits(&covered)
+                    };
+                    match held.iter_mut().find(swap) {
+                        Some(two) => std::mem::swap(&mut two.1, &mut covered),
+                        None => {
+                            return Err(format!("{one:?} 圈着“{covered}”，该是：{circle:?}"));
+                        }
+                    }
+                }
+                held.push((one, covered, circle));
             }
+            None => return Err(format!("批注没有写出去，也没有列着：{one:?}")),
         }
     }
     for (one, said, words, near) in told_again {
-        let covered = take(&one, None, false);
+        let covered = take(&one, None, &|_| false, false);
         if let Some(covered) = covered.as_ref().filter(|one| !near && **one != words) {
             return Err(format!("{one:?} 圈着“{covered}”，该是“{words}”"));
         }
@@ -638,6 +741,34 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
     match found.is_empty() {
         true => Ok(()),
         false => Err(format!("文件里多了批注：{found:?}")),
+    }
+}
+
+/// 一条批注在文件里该圈着哪些字。
+#[derive(Debug)]
+struct Circle {
+    /// 稿子里圈着的字。
+    words: String,
+    /// 旁边有建议，或者位置待确认。
+    near: bool,
+    placed: bool,
+    /// 建议没有碰到的字，都要圈着。
+    sure: String,
+    /// 多出来的只能是这里面的。
+    spare: String,
+    /// 只圈着其中一段里的几个字也对。
+    lone: Vec<String>,
+}
+
+impl Circle {
+    fn fits(&self, covered: &str) -> bool {
+        let letters = || {
+            let more = || without(covered, &self.sure);
+            !self.placed || within(&self.sure, covered) && made_of(&more(), &self.spare)
+        };
+        covered == self.words
+            || self.lone.iter().any(|one| one.contains(covered))
+            || self.near && (covered.is_empty() || letters())
     }
 }
 

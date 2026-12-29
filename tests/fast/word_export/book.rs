@@ -210,13 +210,15 @@ impl Book {
                     .collect(),
                 imported: None,
             };
-            mark = numbered(Which::Comment(nth as u32), mark, one.paragraph);
-            // 从这里导出去的，和服务一样去掉末尾的短号；不是导入时加的说明，就算编辑自己的。
-            if one.own {
+            // 从这里导出去的，和服务一样去掉末尾的短号：导入时加的说明先去掉再编号，别的算编辑自己的。
+            let told = one.own && one.told().is_some();
+            if told {
                 mark.body = mark.body.map(coded);
-                if one.told().is_none() {
-                    (mark.source, mark.imported) = (MarkSource::Editor, None);
-                }
+            }
+            mark = numbered(Which::Comment(nth as u32), mark, one.paragraph);
+            if one.own && !told {
+                mark.body = mark.body.map(coded);
+                (mark.source, mark.imported) = (MarkSource::Editor, None);
             }
             for (reply, from) in mark.replies.iter_mut().zip(&one.replies) {
                 if from.own {

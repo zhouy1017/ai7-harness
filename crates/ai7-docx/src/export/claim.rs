@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     compose::{Book, Region, rank},
-    leaves::{Kind, Leaves, NONE},
+    leaves::{Kind, Leaves},
     plan::{Ed, What},
     xml::El,
 };
@@ -111,13 +111,12 @@ impl<'b, 'a> Claim<'b, 'a> {
             let Some(leaf) = leaves.leaves.get(one.leaf as usize) else {
                 continue;
             };
-            if leaf.run == NONE {
-                continue;
-            }
+            // 注音里的字，格式照里层的认。
+            let Some(run) = leaves.run(tok) else { continue };
             let mut push = |letter, free| -> usize {
                 old.push(Old {
                     letter,
-                    run: leaf.run,
+                    run,
                     paragraph: one.paragraph,
                     free,
                 });
@@ -289,7 +288,7 @@ impl<'b, 'a> Claim<'b, 'a> {
                 let run = self.old[at].run;
                 let look = looks.entry(run).or_insert_with(|| {
                     let mut out = String::new();
-                    let look = leaves.runs[run as usize].el.child("w:rPr");
+                    let look = leaves.look(run);
                     look.iter().for_each(|look| spell(look, &mut out));
                     out
                 });

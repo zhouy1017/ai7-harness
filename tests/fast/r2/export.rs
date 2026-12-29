@@ -853,6 +853,54 @@ async fn replies_and_notes_keep_who_said_them_when_they_go_round() {
     }
 }
 
+/// 没经过这里导出去的稿子，作者自己写的批注碰巧和我们的说明一样、末尾也带着短号：一个字不少地收下，还是
+/// 作者的批注。编辑只删掉末尾的号，写出去就是删掉了的。
+#[tokio::test]
+async fn an_authors_comment_that_reads_like_a_note_is_taken_in_whole() {
+    const SAID: &str = "作者删掉了这一段。〔12〕";
+    let body = para(&format!(
+        "<w:commentRangeStart w:id=\"0\"/>{}<w:commentRangeEnd w:id=\"0\"/>\
+         <w:r><w:commentReference w:id=\"0\"/></w:r>",
+        run("光绪年间")
+    ));
+    let comment = format!(
+        "<w:comment w:id=\"0\" w:author=\"甲\">{}</w:comment>",
+        plain(SAID)
+    );
+    let original = docx(&body, &[("comments", &comment)]);
+    let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let from = out.join("原稿.docx");
+    fs::write(&from, &original).unwrap();
+    let (library, _) = take_in(dir, out, &from, "原稿").await;
+    library.within(|desk| {
+        let [mark] = &desk.marks()[..] else {
+            panic!("应当只有一条批注");
+        };
+        assert_eq!(mark.body.as_deref(), Some(SAID));
+        assert_eq!(mark.source, MarkSource::Author { name: "甲".into() });
+        let rewrite = MarkChange::Rewrite {
+            mark: mark.id,
+            kind: MarkKind::Comment,
+            replacement: None,
+            body: Some("作者删掉了这一段。".into()),
+        };
+        desk.change(vec![rewrite]).unwrap();
+    });
+    let to = library.out.join("改过.docx");
+    let mut client = Client::open(options(&library.dir)).await;
+    export(&mut client, &library, ExportOptions::default(), &to).await;
+    client.close().await;
+    let part = reader::unzip(&fs::read(&to).unwrap()).remove("word/comments.xml");
+    let part = reader::parse(&part.unwrap());
+    let [one] = &part.every("w:comment")[..] else {
+        panic!("应当还是一条批注");
+    };
+    let words = one.every("w:t").into_iter().map(|one| &*one.text);
+    let words: String = words.collect();
+    assert!(words.starts_with("作者删掉了这一段。"), "{words}");
+    assert!(!words.contains("〔12〕"), "{words}");
+}
+
 /// 没有原件、旧版带来的、原件丢了的，各说各的，不猜，也不说成内部错误。
 #[tokio::test]
 async fn a_book_that_cannot_go_back_to_its_original_says_why() {

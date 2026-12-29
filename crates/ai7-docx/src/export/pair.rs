@@ -1785,7 +1785,7 @@ impl Imported {
             place: (from.part, from.number, from.piece),
             range: (mark.start, mark.end),
             author,
-            words: words(mark),
+            words: worded(mark),
             replies: mark
                 .replies
                 .iter()
@@ -1800,7 +1800,7 @@ impl Imported {
 }
 
 /// 建议换上的字，或者批注的话。
-fn words(mark: &Mark) -> &str {
+fn worded(mark: &Mark) -> &str {
     let words = match mark.kind {
         MarkKind::Suggestion => &mark.replacement,
         _ => &mark.body,
@@ -1876,17 +1876,32 @@ pub(super) fn originals(
         if signed(name) != signed(born.author) {
             return refuse("署名和导入编号指着的那一条不一样");
         }
-        if imported.digest != born.digest() {
+        // 收稿时对得上本机导出账的说明，书库里不带短号，导入编号也照不带短号的记。照原文记的，写的哪怕
+        // 正好是那几句话，也是作者自己的批注。
+        let told = || match born.suggestion {
+            true => None,
+            false => base.comments[at].told(),
+        };
+        let words = match imported.digest == born.digest() {
+            true => Some(born.words),
+            false => told().filter(|&words| {
+                let replies = born.replies.clone();
+                let ours = Born {
+                    words,
+                    replies,
+                    ..born
+                };
+                imported.digest == ours.digest()
+            }),
+        };
+        let Some(words) = words else {
             return refuse("导入时的种类、位置或内容和导入编号指着的那一条不一样");
-        }
+        };
         let kind = match born.suggestion {
             true => MarkKind::Suggestion,
             false => MarkKind::Comment,
         };
-        // 导入时加的说明再收回来，书库里不带短号。
-        let told = || !born.suggestion && base.comments[at].told() == Some(words(mark));
-        let same = mark.kind == kind && (words(mark) == born.words || told());
-        all.push(same.then_some(at));
+        all.push((mark.kind == kind && worded(mark) == words).then_some(at));
     }
     Ok(all)
 }

@@ -1,4 +1,4 @@
-//! 字搬了地方、换了段落，看不看得见要和稿面一样：靠段落样式和底色才藏着（或者看得见）的，
+//! 字搬了地方、换了段落，看不看得见要和稿面一样，自己带着的粗体、斜体也跟着走：靠段落样式和底色才藏着（或者看得见）的，
 //! 到别处要在字上另写明白。怎么算和读原件时是同一个算法，见 [`Sight`]。
 
 use std::collections::HashMap;
@@ -11,20 +11,35 @@ use super::{
 };
 use crate::import::{Fix, Ground, Sight};
 
-/// 一行字落在哪里：文件里现在这一段，和接受修订以后并到的那一段。
+/// 一行字落在哪里：文件里现在这一段，和接受修订以后会并到的那几段。连着几个段落标记都删掉了的，
+/// 只接受前面几处也能并过去，中间的每一段都算。
 pub(super) struct Grounds {
     pub here: Ground,
-    pub later: Option<Ground>,
+    pub later: Vec<Ground>,
     fixes: HashMap<Key, Option<Fix>>,
 }
 
-/// 照哪一处的格式（按它在部件里的开头）、原来在第几段和是不是删掉的、要什么样子。
-type Key = (Option<usize>, Option<(u32, bool)>, Veil);
+/// 照哪一处的格式（按它在部件里的开头）、原来在第几段、是什么字。
+type Key = (Option<usize>, u32, Which);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Which {
+    /// 原件里的，是不是删掉的。
+    Kept(bool),
+    /// 新写的，要什么样子。
+    Fresh(Veil),
+}
 
 impl Grounds {
-    pub(super) fn new(here: Ground, later: Option<Ground>) -> Self {
+    pub(super) fn new(here: Ground, all: &[Ground]) -> Self {
+        let mut later: Vec<Ground> = Vec::new();
+        for one in all {
+            if *one != here && !later.contains(one) {
+                later.push(one.clone());
+            }
+        }
         Self {
-            later: later.filter(|later| *later != here),
+            later,
             here,
             fixes: HashMap::new(),
         }
@@ -32,7 +47,7 @@ impl Grounds {
 
     /// 原件第 `own` 段的字写在这里，不用问就知道看着一样。
     pub(super) fn still(&self, sight: &Sight, own: u32) -> bool {
-        self.later.is_none() && sight.ground(own as usize, None, true) == self.here
+        self.later.is_empty() && sight.ground(own as usize, None, true) == self.here
     }
 
     /// 原件里的字，样子和原来一样。`own`：它原来那一段；还在原处的，拒绝以后也要对。`gone`：记成删掉的，
@@ -45,44 +60,62 @@ impl Grounds {
         gone: bool,
     ) -> Option<Fix> {
         let origin = sight.ground(own.0 as usize, None, true);
-        let later = self.later.as_ref().filter(|_| !gone);
-        if origin == self.here && later.is_none() {
+        let later = if gone { &[][..] } else { &self.later };
+        if origin == self.here && later.is_empty() {
             return None;
         }
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
-        let key = (look.map(|one| one.start), Some((own.0, gone)), None);
+        let key = (look.map(|one| one.start), own.0, Which::Kept(gone));
         let here = &self.here;
         let fix = self.fixes.entry(key).or_insert_with(|| {
-            let want = sight.sees(&origin, &find);
+            let want = (sight.sees(&origin, &find), sight.stress(&origin, &find));
             let back = own.1.then_some(&origin);
-            let others: Vec<&Ground> = later.into_iter().chain(back).collect();
+            let others: Vec<&Ground> = later.iter().chain(back).collect();
             sight.fix(here, &others, &find, want)
         });
         fix.clone()
     }
 
-    /// 新写的字，照稿面的样子。
-    pub(super) fn fresh(&mut self, sight: &Sight, look: Option<&El>, want: Veil) -> Option<Fix> {
+    /// 新写的字，藏不藏照稿面，粗体、斜体照它的格式原来在的那一段（原件第 `own` 段）。
+    pub(super) fn fresh(
+        &mut self,
+        sight: &Sight,
+        look: Option<&El>,
+        own: u32,
+        want: Veil,
+    ) -> Option<Fix> {
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
-        let key = (look.map(|one| one.start), None, want);
+        let key = (look.map(|one| one.start), own, Which::Fresh(want));
         let (here, later) = (&self.here, &self.later);
         let fix = self.fixes.entry(key).or_insert_with(|| {
+            let origin = sight.ground(own as usize, None, true);
             let others: Vec<&Ground> = later.iter().collect();
-            sight.fix(here, &others, &find, want)
+            sight.fix(here, &others, &find, (want, sight.stress(&origin, &find)))
         });
         fix.clone()
     }
 }
 
-/// 注音里面的每一截字，在 `element` 里照先后。
+/// 注音这类外壳里面的每一截字，在 `element` 里照先后。文本框里的是另外的段落，不算。
 fn inner(element: &El) -> Vec<&El> {
-    let mut found = Vec::new();
-    element.walk(&mut |one| {
-        if one.name == "w:r" {
-            found.push(one);
+    fn gather<'e>(element: &'e El, found: &mut Vec<&'e El>) {
+        for one in &element.kids {
+            if one.name == "w:r" {
+                found.push(one);
+            }
+            if one.name != "w:txbxContent" {
+                gather(one, found);
+            }
         }
-    });
+    }
+    let mut found = Vec::new();
+    gather(element, &mut found);
     found
+}
+
+/// 这个 run 里面还套着 run。
+pub(super) fn layered(run: &El) -> bool {
+    !inner(run).is_empty()
 }
 
 /// 注音里面的字另有自己的格式，只在外面写明白不够。`xml` 是 `element` 照抄出来的样子。
@@ -180,12 +213,17 @@ pub(super) fn dressed(
     prefix: &str,
 ) -> String {
     let mut own: Vec<(&str, String)> = Vec::new();
-    if let Some(vanish) = fix.vanish {
-        let value = match vanish {
+    for (name, value) in [
+        ("w:b", fix.bold),
+        ("w:i", fix.italic),
+        ("w:vanish", fix.vanish),
+    ] {
+        let Some(value) = value else { continue };
+        let value = match value {
             true => String::new(),
             false => format!(" {prefix}val=\"0\""),
         };
-        own.push(("w:vanish", format!("<{prefix}vanish{value}/>")));
+        own.push((name, format!("<{prefix}{}{value}/>", &name[2..])));
     }
     if let Some(color) = &fix.color {
         let xml = format!("<{prefix}color {prefix}val=\"{color}\"/>");

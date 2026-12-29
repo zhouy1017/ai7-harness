@@ -109,7 +109,7 @@ fn boxes(built: &Built, view: View) -> Vec<(String, Vec<String>)> {
         fn find<'a>(one: &'a Node, view: View, out: &mut Vec<&'a Node>) {
             for kid in &one.kids {
                 let gone = match view {
-                    View::Accept => "w:del",
+                    View::Accept | View::Stay => "w:del",
                     View::Reject | View::Apart => "w:ins",
                 };
                 match kid.name.as_str() {

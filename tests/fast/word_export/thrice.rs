@@ -335,3 +335,29 @@ fn replies_go_once_with_a_comment_whose_paragraphs_were_swapped() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0.replies, [("编辑".into(), "查过了。".into())]);
 }
+
+/// 没经过这里导出去的稿子，作者自己写的批注碰巧和我们的说明一样、末尾也带着短号：还是作者的批注。编辑只
+/// 删掉末尾的号，也是改过了，照改过的写出去，不能悄悄丢掉。
+#[test]
+fn an_authors_words_that_look_like_a_note_are_still_the_authors() {
+    let said = "作者删掉了这一段。〔12〕";
+    let inner = starts(0) + &run("光绪") + &ends(0) + &run("年间");
+    let original = docx(&para(&inner), &[("comments", &comment(0, said))]);
+    let mut book = Book::open(original, AsMarks);
+    assert_eq!(book.marks[0].body.as_deref(), Some(said));
+    // 没动过的，照原样留着。
+    let built = book.export(SHOWN);
+    assert!(sent(&built).next().is_none());
+    let words = |built: &ai7_docx::export::Built| {
+        let part = reader::unzip(&built.bytes).remove("word/comments.xml");
+        String::from_utf8(part.unwrap()).unwrap()
+    };
+    assert!(words(&built).contains(said));
+
+    book.marks[0].body = Some("作者删掉了这一段。".into());
+    let built = book.export(SHOWN);
+    assert_eq!(sent(&built).count(), 1);
+    assert!(!words(&built).contains("〔12〕"), "{}", words(&built));
+    assert_eq!(threads(&built.bytes).len(), 1);
+    assert_eq!(threads(&built.bytes)[0].0.body, "作者删掉了这一段。");
+}
