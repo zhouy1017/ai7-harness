@@ -623,6 +623,8 @@ impl Desk {
         });
         drop(reader);
         let mut marks = Vec::new();
+        // 跨段的一条，回复记在头一部分下面；和服务一样，每一部分都给上。
+        let mut heads: HashMap<BundleId, (_, Vec<ai7_docx::export::Reply>)> = HashMap::new();
         for mut mark in self.marks() {
             let mut applied = None;
             if let Some(then) = &mut then {
@@ -651,6 +653,20 @@ impl Desk {
                 },
                 digest: one.digest.0,
             });
+            let replies = replies
+                .items
+                .into_iter()
+                .map(|one| ai7_docx::export::Reply {
+                    author: one.author,
+                    body: one.body,
+                    at: one.at.unwrap_or(mark.created_at),
+                });
+            let replies: Vec<_> = replies.collect();
+            if let Some(one) = mark.bundle.filter(|one| one.place.is_some())
+                && heads.get(&one.id).is_none_or(|head| one.place < head.0)
+            {
+                heads.insert(one.id, (one.place, replies.clone()));
+            }
             marks.push(ai7_docx::export::Mark {
                 id: mark.id,
                 kind: mark.kind,
@@ -668,16 +684,13 @@ impl Desk {
                     .bundle
                     .filter(|one| one.place.is_some())
                     .map(|one| one.id),
-                replies: replies
-                    .items
-                    .into_iter()
-                    .map(|one| ai7_docx::export::Reply {
-                        author: one.author,
-                        body: one.body,
-                        at: one.at.unwrap_or(mark.created_at),
-                    })
-                    .collect(),
+                replies,
             });
+        }
+        for one in &mut marks {
+            if let Some((_, replies)) = one.group.and_then(|group| heads.get(&group)) {
+                one.replies = replies.clone();
+            }
         }
         let places: HashMap<_, _> = subject
             .paragraphs

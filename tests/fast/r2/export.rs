@@ -31,7 +31,7 @@ use ai7_protocol::{
         },
         import::{self, ConfirmImport, HiddenWhy, ImportInto, ImportReceipt, OpenImport},
         manuscript::{Anchor, Anchored, CommitEdit, EditChange, TextChange},
-        marks::{MarkKind, MarkSource, MarkState},
+        marks::{MarkChange, MarkKind, MarkSource, MarkState},
     },
 };
 
@@ -761,6 +761,94 @@ async fn comments_do_not_grow_when_they_go_round() {
             vec!["天黑以后。".into(), "写明白些。".into()],
         );
         assert!(kept.contains(&answered), "{kept:?}");
+    }
+}
+
+/// 真的收回来三遍：作者批注下面由编辑写的回复，书库里不带短号，写出去至多一个，编辑改写过作者那句话的
+/// 也一样；导入时加的说明写成了批注，收回来还是作者的说明，不变成编辑说的话。
+#[tokio::test]
+async fn replies_and_notes_keep_who_said_them_when_they_go_round() {
+    const NOTE: &str = "作者把这一段和下一段合并了。";
+    let codes = |text: &str| text.matches('〔').count();
+    let deleted = format!("<w:del w:id=\"90\" w:author=\"甲\" {DATE}/>");
+    let around = |id: u32, text: &str| {
+        let run = run(text);
+        format!(
+            "<w:commentRangeStart w:id=\"{id}\"/>{run}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r>"
+        )
+    };
+    let body = para(&format!(
+        "<w:pPr><w:rPr>{deleted}</w:rPr></w:pPr>{}",
+        around(0, "光绪年间")
+    )) + &para(&around(1, "建的灯塔"))
+        + &plain("末段。");
+    let comments = [(0, "多高？"), (1, "几层？")].map(|(id, body)| {
+        let body = plain(body);
+        format!("<w:comment w:id=\"{id}\" w:author=\"甲\">{body}</w:comment>")
+    });
+    let original = docx(&body, &[("comments", &comments.concat())]);
+
+    let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let from = out.join("原稿.docx");
+    fs::write(&from, &original).unwrap();
+    let (mut library, _) = take_in(dir, out, &from, "原稿").await;
+    library.within(|desk| {
+        let marks = desk.marks();
+        let id = |body: &str| {
+            let mut all = marks.iter();
+            let found = all.find(|one| one.body.as_deref() == Some(body));
+            found.unwrap().id
+        };
+        let reply = |mark: MarkId| MarkChange::Reply {
+            reply: ReplyId::random(),
+            mark,
+            body: "查过了。".into(),
+        };
+        let rewrite = MarkChange::Rewrite {
+            mark: id("几层？"),
+            kind: MarkKind::Comment,
+            replacement: None,
+            body: Some("塔有几层？".into()),
+        };
+        let all = vec![reply(id("多高？")), reply(id("几层？")), rewrite];
+        desk.change(all).unwrap();
+    });
+    for title in ["第一遍", "第二遍", "第三遍"] {
+        let to = library.out.join(format!("{title}.docx"));
+        let mut client = Client::open(options(&library.dir)).await;
+        export(&mut client, &library, ExportOptions::default(), &to).await;
+        client.close().await;
+        let part = reader::unzip(&fs::read(&to).unwrap()).remove("word/comments.xml");
+        let part = reader::parse(&part.unwrap());
+        let sent = part.every("w:comment").into_iter().map(|one| {
+            let words = one.every("w:t").into_iter().map(|one| &*one.text);
+            words.collect::<String>()
+        });
+        let sent: Vec<String> = sent.collect();
+        // 两条批注、两句回复、一条说明。
+        assert_eq!(sent.len(), 5, "{title}：{sent:?}");
+        assert!(sent.iter().all(|one| codes(one) <= 1), "{title}：{sent:?}");
+        (library, _) = take_in(library.dir, library.out, &to, title).await;
+        library.within(|desk| {
+            let reader = desk.store.read().unwrap();
+            for mark in desk.marks() {
+                let body = mark.body.clone().unwrap_or_default();
+                assert_eq!(codes(&body), 0, "{title}：{body}");
+                let replies = ai7_marks::replies(&reader, mark.id, None).unwrap().items;
+                let replies: Vec<_> = replies.iter().map(|one| &*one.body).collect();
+                if body == NOTE {
+                    let author = MarkSource::Author { name: "甲".into() };
+                    assert_eq!(mark.source, author, "{title}");
+                    assert!(replies.is_empty());
+                } else {
+                    assert_eq!(replies, ["查过了。"], "{title}：{body}");
+                }
+            }
+            let notes = desk.marks().into_iter();
+            let notes = notes.filter(|one| one.body.as_deref() == Some(NOTE));
+            assert_eq!(notes.count(), 1, "{title}");
+        });
     }
 }
 

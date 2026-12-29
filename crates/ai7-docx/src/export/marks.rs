@@ -22,7 +22,7 @@ use super::{
     xml::{El, writable},
 };
 use crate::{
-    import::Annotation,
+    import::{self, Annotation, without_code},
     model::{self, Document, Inline, RevisionKind},
 };
 
@@ -146,6 +146,8 @@ struct Held<'a> {
     comment: usize,
     /// 现稿里盖着哪里。有一部分没有着落的没有。
     span: Option<(At, At)>,
+    /// 原件里没有圈着字、那几段又没动过的，起止停在现稿的哪里。`span` 是导入时扩成的旁边一个字。
+    stands: Option<(At, At)>,
     /// 起止写在前一段末尾、后一段开头，中间又添了东西：不挪就把添的也圈进去了。
     spilled: bool,
     /// 原件里它的记号不成一套，或者一处也没有，回复没有地方跟：整套另写。
@@ -195,7 +197,7 @@ pub(super) struct Marks<'a> {
     pub live: Live,
     threads: Vec<Thread<'a>>,
     /// 按作者的修订写的说明：那一处的修订原样还在的，不用再写。
-    echoes: Vec<Thread<'a>>,
+    echoes: Vec<(usize, Thread<'a>)>,
     held: Vec<Held<'a>>,
     /// 位置变过，写好以前要看一眼的。
     moved: Vec<usize>,
@@ -630,7 +632,7 @@ impl<'a> Marks<'a> {
             let start = characters(text, mark.start);
             let end = characters(text, mark.end).max(start);
             let body = mark.body.as_deref().unwrap_or_default();
-            let thread = |text: String| Thread {
+            let thread = |text| Thread {
                 mark,
                 from: (current, start),
                 to: (current, end),
@@ -655,7 +657,17 @@ impl<'a> Marks<'a> {
                     });
                 }
                 MarkKind::Note => self.threads.push(thread(format!("备注：{body}"))),
-                _ if original.is_some() => self.echoes.push(thread(body.to_string())),
+                _ if let Some(at) = original => {
+                    // 那一处修订原样留着时，说明不用写。编辑把说明挪到了别的段、在下面写了回复、标了已解决的，
+                    // 单靠修订说不出来，要写。
+                    let unit = |laid: usize| book.unit_of[laid];
+                    let home = book.base_of[current].map(unit);
+                    let moved = home != Some(unit(base.comments[at].paragraph));
+                    if moved || !mark.replies.is_empty() || mark.state == MarkState::Resolved {
+                        self.needs.insert(current);
+                    }
+                    self.echoes.push((at, thread(body.to_string())));
+                }
                 _ => self.threads.push(thread(body.to_string())),
             }
         }
@@ -727,6 +739,7 @@ impl<'a> Marks<'a> {
                 self.held.push(Held {
                     comment,
                     span: None,
+                    stands: None,
                     spilled: false,
                     torn: false,
                     first,
@@ -757,6 +770,16 @@ impl<'a> Marks<'a> {
                     && (mark.start, mark.end) == (note.start, note.end);
             }
             let span = span.filter(|_| whole);
+            // 那几段都没有动过的，记号还停在原来的地方。
+            let still = |(laid, at): (usize, u32)| {
+                let current = book.places.iter().position(|one| *one == Some(laid))?;
+                let text = &book.paragraph(current).text;
+                let same = *text == base.paragraphs[laid].text;
+                same.then(|| (current, characters(text, at)))
+            };
+            let stands = note
+                .stands
+                .and_then(|[one, two]| still(one).zip(still(two)));
             let spilled = span.is_some_and(|span| self.spilled(book, comment, &all, span));
             let torn = said && own.is_some() && book.torn.contains(&comment);
             let span = span.or(own.filter(|_| torn));
@@ -769,6 +792,7 @@ impl<'a> Marks<'a> {
             self.held.push(Held {
                 comment,
                 span,
+                stands,
                 spilled,
                 torn,
                 first,
@@ -803,9 +827,24 @@ impl<'a> Marks<'a> {
         );
         let before = spots.iter().min() < first_of.first();
         let after = spots.iter().max() > last_of.last();
+        // 一个字也没圈着的，作者自己插在那里、段里又没动过的不算：在圈里还是圈外，原件里已经是那样了。
+        let hollow = book.base.comments[all[0].0].stands.is_some();
+        let theirs = |one: &Suggested<'_>| {
+            let base = one.base.filter(|_| hollow);
+            base.is_some_and(|at| {
+                let base = &book.base.suggestions[at];
+                book.places[one.paragraph] == Some(base.paragraph)
+                    && book.paragraph(one.paragraph).text
+                        == book.base.paragraphs[base.paragraph].text
+                    && (one.mark.start, one.mark.end) == (base.start, base.end)
+                    && one.replacement == base.replacement
+            })
+        };
         let grown = |at: At| {
             let mut all = self.suggested.iter();
-            all.any(|one| one.paragraph == at.0 && (one.start, one.end) == (at.1, at.1))
+            all.any(|one| {
+                one.paragraph == at.0 && (one.start, one.end) == (at.1, at.1) && !theirs(one)
+            })
         };
         // 记号可以隔着几段空的。一段段看到它所在的那一段：还是原来那几段，也没有要加的字。
         let clear = |mut current: usize, mut laid: usize, forward: bool| loop {
@@ -826,7 +865,19 @@ impl<'a> Marks<'a> {
                 true => from.last() >= spots.iter().max(),
                 false => from.first() <= spots.iter().min(),
             };
-            if grown((one, if forward { 0 } else { length })) || !there && length > 0 {
+            // 挨着这一头的建议，换上的字也算：记号可能就停在那几个字中间。
+            let touches = self.suggested.iter().any(|own| {
+                let near = match forward {
+                    true => own.start == 0,
+                    false => own.end == length,
+                };
+                own.paragraph == one && near && !own.replacement.is_empty() && !theirs(own)
+            });
+            if touches || !there && length > 0 {
+                return false;
+            }
+            // 记号所在的那一段改过字的，新打的字可能正好添在记号和段边中间。
+            if there && book.paragraph(one).text != book.base.paragraphs[two].text {
                 return false;
             }
             if there {
@@ -1057,13 +1108,36 @@ impl<'a> Marks<'a> {
                 self.live.remove(&one);
             }
         }
+        // 同一个位置上，作者先写的那一处要另写的（并段并过来的），后写的也另写，不然先后就反了。
+        let mut early: HashMap<At, usize> = HashMap::new();
+        for one in &self.suggested {
+            let alive = one.alive.is_some_and(|one| self.live.contains_key(&one));
+            if one.start == one.end && one.base.is_some() && !alive {
+                let first = early.entry((one.paragraph, one.start)).or_insert(one.turn);
+                *first = one.turn.min(*first);
+            }
+        }
+        for one in &self.suggested {
+            let first = early.get(&(one.paragraph, one.start));
+            if let Some(alive) = one.alive.filter(|_| one.start == one.end)
+                && first.is_some_and(|&first| first < one.turn)
+            {
+                self.live.remove(&alive);
+            }
+        }
         for one in &mut self.suggested {
             one.alive = one.alive.filter(|one| self.live.contains_key(one));
         }
         self.order();
-        for echo in std::mem::take(&mut self.echoes) {
+        let rewritten: HashSet<usize> = regions.iter().flat_map(|one| one.units.clone()).collect();
+        for (at, echo) in std::mem::take(&mut self.echoes) {
+            let unit = book.unit_of[book.base.comments[at].paragraph];
+            let said = !echo.mark.replies.is_empty() || echo.mark.state == MarkState::Resolved;
             if home.contains_key(&echo.from.0) {
                 self.threads.push(echo);
+            } else if said || rewritten.contains(&unit) {
+                // 那一处修订动过了，现在这一段又没有地方挂批注。
+                self.left_out.push((echo.mark.id, LeftOut::NoParagraph));
             }
         }
 
@@ -1432,8 +1506,25 @@ impl<'a> Marks<'a> {
             self.moved_away.extend(ids);
         }
         for held in &self.held {
-            if let Some((from, to)) = held.span {
+            if let Some(span) = held.span {
+                // 记号留在原处、一个字也没圈着的，照它自己停的地方看，不照扩过的看。
                 let cover = covers.get(&(held.comment as u32));
+                let stands = match cover {
+                    _ if self.moved_away.contains(&held.comment) => None,
+                    Some(one) if one.first.is_some() => None,
+                    // 起止隔着段的，各停在各的那一段。
+                    Some(one)
+                        if let (Some(start), Some(next)) = (one.start, one.next)
+                            && start.0 == span.0.0
+                            && start.0 < next.0 =>
+                    {
+                        Some((start, next))
+                    }
+                    Some(one) if one.next == Some(span.0) => Some((span.0, span.0)),
+                    Some(_) => Some((span.1, span.1)),
+                    None => held.stands,
+                };
+                let (from, to) = stands.unwrap_or(span);
                 self.placed.push(Placed {
                     id: book.doc.comments[held.comment].id.clone(),
                     from,
@@ -1556,24 +1647,22 @@ impl<'a> Marks<'a> {
     }
 }
 
-/// 作者那条批注导入以后编辑新加的回复。
+/// 作者那条批注导入以后编辑新加的回复。原件里由我们写的回复末尾有短号，收回来时去掉了，书库里不带：
+/// 先认一字不差的，剩下的再不看短号认。
 fn new_replies<'a>(first: &'a Mark, note: &Annotation) -> Vec<&'a super::Reply> {
-    let mut old: Vec<(&str, &str)> = note
-        .replies
-        .iter()
-        .map(|one| (&*one.author, &*one.body))
-        .collect();
-    let mut new = Vec::new();
-    for reply in &first.replies {
-        let same = old
-            .iter()
-            .position(|one| *one == (&*reply.author, &*reply.body));
-        match same {
-            Some(found) => {
-                old.remove(found);
-            }
-            None => new.push(reply),
-        }
+    let mut old: Vec<&import::Reply> = note.replies.iter().collect();
+    let mut new: Vec<&super::Reply> = first.replies.iter().collect();
+    for coded in [false, true] {
+        new.retain(|reply| {
+            let same = old.iter().position(|one| {
+                let body = match coded {
+                    true => without_code(&one.body),
+                    false => Some(&*one.body),
+                };
+                (&*one.author, body) == (&*reply.author, Some(&*reply.body))
+            });
+            same.map(|found| old.remove(found)).is_none()
+        });
     }
     new
 }
@@ -1693,6 +1782,8 @@ struct Cover {
     next: Option<At>,
     tail: bool,
     before: Option<At>,
+    /// 起的那一头后面最近的字或者段末。
+    start: Option<At>,
     /// 原来有字，现在一个也没有了。
     emptied: bool,
 }
@@ -1838,6 +1929,18 @@ impl<'i, 'a> Overlay<'i, 'a> {
         let stop = self.place(at);
         let before = self.items[..stop].iter().rev();
         let gap = before.take_while(|item| !counts(item, self.leaves)).count();
+        // 起止都在这中间的批注，挨着哪边都行；排到它后面，可能就落进旁边另一条的圈里了。
+        let role = |item: &Item| {
+            let leaf = self.leaves.toks[token(item)? as usize].leaf;
+            Some(self.leaves.leaves.get(leaf as usize)?.role)
+        };
+        let begun: HashSet<u32> = self.items[stop - gap..stop]
+            .iter()
+            .filter_map(|item| match role(item)? {
+                Role::CommentStart(comment) => Some(comment),
+                _ => None,
+            })
+            .collect();
         // 作者原样留着的修订插进来的字，那一处到哪里为止。
         let alive = |item: &Item| {
             let one = self.leaves.toks[token(item)? as usize];
@@ -1855,14 +1958,9 @@ impl<'i, 'a> Overlay<'i, 'a> {
                 Kind::Unread => alive(item).is_some_and(|end| end <= at.1),
                 _ => {
                     let leaf = self.leaves.leaves.get(one.leaf as usize);
-                    leaf.is_some_and(|leaf| {
-                        matches!(
-                            leaf.role,
-                            Role::FieldEnds
-                                | Role::CommentEnd(_)
-                                | Role::CommentMark(_)
-                                | Role::RangeEnd
-                        )
+                    leaf.is_some_and(|leaf| match leaf.role {
+                        Role::CommentEnd(one) | Role::CommentMark(one) => !begun.contains(&one),
+                        role => matches!(role, Role::FieldEnds | Role::RangeEnd),
                     })
                 }
             }
@@ -2135,6 +2233,7 @@ impl<'i, 'a> Overlay<'i, 'a> {
                     next: next[end],
                     tail: next[end].is_some_and(|at| at.1 >= lengths[&at.0]),
                     before: before[start],
+                    start: next[start],
                     emptied: gone,
                 },
             );

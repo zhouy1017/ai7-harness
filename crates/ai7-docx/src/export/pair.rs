@@ -1883,7 +1883,10 @@ pub(super) fn originals(
             true => MarkKind::Suggestion,
             false => MarkKind::Comment,
         };
-        all.push((mark.kind == kind && words(mark) == born.words).then_some(at));
+        // 导入时加的说明再收回来，书库里不带短号。
+        let told = || !born.suggestion && base.comments[at].told() == Some(words(mark));
+        let same = mark.kind == kind && (words(mark) == born.words || told());
+        all.push(same.then_some(at));
     }
     Ok(all)
 }

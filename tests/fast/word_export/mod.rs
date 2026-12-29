@@ -15,8 +15,10 @@ mod quiet;
 mod random;
 pub mod reader;
 mod refusals;
+pub mod returned;
 mod round_trip;
 mod stuck;
+mod thrice;
 mod twins;
 pub mod veils;
 

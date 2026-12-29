@@ -15,6 +15,9 @@ mod make;
 #[path = "../../fast/word_export/reader.rs"]
 #[allow(dead_code)]
 mod reader;
+#[path = "../../fast/word_export/returned.rs"]
+#[allow(dead_code)]
+mod returned;
 #[path = "../../fast/word_export/veils.rs"]
 #[allow(dead_code)]
 mod veils;
@@ -229,4 +232,10 @@ fn hidden_words_stay_hidden_in_four_hundred_books() {
 #[test]
 fn bold_and_italic_follow_their_words_in_four_hundred_books() {
     veils::play_all(0..400, true);
+}
+
+/// 导出、收回来、再导出，走三遍。
+#[test]
+fn four_hundred_books_go_out_and_come_back_three_times() {
+    dice::rounds(0..400, returned::play);
 }

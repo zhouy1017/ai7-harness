@@ -22,7 +22,7 @@ use ai7_protocol::{
 
 use super::{
     Book,
-    dice::Dice,
+    dice::{Dice, rounds},
     library::{Desk, stock},
     make::{docx, para},
     reader::{self, Dressed, View, dressed},
@@ -463,38 +463,7 @@ pub fn play(seed: u64, unique: bool) -> Result<(), String> {
     done
 }
 
-/// 几个种子各玩一局，错了的都说出来。
+/// 几个种子各玩一局。
 pub fn play_all(seeds: impl IntoIterator<Item = u64>, unique: bool) {
-    let seeds: Vec<u64> = seeds.into_iter().collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let wrong = std::sync::Mutex::new(Vec::new());
-    let count = std::thread::available_parallelism().map_or(2, |one| one.get() / 4 + 1);
-    std::thread::scope(|scope| {
-        for _ in 0..count.min(seeds.len()) {
-            scope.spawn(|| {
-                while let Some(&seed) =
-                    seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
-                    let play = std::panic::catch_unwind(|| play(seed, unique));
-                    let why = match play {
-                        Ok(Ok(())) => continue,
-                        Ok(Err(why)) => why,
-                        Err(_) => "半路停了".into(),
-                    };
-                    wrong.lock().unwrap().push((seed, why));
-                }
-            });
-        }
-    });
-    let mut wrong = wrong.into_inner().unwrap();
-    wrong.sort();
-    let count = wrong.len();
-    if count > 0 {
-        let all: Vec<u64> = wrong.iter().map(|one| one.0).collect();
-        let some = wrong.iter().take(9);
-        let some: String = some
-            .map(|(seed, why)| format!("\n种子 {seed}：{why}"))
-            .collect();
-        panic!("{} 局错了 {count} 局：{all:?}{some}", seeds.len());
-    }
+    rounds(seeds, |seed| play(seed, unique));
 }

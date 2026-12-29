@@ -910,6 +910,11 @@ fn comments(
             if found.backward(from) > high || found.forward(to) < low {
                 return wrong();
             }
+            // 停在一个点上的，圈着的只能是正好插在这里的字。
+            let around = found.backward(low)..=found.forward(high);
+            if one.from == one.to && !(around.contains(&from) && around.contains(&to)) {
+                return wrong();
+            }
             continue;
         }
         let (low, high) = wanted.bounds(one.from, Side::Start);

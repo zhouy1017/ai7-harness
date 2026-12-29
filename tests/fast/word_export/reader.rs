@@ -618,11 +618,14 @@ pub fn dressed(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
     let body = parse(&parts["word/document.xml"]);
     let mut out = Vec::new();
     let mut waiting = Vec::new();
-    for paragraph in body.every("w:p") {
+    let mut all = body.every("w:p").into_iter().peekable();
+    while let Some(paragraph) = all.next() {
         letters(paragraph, view, None, &mut waiting);
         let properties = paragraph.child("w:pPr");
         let mark = properties.and_then(|one| one.child("w:rPr"));
-        if mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view))) {
+        // 最后一段的标记没有了，字也还在：后面没有段可并。
+        let gone = mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view)));
+        if gone && all.peek().is_some() {
             continue;
         }
         let id = properties.and_then(|one| one.child("w:pStyle"));

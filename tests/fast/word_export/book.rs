@@ -7,11 +7,11 @@ use ai7_docx::{
         Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, Which,
         build,
     },
-    import::{self, HiddenWhy, RevisionChoice},
+    import::{self, Exported, HiddenWhy, RevisionChoice},
     model::{Anchor as Model, PARSER},
 };
 use ai7_protocol::{
-    ids::{MarkId, ParagraphId, SourceId},
+    ids::{BundleId, MarkId, ParagraphId, SourceId},
     ops::{
         manuscript::{Anchor, Anchored, Part},
         marks::{MarkKind, MarkSource, MarkState, ModelTier},
@@ -57,10 +57,27 @@ fn shifted(anchors: Vec<Anchor>, to: impl Fn(u32) -> u32) -> Vec<Anchor> {
     anchors.into_iter().map(one).collect()
 }
 
+/// 去掉末尾的短号。
+fn coded(text: String) -> String {
+    let code = text
+        .strip_suffix('〕')
+        .and_then(|one| one.rsplit_once('〔'));
+    let digits = |code: &str| !code.is_empty() && code.bytes().all(|one| one.is_ascii_digit());
+    match code {
+        Some((body, code)) if digits(code) => body.to_owned(),
+        _ => text,
+    }
+}
+
 impl Book {
     pub fn open(original: Vec<u8>, choice: RevisionChoice) -> Self {
+        Self::back(original, choice, &[])
+    }
+
+    /// 从这里导出去的一份当新书收回来，`sent` 是导出账上的批注。
+    pub fn back(original: Vec<u8>, choice: RevisionChoice, sent: &[Exported]) -> Self {
         let mut preview = import::open("稿.docx", &original).unwrap();
-        preview.mark_own(&[], ai7_docx::export::comment_digest);
+        preview.mark_own(sent, ai7_docx::export::comment_digest);
         let original = preview.converted().map_or(original, <[u8]>::to_vec);
         let manuscript = preview.manuscript(choice);
         let document = preview.document();
@@ -157,12 +174,19 @@ impl Book {
             veiled.insert(mark.id, one.hidden.clone());
             marks.push(numbered(Which::Suggestion(nth as u32), mark, one.paragraph));
         }
+        let mut group = None;
         for (nth, one) in manuscript.comments.iter().enumerate() {
             let state = match one.resolved {
                 true => MarkState::Resolved,
                 false => MarkState::Open,
             };
-            let mark = Mark {
+            // 跨段的一条，各部分挨着，第一部分在前。
+            group = match one.part_of {
+                Some((1, _)) => Some(BundleId::random()),
+                Some(_) => group,
+                None => None,
+            };
+            let mut mark = Mark {
                 id: MarkId::random(),
                 kind: MarkKind::Comment,
                 state,
@@ -174,7 +198,7 @@ impl Book {
                 body: Some(one.body.clone()),
                 source: author(&one.author),
                 at: AT - 100,
-                group: None,
+                group,
                 replies: one
                     .replies
                     .iter()
@@ -186,7 +210,20 @@ impl Book {
                     .collect(),
                 imported: None,
             };
-            marks.push(numbered(Which::Comment(nth as u32), mark, one.paragraph));
+            mark = numbered(Which::Comment(nth as u32), mark, one.paragraph);
+            // 从这里导出去的，和服务一样去掉末尾的短号；不是导入时加的说明，就算编辑自己的。
+            if one.own {
+                mark.body = mark.body.map(coded);
+                if one.told().is_none() {
+                    (mark.source, mark.imported) = (MarkSource::Editor, None);
+                }
+            }
+            for (reply, from) in mark.replies.iter_mut().zip(&one.replies) {
+                if from.own {
+                    reply.body = coded(std::mem::take(&mut reply.body));
+                }
+            }
+            marks.push(mark);
         }
         Self {
             original,
