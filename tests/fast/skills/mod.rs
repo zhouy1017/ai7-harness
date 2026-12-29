@@ -498,6 +498,82 @@ fn report_taste_recipe_blocks_an_outline_carrying_taste() {
 }
 
 #[test]
+fn report_taste_cannot_reach_score_repair_without_a_skill() {
+    let mut skills = report_library();
+    let write = writer("M4", "ArchiveView, ExperienceSlice?", "DraftDoc", "");
+    skills.add(checked(&write.replace("id: outside", "id: write")).unwrap());
+    let steps = "step: archive | fetch.archive
+        step: sample | fetch.paragraphs
+        step: rate | llm.run_skill | takes=archive,sample | {outside}
+        step: taste | fetch.experience
+        step: write | llm.run_skill | takes=archive,taste | {write}
+        step: look | check.fact_scan | takes=write,archive
+        step: fix | control.repair_once | takes=rate,look
+        step: scan | check.fact_scan | takes=write,archive
+        step: doc | emit.document | takes=scan,fix";
+    recipe_from(
+        &skills,
+        "Report",
+        &steps.replace("archive,taste", "archive"),
+    )
+    .unwrap();
+    // 只修稿、不碰打分依据的步骤照常通过。
+    let draft_only = steps
+        .replace("takes=rate,look", "takes=look")
+        .replace(
+            "scan | check.fact_scan | takes=write",
+            "scan | check.fact_scan | takes=fix",
+        )
+        .replace("takes=scan,fix", "takes=scan,rate");
+    recipe_from(&skills, "Report", &draft_only).unwrap();
+    let problems = recipe_from(&skills, "Report", steps).unwrap_err();
+    assert_eq!(codes(&problems), ["E_TASTE_IN_ERROR_PASS"]);
+    assert!(problems[0].why.contains("fix"));
+}
+
+#[test]
+fn report_taste_follows_selection_into_fetched_material() {
+    for (material, fetch) in [
+        (
+            "ParagraphSet",
+            "step: source | fetch.paragraphs | takes=pick",
+        ),
+        (
+            "ReferenceSlice",
+            "step: source | fetch.reference | takes=pick",
+        ),
+        (
+            "ParagraphSet",
+            "step: text | fetch.paragraphs | takes=pick
+            step: rules | fetch.rules | takes=text
+            step: source | fetch.sentence_scan | takes=rules",
+        ),
+    ] {
+        let mut skills = Library::default();
+        let pick = writer("M4", "ArchiveView, ExperienceSlice?", "Outline", "");
+        skills.add(checked(&pick.replace("id: outside", "id: pick")).unwrap());
+        skills.add(checked(&writer("M4", material, "ScoreEvidence", "")).unwrap());
+        let steps = format!(
+            "step: archive | fetch.archive
+            step: taste | fetch.experience
+            step: pick | llm.run_skill | takes=archive,taste | {{pick}}
+            {fetch}
+            step: rate | llm.run_skill | takes=source | {{outside}}
+            step: score | emit.score_evidence | takes=rate"
+        );
+        recipe_from(
+            &skills,
+            "Report",
+            &steps.replace("archive,taste", "archive"),
+        )
+        .unwrap();
+        let problems = recipe_from(&skills, "Report", &steps).unwrap_err();
+        assert_eq!(codes(&problems), ["E_TASTE_IN_ERROR_PASS"], "{fetch}");
+        assert!(problems[0].why.contains("rate"));
+    }
+}
+
+#[test]
 fn sound_recipes_pass() {
     let close = recipe("CloseCheck", CLOSE).unwrap();
     assert_eq!(close.steps.len(), 6);
