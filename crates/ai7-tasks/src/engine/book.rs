@@ -119,19 +119,12 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
     // 先让运行轻门取消旧登记并把不明的封住，再找每一把键最后一次有效的尝试。
     // 合并来的旧登记可能排在一份回执之后。取消不能挡住那份回执。
     guard::settle(w, process)?;
-    let held = {
-        let mut q=w.prepare("SELECT s.id,s.not_before FROM run_steps s JOIN tasks t ON t.id=s.task JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.state='held' AND t.state IN ('waiting','running') AND o.state IN ('waiting','running') ORDER BY s.not_before,s.id").map_err(unreadable)?;
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(unreadable)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(unreadable)?
-    };
     let pending = {
         let mut q=w.prepare("SELECT s.step,a.id,a.stage,a.outcome FROM subscriptions s
            JOIN run_steps r ON r.id=s.step JOIN tasks t ON t.id=r.task
            JOIN work_orders o ON o.task=r.task AND o.key=r.order_key
            JOIN attempts a ON a.send_key=s.send_key
-           WHERE s.delivery='waiting' AND r.state IN ('running','ready')
+           WHERE s.delivery='waiting' AND (r.state IN ('running','ready') OR (r.state='held' AND a.outcome IN ('unknown','completed','truncated')))
            AND t.state IN ('waiting','running') AND o.state IN ('waiting','running')
            AND a.number=(SELECT max(number) FROM attempts b WHERE b.send_key=s.send_key
                          AND (b.stage<>'cancelled' OR NOT EXISTS
@@ -150,10 +143,22 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
         .map_err(unreadable)?
     };
     use ai7_model::send::{AfterRestart, Stage, after_restart, may_register};
-    let mut result = Restart {
-        held,
-        ..Restart::default()
+    let mut result = Restart::default();
+    // 在领取和登记之间进程退出，或还没拿到名额：没人会再来通知这一步。
+    let unclaimed = {
+        let mut q=w.prepare("UPDATE run_steps SET state='ready',at=unixepoch()
+            WHERE state='running' AND task IN (SELECT id FROM tasks WHERE state IN ('waiting','running'))
+            AND (task,order_key) IN (SELECT task,key FROM work_orders WHERE state IN ('waiting','running'))
+            AND NOT EXISTS(SELECT 1 FROM subscriptions WHERE step=run_steps.id AND delivery='waiting') RETURNING id").map_err(unreadable)?;
+        q.query_map([], |r| r.get::<_, String>(0))
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
     };
+    if !unclaimed.is_empty() {
+        touch(w)?;
+        result.ready.extend(unclaimed);
+    }
     for (step, id, stage, outcome) in pending {
         match (stage.as_str(), outcome.as_deref()) {
             // 同键第一次明确未受理，重试登记后还没出站就退出，settle
@@ -197,12 +202,43 @@ pub fn restart(w: &mut Write<'_>, process: ServiceEpoch) -> Result<Restart, Serv
                 result.unknown += 1;
             }
             ("received", Some("completed" | "truncated")) => {
+                if change(
+                    w,
+                    "UPDATE run_steps SET state='ready',not_before=NULL WHERE id=?1 AND state='held'",
+                    [&step],
+                )? > 0
+                {
+                    touch(w)?;
+                }
                 result.collect.push((parse(&id)?, step))
             }
             _ => {}
         }
     }
+    result.held = {
+        let mut q=w.prepare("SELECT s.id,s.not_before FROM run_steps s JOIN tasks t ON t.id=s.task JOIN work_orders o ON o.task=s.task AND o.key=s.order_key WHERE s.state='held' AND t.state IN ('waiting','running') AND o.state IN ('waiting','running') ORDER BY s.not_before,s.id").map_err(unreadable)?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
+    };
     Ok(result)
+}
+
+pub(super) fn release(
+    store: &ai7_store::queue::Store,
+    step: String,
+    cancelled: Option<AttemptId>,
+) -> Result<(), ServiceError> {
+    store.finish(move|w|{
+        if change(w,"UPDATE run_steps SET state='ready',at=unixepoch() WHERE state='running'
+            AND (id=?1 OR id IN (SELECT s.step FROM subscriptions s JOIN attempts a USING(send_key)
+                WHERE a.id=?2 AND a.stage='cancelled' AND s.delivery='waiting'))
+            AND NOT EXISTS(SELECT 1 FROM subscriptions s JOIN attempts a USING(send_key)
+                WHERE s.step=run_steps.id AND s.delivery='waiting' AND a.stage IN ('registered','maybe_sent'))",
+            params![step,cancelled.map(|id|id.to_string())])?>0{touch(w)?;}
+        Ok(())
+    })
 }
 
 /// 编辑改线时解绑旧订阅。再换回来，guard::register 会删掉已撤的记录再订。
@@ -253,9 +289,22 @@ pub fn cancel(w: &mut Write<'_>, task: TaskId) -> Result<Vec<AttemptId>, Service
         AND step IN (SELECT id FROM run_steps WHERE task=?1)",
         [&id],
     )?;
-    change(w,"UPDATE attempts SET stage='cancelled' WHERE stage='registered'
-        AND step IN (SELECT id FROM run_steps WHERE task=?1)
-        AND NOT EXISTS(SELECT 1 FROM subscriptions WHERE send_key=attempts.send_key AND delivery='waiting')",[&id])?;
+    // 登记者已撤单，即使有订阅者也不可能再通过 depart 的授权复查。
+    change(
+        w,
+        "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch()
+        WHERE task<>?1 AND state IN ('running','held') AND id IN (
+          SELECT s.step FROM subscriptions s JOIN attempts a ON a.send_key=s.send_key
+          WHERE s.delivery='waiting' AND a.stage='registered'
+          AND a.step IN (SELECT id FROM run_steps WHERE task=?1))",
+        [&id],
+    )?;
+    change(
+        w,
+        "UPDATE attempts SET stage='cancelled' WHERE stage='registered'
+        AND step IN (SELECT id FROM run_steps WHERE task=?1)",
+        [&id],
+    )?;
     change(
         w,
         "UPDATE run_steps SET state='cancelled',not_before=NULL,at=unixepoch()
@@ -344,6 +393,20 @@ pub fn deliver_list(
         guard::unusable(w, id)?;
         let next = guard::look(w, p, line, now)?;
         if matches!(next, Answered::Go(_)) {
+            change(
+                w,
+                "UPDATE run_steps SET state='ready',not_before=NULL,at=unixepoch()
+                WHERE state IN ('running','held') AND id IN (SELECT step FROM subscriptions
+                WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1))",
+                [id.to_string()],
+            )?;
+            change(
+                w,
+                "UPDATE subscriptions SET delivery='withdrawn',at=unixepoch()
+                WHERE delivery='waiting' AND send_key=(SELECT send_key FROM attempts WHERE id=?1)",
+                [id.to_string()],
+            )?;
+            touch(w)?;
             return Ok(Delivery::AskAgain);
         }
         park(w, &step_id(p), &GapWhy::BadAnswer {}, false)?;

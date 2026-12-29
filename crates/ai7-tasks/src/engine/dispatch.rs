@@ -229,18 +229,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn claim(
-        &self,
-        line: &Through,
-        p: &Piece,
-    ) -> Result<Result<ThrottleSlot, Blocked>, ServiceError> {
-        let lane = match Lane::of(line) {
-            Ok(l) => l,
-            Err(e) => return Ok(Err(e)),
-        };
-        let mut state = self.state.lock().expect("发送锁");
+    fn load_lane(&self, state: &mut State, lane: &Lane) -> Result<(), ServiceError> {
         if let std::collections::btree_map::Entry::Vacant(entry) = state.loaded.entry(lane.key()) {
-            let counts = Counts::load(self.library, &lane)?;
+            let counts = Counts::load(self.library, lane)?;
             let mut gate = lock(&self.gate.state);
             let mut here = LaneState::new(lane.track);
             here.failures.clone_from(&counts.failures);
@@ -253,6 +244,84 @@ impl<'a> Engine<'a> {
             gate.lanes.push((lane.clone(), here));
             entry.insert(counts);
         }
+
+        Ok(())
+    }
+
+    /// 闸门和排队步骤照同一次取钟移动。重启后也先装回正在冷却的道。
+    pub fn pick(&self, store: &Store) -> Result<Option<String>, ServiceError> {
+        let held = {
+            let db = store.read()?;
+            let mut q=db.prepare("SELECT r.id,r.not_before,json_extract(a.route,'$.route.provider'),
+                    json_extract(a.route,'$.site'),json_extract(a.route,'$.pool'),json_extract(a.route,'$.route.model')
+                FROM run_steps r JOIN subscriptions s ON s.step=r.id AND s.delivery='waiting'
+                JOIN attempts a ON a.send_key=s.send_key
+                WHERE r.state='held' AND a.number=(SELECT max(number) FROM attempts WHERE send_key=s.send_key)").map_err(unreadable)?;
+            q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    Lane {
+                        track: Track::Direct,
+                        provider: r.get(2)?,
+                        site: r.get(3)?,
+                        account: r.get(4)?,
+                        model: r.get(5)?,
+                    },
+                ))
+            })
+            .map_err(unreadable)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unreadable)?
+        };
+        let mut state = self.state.lock().expect("发送锁");
+        let now = (self.clock)();
+        let mut updates = Vec::new();
+        for (step, old, lane) in held {
+            self.load_lane(&mut state, &lane)?;
+            let mut gate = lock(&self.gate.state);
+            let here = &mut gate
+                .lanes
+                .iter_mut()
+                .find(|(l, _)| l == &lane)
+                .expect("已载入")
+                .1;
+            let rolled = now < here.last;
+            here.advance(now);
+            let until = here.not_before;
+            let counts = state.loaded.get_mut(&lane.key()).expect("已载入");
+            if rolled {
+                counts.last = here.last;
+                counts.until = until;
+                counts.failures.clone_from(&here.failures);
+                drop(gate);
+                counts.write(self.library, &lane)?;
+            }
+            let deadline = until.as_secs_f64().ceil() as i64;
+            if deadline > 0 && deadline != old {
+                updates.push((step, old, deadline));
+            }
+        }
+        drop(state);
+        store.run(move|w|{
+            for (step,old,deadline) in &updates{
+                if change(w,"UPDATE run_steps SET not_before=?3 WHERE id=?1 AND state='held' AND not_before=?2",params![step,old,deadline])?>0{book::touch(w)?;}
+            }
+            super::pick(w,now.as_secs() as i64)
+        })
+    }
+
+    fn claim(
+        &self,
+        line: &Through,
+        p: &Piece,
+    ) -> Result<Result<ThrottleSlot, Blocked>, ServiceError> {
+        let lane = match Lane::of(line) {
+            Ok(l) => l,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut state = self.state.lock().expect("发送锁");
+        self.load_lane(&mut state, &lane)?;
         if state.loaded[&lane.key()]
             .bad
             .get(&json(&p.order.work.kind()))
@@ -421,9 +490,6 @@ impl<'a> Engine<'a> {
         {
             return pause(GapWhy::OutsideGrant {});
         }
-        if !self.confirmed(&line, http.address())? {
-            return Ok(Dispatch::Blocked(Blocked::ConfirmAddress));
-        }
 
         let open = store
             .read()?
@@ -444,6 +510,10 @@ impl<'a> Engine<'a> {
             guard::look(&*store.read()?, &p, &line, &now)?,
             Answered::Go(_)
         );
+        if !local && !self.confirmed(&line, http.address())? {
+            book::release(store, step.clone(), None)?;
+            return Ok(Dispatch::Blocked(Blocked::ConfirmAddress));
+        }
         let slot = if local {
             None
         } else {
@@ -453,12 +523,15 @@ impl<'a> Engine<'a> {
                 Err(reason @ Blocked::Cooling { until }) => {
                     let step = step.clone();
                     store.finish(move |w| {
-                    if change(w,"UPDATE run_steps SET not_before=?2 WHERE id=?1 AND state='held' AND not_before<>?2",params![step,until.as_secs_f64().ceil() as i64])?>0{book::touch(w)?;}
+                    if change(w,"UPDATE run_steps SET state='held',not_before=?2 WHERE id=?1 AND state IN ('ready','running','held')",params![step,until.as_secs_f64().ceil() as i64])?>0{book::touch(w)?;}
                     Ok(())
                 })?;
                     return Ok(Dispatch::Blocked(reason));
                 }
-                Err(reason) => return Ok(Dispatch::Blocked(reason)),
+                Err(reason) => {
+                    book::release(store, step.clone(), None)?;
+                    return Ok(Dispatch::Blocked(reason));
+                }
             })
         };
         // 先恢复在途状态，登记以后无论在哪个断点退出，重启、装包和补投看到的都是同一状态。
@@ -498,13 +571,17 @@ impl<'a> Engine<'a> {
             return Ok(Dispatch::Blocked(Blocked::LaneFull));
         };
         let book = identity(&*store.read()?)?;
+        let registered = permit.attempt();
         let sent = match permit.depart(store, &line, &http.digest(), revocation) {
             Ok(d) => d,
             Err(Held::NotSaved(e, ticket)) => {
                 let _ = ticket.cancel(store);
                 return Err(e);
             }
-            Err(Held::Refused(r)) => return pause(r.why.unwrap_or(GapWhy::Withdrawn {})),
+            Err(Held::Refused(r)) => {
+                book::release(store, step.clone(), Some(registered))?;
+                return pause(r.why.unwrap_or(GapWhy::Withdrawn {}));
+            }
         };
 
         let mut cleanup = OnDrop {
