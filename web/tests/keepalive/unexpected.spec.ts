@@ -9,12 +9,14 @@ import {
   composing,
   crash,
   disk,
+  drafts,
   line,
   notice,
   open,
   openBook,
   order,
   painted,
+  puts,
   reopen,
   saved,
   settledAs,
@@ -153,6 +155,64 @@ test("本机写不进去，别处又改了同一段，正一处一处选着就�
   await settledAs(page, "lost");
   const next = await crash(page);
   await expect(notice(next)).toContainText(SAID);
+});
+
+test("记下了的字，停手交出来时又写一遍，途中没了：不说", async ({ page }) => {
+  await away(page);
+  await caret(page, 1);
+  await disk(page, {});
+  await page.evaluate(() => {
+    // 头一遍记完以后，后面的都拖着。
+    const { put } = IDBObjectStore.prototype;
+    let nth = 0;
+    IDBObjectStore.prototype.put = function (...asked) {
+      const store = IDBObjectStore.prototype as { how?: { held?: boolean } };
+      if ((nth += 1) > 1) store.how = { held: true };
+      return put.apply(this, asked);
+    };
+  });
+  await page.keyboard.insertText("记下了的字");
+  await expect.poll(() => puts(page)).toBe(2);
+  const next = await crash(page);
+  await expect.poll(() => saved(next, 0, 1)).toMatch(/^记下了的字/);
+  await quietly(next);
+});
+
+test.describe("等着选的那一处", () => {
+  /** 服务那边的同一段换过了，重开以后要选。那一处已经记在本机。 */
+  test.beforeEach(async ({ page }) => {
+    await caret(page, 1);
+    await away(page);
+    await page.keyboard.insertText("我的");
+    await written(page, "我的");
+    await page.evaluate(() =>
+      window.library.restored(0, { 1: "恢复回来的一段。" }),
+    );
+    await settledAs(page, "stored");
+  });
+
+  test("本来就记着，再写一遍的途中没了：不说", async ({ page }) => {
+    await disk(page, { held: true });
+    await order(page, "comeBack");
+    await expect(button(page, "用我的草稿")).toBeVisible();
+    const next = await crash(page);
+    await button(next, "用已保存的").click();
+    await quietly(next);
+  });
+
+  test("没记成，编辑选了用已保存的：手里没有要记的了，不说", async ({
+    page,
+  }) => {
+    await disk(page, { fail: "" });
+    await order(page, "comeBack");
+    await expect(button(page, "用我的草稿")).toBeVisible();
+    await settledAs(page, "lost");
+    await button(page, "用已保存的").click();
+    await settledAs(page, "stored");
+    await expect.poll(() => drafts(page)).toBe(0);
+    const next = await crash(page);
+    await quietly(next);
+  });
 });
 
 test.describe("真的摆出来了才算说过", () => {

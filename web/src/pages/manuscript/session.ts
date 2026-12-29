@@ -169,6 +169,8 @@ export class Session {
   /** 等着改口的，和最晚拖到什么时候。 */
   #settled: ReturnType<typeof setTimeout> | undefined;
   #tellBy: number | undefined;
+  /** 正把几份换成合好的。合不了的那几处一会儿才接过去，这时看着像都存好了，不能当真。 */
+  #merging = false;
   /** 上回另存成文件的字。 */
   #copy: string | undefined;
 
@@ -274,6 +276,7 @@ export class Session {
   typed(): void {
     this.app.edited();
     this.#unrecorded.goOn();
+    this.#unrecorded.begin();
     this.tellKept();
   }
 
@@ -281,10 +284,12 @@ export class Session {
    * 本机记得怎么样有了变化，写到一半的批注也来说。没记好的马上改口，记好了的稍等一等再说。
    */
   tellKept(): void {
-    if (this.#gone) return;
+    if (this.#gone || this.#merging) return;
     const old = this.#toldKept;
     const now = { text: this.#kept, cards: modelOf(this).kept };
-    this.#unrecorded.follow(worst([now.text, now.cards]) === "stored");
+    // 正在写的不动那一笔：可能是新打的，也可能是盘上本来就有、再写一遍的。
+    if (this.kept === "stored") this.#unrecorded.end();
+    else if (this.kept === "lost") this.#unrecorded.begin();
     this.#toldKept = now;
     clearTimeout(this.#settled);
     const worse = (which: "text" | "cards") =>
@@ -697,6 +702,7 @@ export class Session {
     editor.load(done.all);
     const left = remaining(wanted, done.conflicts);
     const merged = done.merged.values();
+    this.#merging = true;
     drafts.rebase(
       saved.version,
       waiting.map((one) =>
@@ -704,7 +710,9 @@ export class Session {
       ),
       left,
     );
+    this.#merging = false;
     this.#askAlso(done.conflicts, left);
+    this.tellKept();
     this.#hideNotice();
     return true;
   }
@@ -731,7 +739,10 @@ export class Session {
   ): void {
     this.#asking = undefined;
     const { drafts: open } = this.#open!;
-    if (conflicts.length === 0) return this.#showSaveState(open.state);
+    if (conflicts.length === 0) {
+      this.tellKept();
+      return this.#showSaveState(open.state);
+    }
     const asking: Asking = {
       conflicts,
       drafts,
@@ -876,7 +887,9 @@ export class Session {
     modelOf(this).stay();
     if (!this.#leaving) return;
     this.#leaving = false;
+    // 本机的可能清掉了，都记回去以前也算没记下。
     this.#unrecorded.goOn();
+    this.#unrecorded.begin();
     const { drafts } = this.#open!;
     drafts.stay();
     // 等着选的可能也清掉了，重新记一遍。
@@ -888,6 +901,7 @@ export class Session {
     if (this.#restarted) void this.refresh();
     // 原来没写进去、等着编辑点的，这时也再试一次。
     else if (drafts.state.kind === "held") this.#retry();
+    this.tellKept();
     this.#checkAgain();
   }
 
@@ -945,6 +959,9 @@ export class Session {
     const events: EditorEvents = {
       onEdit: (edit, goesOn) => {
         this.app.edited();
+        // 打的字一打就记过那一笔，`drafts` 先记过一份的多半已经擦了，交出来时再写一遍不算新的。
+        // 编辑选了用草稿的，盘上也本来就有，换成新的是一次做完的。
+        if (!this.#swap && !drafts.sketching) this.#unrecorded.begin();
         drafts.add(edit, goesOn, this.#swap);
         this.#swap = undefined;
       },

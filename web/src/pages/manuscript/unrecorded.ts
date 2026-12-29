@@ -39,12 +39,22 @@ export class Unrecorded {
     this.#settled = false;
   }
 
-  /** 手里的字是不是都记下来、交上去了。 */
-  follow(recorded: boolean): void {
-    if (this.#on === !recorded || (!recorded && this.#settled)) return;
-    this.#on = !recorded;
-    if (this.#on) this.#mark();
-    else if (!this.#owed) this.#erase();
+  /** 又打了字，或者有字没记成。 */
+  begin(): void {
+    if (this.#on || this.#settled) return;
+    this.#on = true;
+    try {
+      localStorage.setItem(this.#key, "1");
+    } catch {
+      // 记不下，下次就少说一句。
+    }
+  }
+
+  /** 手里的字都记下来、交上去了。 */
+  end(): void {
+    if (!this.#on) return;
+    this.#on = false;
+    if (!this.#owed) this.#erase();
   }
 
   /**
@@ -52,16 +62,8 @@ export class Unrecorded {
    * 再打字要叫 `goOn`，接着记。
    */
   settle(): void {
-    this.follow(true);
+    this.end();
     this.#settled = true;
-  }
-
-  #mark(): void {
-    try {
-      localStorage.setItem(this.#key, "1");
-    } catch {
-      // 记不下，下次就少说一句。
-    }
   }
 
   #erase(): void {
