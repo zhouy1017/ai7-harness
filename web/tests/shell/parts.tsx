@@ -6,7 +6,7 @@ import { App } from "../../src/shell/app";
 import { AppContext, useRead } from "../../src/shell/context";
 import { MADE, pagesIn } from "../../src/shell/routes";
 import { useLatest } from "../../src/shell/tasks";
-import { FakeService } from "../support/fakeService";
+import { FakeService, failure } from "../support/fakeService";
 
 declare global {
   interface Window {
@@ -20,6 +20,7 @@ declare global {
 
 window.pages = { MADE, pagesIn };
 window.resent = [];
+window.failure = failure;
 for (const name of ["documents", "library"]) {
   const file = `../pages/${name}/index.tsx`;
   MADE[file] = { ...MADE[file], resend: () => window.resent.push(name) };
