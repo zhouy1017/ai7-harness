@@ -314,3 +314,54 @@ test("书库打不开，重连后状态一直读不成：不照旧的再说一�
   await expect(alert(page)).toContainText("另一件事的话");
   expect(await asked(page, "library.books")).toBe(books);
 });
+
+for (const old of ["unavailable", "restore_only"] as const) {
+  for (const chosen of [false, true]) {
+    test(`原来${old === "unavailable" ? "打不开" : "只能恢复"}，重连后头几次状态和书目都超时，后来好了：${chosen ? "编辑已经去了别的页，不拉回来" : "自己进到书里"}`, async ({
+      page,
+    }) => {
+      await page.addInitScript((data) => {
+        window.beforeOpen = (fake) => {
+          fake.data = { data, unlisted: null };
+          fake.on("library.books", () => {
+            if (fake.data.data === "ready") {
+              return {
+                items: fake.books.map(({ summary }) => summary),
+                unreadable: [],
+                next: null,
+              };
+            }
+            throw window.failure(
+              { code: "STORAGE_FAILED", reason: { kind: "upgrade_failed" } },
+              { next: "restart_app" },
+            );
+          });
+        };
+      }, old);
+      await page.goto("/tests/support/app.html");
+      const data = () =>
+        page.evaluate(() => window.app.operations.system.value?.data);
+      await expect.poll(data).toBe(old);
+      await page.evaluate(() => {
+        const { fake } = window;
+        fake.data = { data: "ready", unlisted: null };
+        fake.timeouts.set("system.status", 3);
+        fake.timeouts.set("library.books", 1);
+        fake.disconnect();
+      });
+      if (chosen) {
+        await expect
+          .poll(() => page.evaluate(() => window.app.link.value.state))
+          .toBe("ready");
+        await page.evaluate(() => window.app.go({ page: "library" }));
+      }
+      await expect.poll(data).toBe("ready");
+      await expect(page.locator(".ai7-notice")).toBeHidden();
+      const at = () => page.evaluate(() => window.app.route.value?.page);
+      if (chosen) {
+        await page.waitForTimeout(500);
+        expect(await at()).toBe("library");
+      } else await expect.poll(at).toBeTruthy();
+    });
+  }
+}
