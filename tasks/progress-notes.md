@@ -51,4 +51,4 @@
 
 2026-12-29，T-229 留下：稿面批注栏里，作者批注藏着的字没有标“藏着”，导出已经不露。要动 `crates/ai7-marks/src/word.rs`、`crates/ai7-protocol` 的标记字段和网页批注卡片，下一阶段另立小任务。随机稿的计数例外比说明宽（`tests/fast/word_export/veils.rs:471`），同稿一格有建议会掩盖别格漏列。
 
-2026-12-29，T-229 记账（第 252 条）：编辑的批注和系统说明一字不差时，收回来会当成说明（`crates/ai7-docx/src/import/marks.rs` 的 `told`）；藏着的组合声调并进前一个字母后不再标藏（`crates/ai7-docx/src/import/read.rs` 的 `Said::push`），真 Word 没量过。
+2026-12-29，T-229 记账（第 252 条）：编辑的批注和系统说明一字不差时，收回来会当成说明（`crates/ai7-docx/src/import/marks.rs` 的 `told`）。
