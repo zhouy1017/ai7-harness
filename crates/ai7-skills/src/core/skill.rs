@@ -163,6 +163,10 @@ impl Skill {
     pub fn gives(&self) -> &[Output] {
         &self.gives
     }
+    /// 配方校验和发请求前都按技能声明隔开个人口味。
+    pub fn judges_score(&self) -> bool {
+        judges_score(self.mount, &self.takes, &self.gives)
+    }
     pub fn triggers(&self) -> &BTreeSet<Trigger> {
         &self.triggers
     }
@@ -323,6 +327,15 @@ pub fn check_skill(at: &str, text: &str, ops: &dyn Operators) -> Result<Skill, V
     }
 }
 
+/// 交打分依据的技能参与判定。审稿报告收依据也参与判定，可选收的也算。
+fn judges_score(mount: Mount, takes: &[Take], gives: &[Output]) -> bool {
+    gives.contains(&Output::A(Artifact::ScoreEvidence))
+        || (mount == Mount::ReviewReport
+            && takes
+                .iter()
+                .any(|take| take.kind == Artifact::ScoreEvidence))
+}
+
 /// 这项技能有没有越出挂载点的围栏，有没有冒充程序才交得出的东西。
 fn fences(
     mount: Mount,
@@ -348,7 +361,7 @@ fn fences(
             mount,
             Mount::MechanicalPass | Mount::ReadingPass | Mount::Reconcile
         )
-        || gives.contains(&Output::A(Artifact::ScoreEvidence));
+        || judges_score(mount, takes, gives);
     for take in takes {
         if take.kind == Artifact::ExperienceSlice && judges {
             report.add(

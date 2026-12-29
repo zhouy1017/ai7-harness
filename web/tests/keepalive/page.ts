@@ -75,7 +75,10 @@ class Service extends FakeService {
     changes: EditChange[];
     at: number;
   }[] = [];
-  readonly saved: { name: string; text: string }[] = [];
+  /** 另存出来的文件，页面没了也还在，和真的一样。 */
+  readonly saved: { name: string; text: string }[] = JSON.parse(
+    localStorage.getItem("files") ?? "[]",
+  ) as { name: string; text: string }[];
   /** 新加的批注，和对批注做的事。 */
   readonly added: NewMark[] = [];
   readonly handled: MarkChange[] = [];
@@ -85,10 +88,22 @@ class Service extends FakeService {
   dropIn: (dropped: Dropped) => void = () => {};
   /** 另存时编辑选了取消。 */
   refuseCopy = false;
+  /** 答应关窗口的那一刻页面就没了，和真的壳一样：后面一步也不再跑。见 `gone`。 */
+  endsOnClose = false;
   /** 恢复旧版时，哪几段换成什么字。 */
   oldVersion: Record<number, string> = {};
   /** 接下来这几次读稿件都说超时，链路还好好的。 */
   unreadable = 0;
+  /** 从第 `skip` 段起的那一页给几段，答复在路上走多久。 */
+  page: (skip: number) => { count: number; ms?: number } = () => ({
+    count: 200,
+  });
+  /** 答过一页就叫一次，用来在读到一半时动手脚。 */
+  onPage: (skip: number) => void = () => {};
+  /** 要过的正文各页从哪里起，同时最多有几页在路上。 */
+  readonly pages: number[] = [];
+  together = 0;
+  readonly #slow = new Map<string, number>();
   /** 下一次读稿件的这一部分，答好了先扣在路上，等 `arrive`。 */
   late: Part | undefined;
   #onTheWay: { id: string; frame?: Uint8Array } | undefined;
@@ -141,7 +156,12 @@ class Service extends FakeService {
         );
       }
       for (const change of changes) {
-        if (change.kind !== "text") throw new Error("这里只收改字");
+        if (change.kind === "level") {
+          paragraphs.find(({ id }) => id === change.paragraph)!.level =
+            change.level;
+          continue;
+        }
+        if (change.kind !== "text") throw new Error("这里只收改字和级别");
         const { paragraph, start, end, text } = change;
         const one = paragraphs.find(({ id }) => id === paragraph)!;
         one.text = one.text.slice(0, start) + text + one.text.slice(end);
@@ -161,7 +181,10 @@ class Service extends FakeService {
         );
       }
       const all = part === "body" ? this.#of(manuscript).paragraphs : [];
-      return { total: all.length, paragraphs: all.slice(skip, skip + 200) };
+      const paragraphs = all.slice(skip, skip + this.page(skip).count);
+      const page = { total: all.length, paragraphs };
+      if (part === "body") queueMicrotask(() => this.onPage(skip));
+      return structuredClone(page);
     });
     this.on("manuscript.changes", ({ manuscript, since }) => {
       const { summary, paragraphs } = this.#of(manuscript);
@@ -311,6 +334,23 @@ class Service extends FakeService {
       }
     });
     this.on("library.shelve_book", () => {});
+    this.on("manuscript.find", ({ manuscript, find: { text } }) => {
+      const { paragraphs } = this.#of(manuscript);
+      const items = paragraphs.flatMap(({ id: paragraph, text: all }) => {
+        const start = all.indexOf(text);
+        const position = { paragraph, start, end: start + text.length };
+        return start < 0 ? [] : [{ position, before: "", text, after: "" }];
+      });
+      const page = { items, unreadable: [], next: null };
+      return { total: items.length, page } as never;
+    });
+    this.on("manuscript.history", () => {
+      const step = { intent: "上一步" };
+      return { undo: step, redo: step } as never;
+    });
+    // 收下就算，字不动：用例只看交没交。
+    this.on("manuscript.undo", () => {});
+    this.on("manuscript.replace_all", () => {});
     this.on("marks.decisions", none);
     this.on("marks.replies", ({ mark }) => ({
       items: [...(this.kept.replies[mark] ?? [])],
@@ -337,6 +377,19 @@ class Service extends FakeService {
       quote: text.slice(0, 2),
       body,
       source: { from: "author", name: "作者" },
+    });
+    this.#remember(summary.id);
+    this.change("marks", summary.id);
+  }
+
+  /** 这本书的这一段上有一条还没有处理的修改建议，把开头两个字换掉。 */
+  suggest(book: number, nth: number, replacement: string): void {
+    const { summary } = this.books[book]!;
+    this.comment(book, nth, "");
+    Object.assign(this.#marksOf(summary.manuscript).at(-1)!, {
+      kind: "suggestion",
+      body: null,
+      replacement,
     });
     this.#remember(summary.id);
     this.change("marks", summary.id);
@@ -454,9 +507,12 @@ class Service extends FakeService {
     await super.connect((frame) => {
       const stamped = this.#stamped(frame);
       const held = this.#onTheWay;
-      if (held && !held.frame && idOfResponse(stamped) === held.id) {
-        held.frame = stamped;
-      } else onFrame(stamped);
+      const id = idOfResponse(stamped);
+      const slow = id && this.#slow.get(id);
+      if (id) this.#slow.delete(id);
+      if (held && !held.frame && id === held.id) held.frame = stamped;
+      else if (slow) setTimeout(() => onFrame(stamped), slow);
+      else onFrame(stamped);
     }, onCloseAsked);
   }
 
@@ -479,6 +535,12 @@ class Service extends FakeService {
         this.late = undefined;
         this.#onTheWay = { id: message.id };
       }
+      if (op.name === "manuscript.paragraphs" && op.params.part === "body") {
+        this.pages.push(op.params.skip);
+        const { ms } = this.page(op.params.skip);
+        if (ms) this.#slow.set(message.id, ms);
+        this.together = Math.max(this.together, this.#slow.size);
+      }
       // 假服务给标记的读版本号总是 1，手里的版本不能让它拿去比。
       if (message.call.mode === "read" && op.name.startsWith("marks.")) {
         message.call.known = null as never;
@@ -488,9 +550,17 @@ class Service extends FakeService {
     await super.send(frame);
   }
 
+  override async answerClose(close: boolean): Promise<void> {
+    await super.answerClose(close);
+    if (!close || !this.endsOnClose) return;
+    console.log("窗口没了");
+    for (;;);
+  }
+
   override async saveCopy(name: string, text: string): Promise<boolean> {
     if (this.refuseCopy) return false;
     this.saved.push({ name, text });
+    localStorage.setItem("files", JSON.stringify(this.saved));
     return true;
   }
 

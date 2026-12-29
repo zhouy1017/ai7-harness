@@ -1,5 +1,5 @@
 # 0.9 的合入门禁：Windows 和 Mac 各跑一层检查和快集。不接真实服务商，不用任何密钥。
-# 每个平台分两台同时跑：后端一台，网页一台。两台各构建一遍，合起来一样也不少。
+# 每个平台分几台同时跑，见下面的 part。每台各构建一遍，合起来一样也不少。
 # 分支保护只认最后的 “AI7 0.9 Gate”。
 name: verify-09
 
@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15]
-        part: [后端, 后端大件, 网页, 扩展]
+        part: [后端, 后端快集, 后端大件, 网页一, 网页二, 扩展]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -92,11 +92,13 @@ jobs:
           cargo test --locked --workspace --exclude ai7-tests --doc
 
       - name: 一层：前端
-        if: matrix.part == '网页'
-        run: pnpm --dir web exec playwright test --project=chromium
+        # 同一套用例分成两半，两台各跑一半，合起来正好是全部。
+        if: startsWith(matrix.part, '网页')
+        run: pnpm --dir web exec playwright test --project=chromium --shard=${{ matrix.part == '网页一' && '1/2' || '2/2' }}
 
+      # 和包内测试分开两台：放在一起，Windows 上要跑满 45 分钟。
       - name: 快集
-        if: matrix.part == '后端'
+        if: matrix.part == '后端快集'
         run: |
           cargo test --locked -p ai7-tests --lib -- --include-ignored
           cargo test --locked -p ai7-tests --test fast -- --include-ignored --skip legacy:: --skip restore:: --skip versions::
