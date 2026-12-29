@@ -42,7 +42,7 @@ use crate::word_export::{
     library::{Desk, Library, stock, stock_with},
     make::{docx, para, plain, run},
     reader::{self, View},
-    sample,
+    said, sample,
 };
 
 const BODY: &str = "word/document.xml";
@@ -106,6 +106,7 @@ fn in_order(mut book: Book) -> Book {
 
 fn reply(author: &str, body: &str, after: i64) -> Reply {
     Reply {
+        id: ReplyId::random(),
         author: author.into(),
         body: body.into(),
         at: AT + after,
@@ -350,6 +351,115 @@ async fn what_the_editor_saw_is_what_is_written() {
         );
         assert_eq!(numbers, expected);
     }
+}
+
+/// 收回来的自己的批注，经过服务导出去：没改过的照原件藏着，改写过的整条藏着、说一声，编辑新写的看得见。
+#[tokio::test]
+async fn our_own_comments_keep_their_hidden_words_through_the_service() {
+    let (bytes, ledger) = said::returned();
+    for rewritten in [false, true] {
+        let mut book = Book::back(bytes.clone(), AsMarks, &ledger);
+        if rewritten {
+            book.marks[0].body = Some("密语".into());
+        }
+        book.comment(1, "末段", "密语");
+        let library = stock(&book);
+        let to = library.out.join("稿.docx");
+        let mut client = Client::open(options(&library.dir)).await;
+        let any = ExportOptions::default();
+        let found = preview(&mut client, &library, None, any).await.unwrap();
+        assert_eq!(found.lost.len(), usize::from(rewritten));
+        export(&mut client, &library, any, &to).await;
+        client.close().await;
+        let mut wanted = vec!["密语", said::RETURNED[1], said::RETURNED[2]];
+        wanted.push(match rewritten {
+            true => "[密][语]",
+            false => said::RETURNED[0],
+        });
+        let mut all = said::heard(&fs::read(&to).unwrap());
+        all.sort();
+        wanted.sort();
+        assert_eq!(all, wanted);
+    }
+}
+
+/// 预览里两组清单（没有照原样带出去的、跟着没有了的）都不引藏着的字：位置放得准的说有几个，放不准的不引。
+/// 导现稿和导旧版都一样。
+#[tokio::test]
+async fn the_preview_never_quotes_hidden_words() {
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr><w:t>密语</w:t></w:r>";
+    let ranged = format!(
+        "<w:commentRangeStart w:id=\"1\"/>{}<w:commentRangeEnd w:id=\"1\"/>\
+         <w:r><w:commentReference w:id=\"1\"/></w:r>",
+        run("岸上")
+    );
+    let body = [
+        para(&(hidden.to_string() + &run("海上有灯塔。"))),
+        para(&(hidden.to_string() + &run("潮水来了。"))),
+        para(&(ranged + &run("有人点灯。"))),
+        plain("末段。"),
+    ];
+    let comment = format!(
+        "<w:comment w:id=\"1\" w:author=\"甲\" {DATE}>{}</w:comment>",
+        para(&(run("看得见") + hidden))
+    );
+    let file = docx(&body.concat(), &[("comments", &comment)]);
+    // 不留改动的痕迹，圈着的字删光了的批注才跟着没有。
+    let any = ExportOptions {
+        show_edits: false,
+        ..ExportOptions::default()
+    };
+    let silent = |found: &ExportPreview| {
+        let quotes = found.left_out.iter().map(|one| &one.quote);
+        for one in quotes.chain(found.lost.iter().map(|one| &one.body)) {
+            assert!(!one.contains(['密', '语']), "{one}");
+        }
+    };
+    // 两条重叠的建议；选区从藏着的字起头的批注，那一段后来删掉了；作者的批注圈着的字也删光了。
+    let mut book = Book::open(file.clone(), IntoText);
+    book.suggest(0, "语海上有", "海里有");
+    book.suggest(0, "密语海", "江");
+    book.comment(1, "密语潮水", "查一查");
+    book.replace(2, "岸上", "");
+    let library = stock(&book);
+    let paragraph = book.paragraphs[1].id;
+    let gone = vec![EditChange::Remove { paragraph }];
+    library.within(|desk| desk.edit(gone).unwrap());
+    let mut client = Client::open(options(&library.dir)).await;
+    let found = preview(&mut client, &library, None, any).await.unwrap();
+    client.close().await;
+    silent(&found);
+    assert_eq!((found.left_out.len(), found.lost.len()), (2, 1));
+    let quote = |why| {
+        let one = found.left_out.iter().find(|one| one.why == why);
+        &*one.unwrap().quote
+    };
+    let quoted = [quote(LeftOutWhy::AsComment), quote(LeftOutWhy::NoPlace)];
+    assert!(quoted[0].contains("个字在原稿里是藏着的"), "{quoted:?}");
+    assert!(quoted[1].contains("没有写出来"), "{quoted:?}");
+    assert_eq!(
+        found.lost[0].body,
+        "看得见（这里有 2 个字在原稿里是藏着的，没有写出来）"
+    );
+
+    // 导旧版：后来批在新加的字和藏着的字上的，那一版里说不清在哪里。
+    let book = Book::open(file, IntoText);
+    let library = stock(&book);
+    let old = library.save_version("初读");
+    let mut client = Client::open(options(&library.dir)).await;
+    client.edit(library.title, "夜里").await;
+    client.close().await;
+    library.comment(book.paragraphs[0].id, 0..4, "何时？");
+    let mut client = Client::open(options(&library.dir)).await;
+    let found = preview(&mut client, &library, Some(old), any)
+        .await
+        .unwrap();
+    client.close().await;
+    silent(&found);
+    for one in &found.left_out {
+        assert!(one.quote.contains("没有写出来"), "{}", one.quote);
+    }
+    assert_eq!(found.left_out.len(), 1);
 }
 
 /// 注号、图、表格、作者的批注和修订，进过一趟书库，导出来还是直接做的那个样子。
@@ -918,16 +1028,11 @@ async fn a_book_that_cannot_go_back_to_its_original_says_why() {
             }),
             ExportFailed::OldReading,
         ),
-        // 别的一版读法读出来的：没有记过是第几版的，和上一版的。
+        // 别的一版读法读出来的：没有记过是第几版的，和早先几版的。早先的不照来源号给批注编号，认不出原件里藏着字的
+        // 是哪一条。
         (
             stock_with(&book, None, |round| {
                 round.info.source.as_mut().unwrap().parser = None;
-            }),
-            ExportFailed::OldReading,
-        ),
-        (
-            stock_with(&book, None, |round| {
-                round.info.source.as_mut().unwrap().parser = Some(PARSER - 1);
             }),
             ExportFailed::OldReading,
         ),
@@ -939,6 +1044,13 @@ async fn a_book_that_cannot_go_back_to_its_original_says_why() {
             ExportFailed::OldReading,
         ),
     ];
+    assert_eq!(PARSER, 4);
+    cases.extend((1..PARSER).map(|parser| {
+        let library = stock_with(&book, None, |round| {
+            round.info.source.as_mut().unwrap().parser = Some(parser);
+        });
+        (library, ExportFailed::OldReading)
+    }));
     let gone = stock(&book);
     fs::remove_dir_all(gone.dir.join("originals")).unwrap();
     cases.push((gone, ExportFailed::OriginalMissing));

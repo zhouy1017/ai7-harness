@@ -7,7 +7,7 @@ use ai7_docx::{
         Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, Which,
         build,
     },
-    import::{self, Exported, HiddenWhy, RevisionChoice},
+    import::{self, Exported, HiddenWhy, RevisionChoice, old_reply, own_mark},
     model::{Anchor as Model, PARSER},
 };
 use ai7_protocol::{
@@ -29,6 +29,8 @@ pub const OFFSET: i32 = 28_800;
 
 pub struct Book {
     pub original: Vec<u8>,
+    /// 这一次收下的来源号。
+    pub source: SourceId,
     pub choice: RevisionChoice,
     pub paragraphs: Vec<Paragraph>,
     pub origins: Vec<Origin>,
@@ -203,6 +205,7 @@ impl Book {
                     .replies
                     .iter()
                     .map(|reply| Reply {
+                        id: old_reply(source, reply.comment),
                         author: reply.author.clone(),
                         body: reply.body.clone(),
                         at: AT - 50,
@@ -219,6 +222,7 @@ impl Book {
             if one.own && !told {
                 mark.body = mark.body.map(coded);
                 (mark.source, mark.imported) = (MarkSource::Editor, None);
+                mark.id = own_mark(source, nth);
             }
             for (reply, from) in mark.replies.iter_mut().zip(&one.replies) {
                 if from.own {
@@ -229,6 +233,7 @@ impl Book {
         }
         Self {
             original,
+            source,
             choice,
             paragraphs,
             origins,
@@ -240,6 +245,7 @@ impl Book {
     pub fn request(&self, options: ExportOptions, at: i64) -> Request<'_> {
         Request {
             original: &self.original,
+            source: self.source,
             parser: PARSER,
             choice: self.choice,
             paragraphs: &self.paragraphs,

@@ -5,7 +5,7 @@ use ai7_docx::{
     import::RevisionChoice::AsMarks,
 };
 use ai7_protocol::{
-    ids::{MarkId, ParagraphId},
+    ids::{MarkId, ParagraphId, ReplyId},
     ops::{
         manuscript::Part,
         marks::{MarkKind, MarkSource, MarkState},
@@ -317,6 +317,7 @@ fn what_an_editor_does_to_an_author_mark_is_no_wrong_number() {
         },
         |book| {
             book.marks[3].replies.push(Reply {
+                id: ReplyId::random(),
                 author: "编辑".into(),
                 body: "核过了".into(),
                 at: AT,
@@ -549,6 +550,7 @@ fn the_import_digest_never_changes() {
         }
     };
     let reply = Reply {
+        id: ReplyId::random(),
         author: String::new(),
         body: "是".into(),
         at: AT,

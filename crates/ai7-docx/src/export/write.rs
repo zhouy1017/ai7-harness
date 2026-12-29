@@ -176,7 +176,7 @@ pub(super) struct Writer<'w, 'a, 'x> {
     /// 收在原件哪一段的段落标记上的，是现稿的哪一段。挪走了的、没有了的没有。
     homes: HashMap<usize, usize>,
     /// 原件的哪一段会并到什么样的几段去，见 [`Self::following`]。
-    joins: HashMap<usize, Rc<Vec<Ground>>>,
+    joins: HashMap<(usize, bool), Rc<Vec<Ground>>>,
     /// 在算不准的表格里动过、写成了藏着的字：原件的哪一段（新写的照它挨着的），几个。
     pub doubts: BTreeMap<usize, usize>,
     /// 原件的这几段里移来的字，藏着的要写明白：退回移动，放回原处的是这一份。
@@ -596,6 +596,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                 let now = self.homes.get(&paragraph).copied();
                 let now = self.landing(mark, paragraph, now);
                 for one in [self.sight.ground(paragraph, None, true), now] {
+                    let one = one.placeless();
                     if !all.contains(&one) {
                         all.push(one);
                     }
@@ -862,7 +863,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let first = || self.book.units[region.units.start].paragraphs.start;
             let like = before.unwrap_or_else(first);
             let here = self.sight.ground(like, None, true);
-            line.grounds = Some(Grounds::new(here, &[], Some(like)));
+            line.grounds = Some(Grounds::new(here, [&[], &[]], Some(like)));
             line.along = items.len();
             let rest = end..items.len();
             self.fill(
@@ -1470,6 +1471,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let mut out = Vec::with_capacity(lines.len());
         // 后面的几段，到最近的、段落标记还在的那一段为止。
         let mut after: Option<Vec<Ground>> = None;
+        // 接受、退回混着来，段落标记怎么都没了的，能并到的那几段。
+        let mut reach: Option<Vec<Ground>> = None;
         for (&(to, mark), &like) in lines.iter().zip(likes).rev() {
             let here = self.landing(mark, like, current(to));
             let gone = match mark {
@@ -1490,21 +1493,47 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let mut all = match mark {
                 Mark::Own { paragraph, .. } if gone => after
                     .take()
-                    .unwrap_or_else(|| self.following(paragraph).to_vec()),
+                    .unwrap_or_else(|| self.following(paragraph, false).to_vec()),
                 _ => Vec::new(),
             };
-            out.push(Grounds::new(here.clone(), &all, own));
-            if !all.contains(&here) {
-                all.push(here);
+            let added = match mark {
+                Mark::Own {
+                    paragraph, bare, ..
+                } => {
+                    let author = self.book.doc.paragraphs[paragraph].mark.inserted.is_some();
+                    author && self.keeps_mark(paragraph, bare, current(to)).0
+                }
+                Mark::New(_) => self.book.track,
+            };
+            let mut far = match mark {
+                _ if !gone && !added => Vec::new(),
+                Mark::Own { paragraph, .. } => reach
+                    .take()
+                    .unwrap_or_else(|| self.following(paragraph, true).to_vec()),
+                Mark::New(_) => reach.take().unwrap_or_default(),
+            };
+            // 跟着段落标记一起删掉的字不看接受以后；它自己是新敲的，光把它退回去，那几个字也到后面去。
+            let back: Vec<Ground> = far
+                .iter()
+                .filter(|one| added || !all.contains(one))
+                .cloned()
+                .collect();
+            out.push(Grounds::new(here.clone(), [&all, &back], own));
+            for all in [&mut all, &mut far] {
+                if !all.contains(&here) {
+                    all.push(here.clone());
+                }
             }
             after = Some(all);
+            reach = Some(far);
         }
         out.reverse();
         out
     }
 
-    /// 这一处以外，原件的这一段会并到后面的哪几段去。一格、一条注、整份的最后一段后面没有。
-    fn following(&mut self, paragraph: usize) -> Rc<Vec<Ground>> {
+    /// 这一处以外，原件的这一段会并到后面的哪几段去。一格、一条注、整份的最后一段后面没有。`either`：作者新敲的
+    /// 回车退回了的也算。
+    fn following(&mut self, paragraph: usize, either: bool) -> Rc<Vec<Ground>> {
         let all = &self.book.doc.paragraphs;
         let same = |at: usize| {
             let (one, two) = (&all[at], all.get(at + 1));
@@ -1515,10 +1544,12 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         // 作者整章删掉的，一串段落标记都没有了：从后往前排，排过的记着。
         let mut end = paragraph;
         let known = loop {
-            if !same(end) || end > paragraph && all[end].mark.deleted.is_none() {
+            let mark = &all[end].mark;
+            let stays = mark.deleted.is_none() && (!either || mark.inserted.is_none());
+            if !same(end) || end > paragraph && stays {
                 break Rc::default();
             }
-            if let Some(known) = self.joins.get(&end) {
+            if let Some(known) = self.joins.get(&(end, either)) {
                 break known.clone();
             }
             end += 1;
@@ -1536,7 +1567,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             if !now.contains(&ground) {
                 Rc::make_mut(&mut now).push(ground);
             }
-            self.joins.insert(at, now.clone());
+            self.joins.insert((at, either), now.clone());
         }
         now
     }

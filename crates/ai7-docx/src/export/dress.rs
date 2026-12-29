@@ -16,6 +16,8 @@ use crate::import::{Fix, Ground, HiddenWhy, Sight, Stress, Want};
 pub(super) struct Grounds {
     here: Ground,
     later: Vec<Ground>,
+    /// 新敲的回车退回以后，又会并到的那几段。只管藏着的字：到了那里也得藏着。
+    back: Vec<Ground>,
     /// 收在原件哪一段的段落标记上。别的段来的字是并过来的。
     own: Option<usize>,
     fixes: HashMap<Key, Option<Fix>>,
@@ -42,15 +44,21 @@ pub(super) enum Gone {
 }
 
 impl Grounds {
-    pub(super) fn new(here: Ground, all: &[Ground], own: Option<usize>) -> Self {
-        let mut later: Vec<Ground> = Vec::new();
-        for one in all {
+    pub(super) fn new(here: Ground, all: [&[Ground]; 2], own: Option<usize>) -> Self {
+        let [mut later, mut back]: [Vec<Ground>; 2] = Default::default();
+        for one in all[0] {
             if *one != here && !later.contains(one) {
                 later.push(one.clone());
             }
         }
+        for one in all[1] {
+            if *one != here && !back.contains(one) {
+                back.push(one.clone());
+            }
+        }
         Self {
             later,
+            back,
             here,
             own,
             fixes: HashMap::new(),
@@ -64,7 +72,8 @@ impl Grounds {
     /// 原件第 `own` 段的字在这里是并过来的、换了样式的，或者接受以后还要并走。
     fn moved(&self, sight: &Sight, own: u32) -> bool {
         let same = || sight.ground(own as usize, None, true) == self.here;
-        self.own != Some(own as usize) || !self.later.is_empty() || !same()
+        let stays = self.later.is_empty() && self.back.is_empty();
+        self.own != Some(own as usize) || !stays || !same()
     }
 
     /// 要藏着的字得在字上写明，哪怕算出来本来就藏着：表格样式带着隐藏，动过的字不靠它。
@@ -87,6 +96,7 @@ impl Grounds {
     /// 原件第 `own` 段的字写在这里，不用问就知道看着一样。
     pub(super) fn still(&self, sight: &Sight, own: u32) -> bool {
         self.later.is_empty()
+            && self.back.is_empty()
             && sight.ground(own as usize, None, true) == self.here
             && !self.plainly(sight, own)
     }
@@ -103,15 +113,19 @@ impl Grounds {
         homes: Option<&[Ground]>,
     ) -> Option<Fix> {
         let fix = self.stay(sight, look, own, gone);
-        let Some(homes) = homes else { return fix };
-        // 移来的：退回移动，这一份放回原处去，原处和它后面是什么样的段都要藏着。
+        if homes.is_none() && self.back.is_empty() {
+            return fix;
+        }
+        // 移来的：退回移动，这一份放回原处去，原处和它后面是什么样的段都要藏着。新敲的回车退回以后并过去的也是。
+        let homes = homes.unwrap_or_default();
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
         let origin = sight.ground(own.0 as usize, None, true);
         let veil = sight.sees(&origin, &find);
         if veil.is_none() {
             return fix;
         }
-        let far: Vec<&Ground> = homes.iter().chain(&self.later).chain([&origin]).collect();
+        let far = homes.iter().chain(&self.later).chain(&self.back);
+        let far: Vec<&Ground> = far.chain([&origin]).collect();
         let want = Want {
             veil,
             stress: Stress::default(),
@@ -199,7 +213,7 @@ impl Grounds {
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
         let key = (look.map(|one| one.start), own, Which::Fresh(want));
         let plainly = self.all().any(Ground::shaded);
-        let (here, later) = (&self.here, &self.later);
+        let (here, later, back) = (&self.here, &self.later, &self.back);
         let fix = self.fixes.entry(key).or_insert_with(|| {
             let origin = sight.ground(own as usize, None, true);
             let others: Vec<&Ground> = later.iter().collect();
@@ -208,7 +222,24 @@ impl Grounds {
                 stress: sight.stress(&origin, &find),
                 plainly,
             };
-            sight.fix(here, &others, &find, want)
+            let fix = sight.fix(here, &others, &find, want);
+            if want.veil.is_none() || back.is_empty() {
+                return fix;
+            }
+            // 粗体、斜体不跟着到那里去。
+            let (bold, italic) = fix.map_or((None, None), |one| (one.bold, one.italic));
+            let others: Vec<&Ground> = later.iter().chain(back).collect();
+            let want = Want {
+                stress: Stress::default(),
+                plainly: plainly || want.veil == Some(HiddenWhy::Hidden),
+                ..want
+            };
+            let fix = Fix {
+                bold,
+                italic,
+                ..sight.fix(here, &others, &find, want).unwrap_or_default()
+            };
+            (fix != Fix::default()).then_some(fix)
         });
         fix.clone()
     }
@@ -348,15 +379,25 @@ fn turn(name: &str) -> usize {
     found.unwrap_or(ORDER.len() - 2)
 }
 
-/// 照 `look` 写的格式，`fix` 里的几样另写。
-pub(super) fn dressed(
-    part: &Part,
-    look: Option<&El>,
-    records: bool,
-    fix: &Fix,
-    prefix: &str,
-) -> String {
-    let mut own: Vec<(&str, String)> = Vec::new();
+/// 批注里没有写样式的一段，字要写什么格式才看得见。本来就看得见的不用写。
+pub(super) fn shown(sight: &Sight) -> String {
+    let want = Want {
+        veil: None,
+        stress: Stress::default(),
+        plainly: false,
+    };
+    let fix = sight.fix(&sight.plain(), &[], &|_, _| None, want);
+    let own = fix.map(|fix| written(&fix, "w:"));
+    let own = own.iter().flatten().map(|one| &*one.1).collect::<String>();
+    match own.is_empty() {
+        true => own,
+        false => format!("<w:rPr>{own}</w:rPr>"),
+    }
+}
+
+/// `fix` 里的几样，照在格式里的先后。
+fn written(fix: &Fix, prefix: &str) -> Vec<(&'static str, String)> {
+    let mut own: Vec<(&'static str, String)> = Vec::new();
     for (name, value) in [
         ("w:b", fix.bold),
         ("w:i", fix.italic),
@@ -382,6 +423,18 @@ pub(super) fn dressed(
         );
         own.push(("w:shd", xml));
     }
+    own
+}
+
+/// 照 `look` 写的格式，`fix` 里的几样另写。
+pub(super) fn dressed(
+    part: &Part,
+    look: Option<&El>,
+    records: bool,
+    fix: &Fix,
+    prefix: &str,
+) -> String {
+    let own = written(fix, prefix);
     let replaced = |one: &El| {
         // 荧光笔的颜色盖过底色。
         let bright = one.name == "w:highlight" && fix.fill.is_some();

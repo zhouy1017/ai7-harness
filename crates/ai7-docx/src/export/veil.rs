@@ -91,6 +91,10 @@ impl Veils {
         Self(each.collect())
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// 第几段的第几个字。
     pub(super) fn at(&self, paragraph: usize, nth: usize) -> Veil {
         let mine = self.0.get(&paragraph);

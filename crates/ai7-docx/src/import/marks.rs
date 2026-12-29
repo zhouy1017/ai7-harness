@@ -450,7 +450,7 @@ fn comments(document: &Document, laid: &[Laid]) -> Vec<Note> {
 }
 
 /// 每条批注归到最上面那一条。绕成圈的停在圈里。走过的记下来，长长的回复链只走一遍。
-fn tops(document: &Document) -> Vec<usize> {
+pub(super) fn tops(document: &Document) -> Vec<usize> {
     let count = document.comments.len();
     let mut tops: Vec<Option<usize>> = vec![None; count];
     let mut walking = vec![false; count];

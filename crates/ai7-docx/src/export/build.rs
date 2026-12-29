@@ -8,6 +8,7 @@ use super::{
     claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
+    dress,
     flatten::{self, How},
     leaves::{Kind, Leaves, is_deletion, is_insertion},
     marks::{Marks, Pointed, unit_with},
@@ -370,7 +371,8 @@ fn build_with(
 
     // 什么也不带的净稿，不留批注的部件，也不写导出号。
     let bare = !options.show_edits && !options.suggestions && !options.comments && !options.notes;
-    comments(&mut package, &main, doc, &marks, bare)?;
+    let shown = dress::shown(preview.sight());
+    comments(&mut package, &main, doc, &marks, (shown, bare))?;
     package.number((!bare).then_some(&*marks.number))?;
     let bytes = after(package.finish()?);
     go_on(cancelled)?;
@@ -403,6 +405,7 @@ fn build_with(
         suggestions: count(marks.suggested.len()),
         comments: count(marks.comments.len()),
         edits,
+        unsaid: said::unsaid(&book, &marks.left_out),
         left_out: marks.left_out,
         lost: marks.lost,
         ledger,
@@ -864,7 +867,7 @@ fn comments(
     main: &str,
     doc: &Document,
     marks: &Marks<'_>,
-    bare: bool,
+    (shown, bare): (String, bool),
 ) -> Result<(), Failed> {
     let idle = marks.comments.is_empty() && marks.dropped.is_empty() && marks.done.is_empty();
     if idle && !bare {
@@ -901,6 +904,7 @@ fn comments(
     let dropped = marks.dropped.iter();
     let what = package::Comments {
         new: &marks.comments,
+        shown,
         dropped: dropped.map(|&at| doc.comments[at].id.clone()).collect(),
         done: marks
             .done
@@ -975,9 +979,9 @@ fn verify(
     let seen = texts.seen(styles.as_ref());
     check::check(book, marks, original, (document, &seen), &elements, told)?;
     // 批注里藏着的字，写出去、引出来都不能露。
-    if book.said.iter().any(|one| one.contains(&true)) {
+    if !marks.comments.is_empty() || !marks.told.is_empty() {
         let (old, new) = (remarks(book.request.original)?, remarks(bytes)?);
-        said::sound(book, marks, &old, &new)?;
+        said::sound(marks, book, &old, &new)?;
     }
     Ok(document
         .comments
@@ -991,7 +995,7 @@ mod tests {
     use std::io::{Cursor, Read as _, Write as _};
 
     use ai7_protocol::{
-        ids::{MarkId, ParagraphId},
+        ids::{MarkId, ParagraphId, ReplyId, SourceId},
         ops::{
             import::RevisionChoice::{self, AsMarks, IntoText},
             marks::{MarkKind, MarkSource, MarkState},
@@ -1007,6 +1011,10 @@ mod tests {
 
     const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
     const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PLAIN: ExportOptions = ExportOptions {
+        show_edits: false,
+        ..SHOWN
+    };
     const SHOWN: ExportOptions = ExportOptions {
         suggestions: true,
         comments: true,
@@ -1034,6 +1042,10 @@ mod tests {
 
     /// 正文里的一处换成别的，别的部件不动。
     fn tampered(bytes: &[u8], old: &str, new: &str) -> Vec<u8> {
+        tampered_in(bytes, "word/document.xml", old, new)
+    }
+
+    fn tampered_in(bytes: &[u8], part: &str, old: &str, new: &str) -> Vec<u8> {
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut files = Vec::new();
         for at in 0..zip.len() {
@@ -1041,7 +1053,7 @@ mod tests {
             let name = file.name().unwrap().into_owned();
             let mut content = String::new();
             file.read_to_string(&mut content).unwrap();
-            if name == "word/document.xml" {
+            if name == part {
                 assert_eq!(content.matches(old).count(), 1, "{old}：{content}");
                 content = content.replace(old, new);
             }
@@ -1201,6 +1213,7 @@ mod tests {
         fn request(&self, options: ExportOptions) -> Request<'_> {
             Request {
                 original: &self.original,
+                source: SourceId::random(),
                 parser: PARSER,
                 choice: self.choice,
                 paragraphs: &self.paragraphs,
@@ -1370,25 +1383,41 @@ mod tests {
 
     /// 有一条七号批注的一份。
     fn remarked(body: &str) -> Vec<u8> {
-        let rel = |id: &str, kind: &str, to: &str| {
+        remarked_with(body, "", &word("", "对吗？"))
+    }
+
+    /// 带格式的一截字。
+    fn word(look: &str, text: &str) -> String {
+        format!("<w:r>{look}<w:t>{text}</w:t></w:r>")
+    }
+
+    fn remarked_with(body: &str, styles: &str, said: &str) -> Vec<u8> {
+        let rels = |all: &[(&str, &str)]| {
+            let all = all.iter().map(|(kind, to)| {
+                format!("<Relationship Id=\"{kind}\" Type=\"{OFFICE}/{kind}\" Target=\"{to}\"/>")
+            });
             format!(
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-                 <Relationship Id=\"{id}\" Type=\"{OFFICE}/{kind}\" Target=\"{to}\"/></Relationships>"
+                 {}</Relationships>",
+                all.collect::<String>()
             )
         };
         let types =
             "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>";
-        let said = "<w:comment w:id=\"7\" w:author=\"甲\"><w:p><w:r><w:t>对吗？</w:t></w:r></w:p>\
-                    </w:comment>";
+        let said = format!("<w:comment w:id=\"7\" w:author=\"甲\"><w:p>{said}</w:p></w:comment>");
         pack(&[
             ("[Content_Types].xml", types.to_string()),
             (
                 "_rels/.rels",
-                rel("r1", "officeDocument", "word/document.xml"),
+                rels(&[("officeDocument", "word/document.xml")]),
             ),
             (
                 "word/_rels/document.xml.rels",
-                rel("r2", "comments", "comments.xml"),
+                rels(&[("comments", "comments.xml"), ("styles", "styles.xml")]),
+            ),
+            (
+                "word/styles.xml",
+                format!("<w:styles {W}>{styles}</w:styles>"),
             ),
             (
                 "word/comments.xml",
@@ -1578,6 +1607,148 @@ mod tests {
         }
     }
 
+    const START: &str = "<w:commentRangeStart w:id=\"7\"/>";
+    const END: &str = "<w:commentRangeEnd w:id=\"7\"/>";
+    const POINT: &str = "<w:r><w:commentReference w:id=\"7\"/></w:r>";
+
+    /// 并入正文的稿子，原件里成套的批注，写出去的少了起点、少了终点、三样全没了，都不交；圈着的字换掉中间一个，
+    /// 两头的还在，范围缩成一个点、少圈一头，也不交；没有圈着的字圈进来，也不交。
+    #[test]
+    fn an_old_comment_never_loses_its_marks() {
+        let body = format!(
+            "<w:p>{}{START}{}{END}{POINT}{}</w:p>",
+            word("", "前面"),
+            word("", "甲乙丙丁"),
+            word("", "后面。")
+        );
+        let mut book = open_with(remarked(&body), IntoText);
+        let id = book.paragraphs[0].id;
+        for text in [
+            "前面甲乙丙丁后面。",
+            "前面甲新丙丁后面。",
+            "新前面甲丁后面。",
+        ] {
+            book.paragraphs[0].text = text.into();
+            let built = build(&book.request(SHOWN), &|| false).unwrap();
+            let body = body_of(&built.bytes);
+            let at = |tag: &str| body.find(tag).unwrap();
+            let (from, to) = (at(START), at(END));
+            let whole = &body[from..to + END.len() + POINT.len()];
+            let held = &body[from + START.len()..to];
+            let edited = held.matches("<w:ins ").count() + held.matches("<w:del ").count();
+            assert_eq!(edited > 0, text != "前面甲乙丙丁后面。", "{held}");
+            let mut wrong = vec![
+                format!("{held}{END}{POINT}"),
+                format!("{START}{held}{POINT}"),
+                format!("{START}{held}{END}"),
+                held.to_string(),
+                format!("{START}{END}{POINT}{held}"),
+                format!("{held}{START}{END}{POINT}"),
+            ];
+            if edited > 0 {
+                // 只圈着头一截、只圈着末一截。
+                let first = held.find("</w:r>").unwrap() + "</w:r>".len();
+                let last = held.rfind("<w:r>").unwrap();
+                wrong.push(format!(
+                    "{START}{}{END}{POINT}{}",
+                    &held[..first],
+                    &held[first..]
+                ));
+                wrong.push(format!(
+                    "{}{START}{}{END}{POINT}",
+                    &held[..last],
+                    &held[last..]
+                ));
+            }
+            for (nth, new) in wrong.into_iter().enumerate() {
+                let one = blocked(book.broken(SHOWN, |_| (whole.to_string(), new)));
+                assert_eq!(
+                    (one.why, one.paragraph),
+                    (BlockedWhy::Comments, Some(id)),
+                    "{text} {nth}"
+                );
+            }
+            // 前面、后面没有圈着的字，圈进来了。
+            let open = body[..from].rfind("<w:p>").unwrap() + "<w:p>".len();
+            let close = from + body[from..].find("</w:p>").unwrap();
+            let (before, after) = (&body[open..from], &body[from + whole.len()..close]);
+            for new in [
+                format!("{START}{before}{held}{END}{POINT}{after}"),
+                format!("{before}{START}{held}{after}{END}{POINT}"),
+            ] {
+                let line = body[open..close].to_string();
+                let one = blocked(book.broken(SHOWN, |_| (line, new)));
+                assert_eq!(one.why, BlockedWhy::Comments, "{text}");
+            }
+        }
+    }
+
+    /// 原件自己就缺一头的、起止写在段落之间的，照旧导得出；圈着的字删光了，批注跟着没了，也导得出、说一声。
+    #[test]
+    fn a_comment_that_was_never_whole_does_not_stop_the_book() {
+        let (before, held, after) = (word("", "前面"), word("", "甲乙"), word("", "后面。"));
+        let whole = format!("<w:p>{before}{START}{held}{END}{POINT}{after}</w:p>");
+        let bodies = [
+            whole.replace(START, ""),
+            whole.replace(END, ""),
+            whole.replace(START, "").replace(END, ""),
+            whole.replace(POINT, ""),
+            format!("{START}<w:p>{before}{held}</w:p>{END}<w:p>{POINT}{after}</w:p>"),
+        ];
+        for body in bodies {
+            for text in ["前面甲乙", "前面甲新乙", "前面"] {
+                let mut book = open_with(remarked(&body), IntoText);
+                let one = &mut book.paragraphs[0];
+                one.text = one.text.replace("前面甲乙", text);
+                let built = build(&book.request(SHOWN), &|| false).map(|one| one.number);
+                assert!(built.is_ok(), "{built:?} {text} {body}");
+            }
+        }
+        let mut book = open_with(remarked(&whole), IntoText);
+        book.paragraphs[0].text = "前面后面。".into();
+        let built = build(&book.request(PLAIN), &|| false).unwrap();
+        assert!(!body_of(&built.bytes).contains("w:comment"));
+        assert_eq!(built.lost.len(), 1);
+    }
+
+    /// 样式默认就藏字的稿子：看得见的字没有写明“不隐藏”，不管原件的批注里有没有藏着的字，都不交。
+    #[test]
+    fn a_new_comment_nobody_could_see_is_never_handed_over() {
+        let style = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"a\"><w:rPr><w:vanish/>\
+                     </w:rPr></w:style>";
+        let clear = "<w:rPr><w:vanish w:val=\"0\"/></w:rPr>";
+        let body = format!(
+            "<w:p>{START}{}{END}{POINT}{}</w:p>",
+            word(clear, "前面"),
+            word(clear, "后面。")
+        );
+        for old in [false, true] {
+            // 原件的批注里有没有藏着的字。
+            let said = word(if old { "" } else { clear }, "对吗？");
+            let mut book = open_with(remarked_with(&body, style, &said), AsMarks);
+            let at = book.paragraphs[0].id;
+            let mut mark = comment(at, 2, 4, "新写的");
+            mark.replies.push(Reply {
+                id: ReplyId::random(),
+                author: "编辑".into(),
+                body: "新回的".into(),
+                at: 1_798_156_800,
+            });
+            book.marks.push(mark);
+            let request = book.request(SHOWN);
+            assert!(build(&request, &|| false).is_ok());
+            // 正文、回复、短号，哪一个看不见都不行。
+            for text in ["新写的〔1〕", "新回的〔2〕"] {
+                let shown = format!("<w:r>{clear}<w:t xml:space=\"preserve\">{text}");
+                let hidden = shown.replace(clear, "");
+                let broken =
+                    |bytes: Vec<u8>| tampered_in(&bytes, "word/comments.xml", &shown, &hidden);
+                let failed = build_with(&request, &|| false, broken).map(|one| one.number);
+                assert!(matches!(failed, Err(Failed::Refused { .. })), "{failed:?}");
+            }
+        }
+    }
+
     /// 批注的记号少了一半：说清是哪一条标记、在哪一段，不只说一句“不成一套”。
     #[test]
     fn a_torn_comment_says_which_mark_it_is() {
@@ -1586,6 +1757,7 @@ mod tests {
         book.marks.push(comment(last, 0, 2, "怎么散的？"));
         for mark in &mut book.marks[..2] {
             mark.replies.push(Reply {
+                id: ReplyId::random(),
                 author: "编辑".into(),
                 body: "照原稿。".into(),
                 at: 1_798_156_800,

@@ -90,7 +90,7 @@ pub fn stock_with(book: &Book, doc: Option<&[u8]>, change: impl FnOnce(&mut NewR
     };
     let hash = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
     let mut source = Source {
-        id: SourceId::random(),
+        id: book.source,
         original: hash(doc.unwrap_or(&book.original)),
         converted: doc.map(|_| hash(&book.original)),
         name: if doc.is_some() { "稿.doc" } else { "稿.docx" }.into(),
@@ -252,7 +252,7 @@ fn marks(book: &Book, round: RoundId) -> Marks {
         }
         for reply in &one.replies {
             out.changes.push(MarkChange::Reply(Reply {
-                id: ReplyId::random().to_string(),
+                id: reply.id.to_string(),
                 mark: one.id,
                 author: reply.author.clone(),
                 body: reply.body.clone(),
@@ -493,8 +493,12 @@ impl Desk {
 
     /// 编辑加几条标记。给了 `bundle` 的是跨段的一条批注。
     pub fn add(&self, marks: Vec<wire::NewMark>, bundle: Option<BundleId>) {
+        self.try_add(marks, bundle).unwrap();
+    }
+
+    pub fn try_add(&self, marks: Vec<wire::NewMark>, bundle: Option<BundleId>) -> Done<()> {
         let manuscript = self.manuscript;
-        let add = self.write(move |write| {
+        self.write(move |write| {
             let asked = wire::AddMarks {
                 manuscript,
                 text: version(write, None, Area::Text)?,
@@ -503,8 +507,7 @@ impl Desk {
                 marks: marks.clone(),
             };
             ai7_marks::editor::add(write, &asked)
-        });
-        add.unwrap();
+        })
     }
 
     /// 模型审出的几处要一起改的建议，编成一组。
@@ -657,6 +660,7 @@ impl Desk {
                 .items
                 .into_iter()
                 .map(|one| ai7_docx::export::Reply {
+                    id: one.id.parse().unwrap(),
                     author: one.author,
                     body: one.body,
                     at: one.at.unwrap_or(mark.created_at),
@@ -715,6 +719,7 @@ impl Desk {
             });
         Book {
             original: like.original.clone(),
+            source: like.source,
             choice: like.choice,
             paragraphs: paragraphs.collect(),
             origins: like.origins.clone(),

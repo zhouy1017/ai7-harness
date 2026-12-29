@@ -21,8 +21,9 @@ pub(super) struct Spot {
     /// 段落自己写的底色，和所在格子的底色。
     pub fill: Option<String>,
     pub cell: Option<String>,
-    /// 所在的表格带来的隐藏。
+    /// 所在的表格带来的隐藏，和是第几个格子。
     pub shade: Shade,
+    pub place: u32,
 }
 
 pub(crate) struct Sight {
@@ -30,7 +31,7 @@ pub(crate) struct Sight {
     /// 和 [`Document::paragraphs`](crate::model::Document::paragraphs) 一一对应。
     pub(super) spots: Vec<Spot>,
     /// 每条批注里的每个字藏不藏，和 [`Document::comments`](crate::model::Document::comments) 一一对应。
-    pub(super) said: Vec<Vec<bool>>,
+    pub(super) said: Vec<Vec<Option<HiddenWhy>>>,
 }
 
 /// 一段里大家共用的：段落样式给字的格式，和段落的底色。
@@ -41,6 +42,8 @@ pub(crate) struct Ground {
     /// 段落样式写坏了，当藏着。
     veiled: bool,
     shade: Shade,
+    /// 在算不准的表格里，是哪一格：换一格，藏不藏就可能不一样。
+    place: Option<u32>,
 }
 
 /// 字的格式里要另写的几样。
@@ -98,6 +101,14 @@ impl Ground {
         self.shade.doubtful
     }
 
+    /// 只看样子，不管是哪一格。
+    pub(crate) fn placeless(self) -> Self {
+        Self {
+            place: None,
+            ..self
+        }
+    }
+
     fn under(&self, look: &Look) -> String {
         let fill = look.fill.clone().or_else(|| self.around.clone());
         fill.unwrap_or_else(|| PAPER.into())
@@ -135,11 +146,25 @@ impl Sight {
             .styles
             .paragraph(style.unwrap_or(spot.style.as_deref()));
         let around = spot.fill.clone().or(resolved.props.fill);
+        let shade = if cell { spot.shade } else { Shade::default() };
         Ground {
             look: resolved.look,
             around: around.or_else(|| spot.cell.clone().filter(|_| cell)),
             veiled: resolved.veiled,
-            shade: if cell { spot.shade } else { Shade::default() },
+            shade,
+            place: shade.doubtful.then_some(spot.place),
+        }
+    }
+
+    /// 没有写样式、不在表格里的一段。
+    pub(crate) fn plain(&self) -> Ground {
+        let resolved = self.styles.paragraph(None);
+        Ground {
+            look: resolved.look,
+            around: resolved.props.fill,
+            veiled: resolved.veiled,
+            shade: Shade::default(),
+            place: None,
         }
     }
 
@@ -255,7 +280,7 @@ impl Sight {
     }
 
     /// 每条批注里的每个字藏不藏。
-    pub(crate) fn said(&self) -> &[Vec<bool>] {
+    pub(crate) fn said(&self) -> &[Vec<Option<HiddenWhy>>] {
         &self.said
     }
 

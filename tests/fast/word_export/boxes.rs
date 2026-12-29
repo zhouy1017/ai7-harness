@@ -140,6 +140,7 @@ fn only(built: &Built, view: View, at: usize, words: &str) {
 
 fn answer(book: &mut Book, mark: usize, body: &str) {
     book.marks[mark].replies.push(Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: body.into(),
         at: AT,

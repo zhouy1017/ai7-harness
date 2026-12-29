@@ -20,7 +20,7 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, plain},
     reader::{self, View, dressed},
-    veils::{ALL, EDITS, STYLES, check, dress},
+    veils::{ALL, EDITS, SHOWN, STYLES, check, dress, listed_right},
 };
 
 const HIDE: &str = "<w:rPr><w:vanish/></w:rPr>";
@@ -399,11 +399,23 @@ fn words_joining_an_inner_table_that_cannot_be_told_are_told_of() {
         ("Ghost", "Head", Some("可能会露出来"), false),
         ("Head", "Cleared", Some("会露出来"), true),
         ("Head", "Ghost", None, true),
+        // 里外写着一样的样式，也不是同一格，算出来藏不藏各是各的。
+        ("Head", "Head", Some("可能会露出来"), true),
+        // 里面那一格套在内容控件里的也一样。
+        ("Head", "Head 控件", Some("可能会露出来"), true),
     ] {
-        let within = table(inner, &[&plain("里头")]);
+        let (inner, wrapped) = match inner.split_once(' ') {
+            Some((inner, _)) => (inner, true),
+            None => (inner, false),
+        };
+        let mut within = table(inner, &[&plain("里头")]);
+        if wrapped {
+            within = within.replace("<w:tc>", "<w:sdt><w:sdtContent><w:tc>");
+            within = within.replace("</w:tc>", "</w:tc></w:sdtContent></w:sdt>");
+        }
         let cell = torn(1, "", &dress("", "并过")) + &within + &plain("外尾");
         let out = plain("起。") + &table(outer, &[&cell]) + &plain("末。");
-        let book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
+        let mut book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
         let built = check(&book, EDITS).unwrap();
         let all: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
         assert_eq!(all.len(), usize::from(told.is_some()), "{all:?}");
@@ -422,6 +434,11 @@ fn words_joining_an_inner_table_that_cannot_be_told_are_told_of() {
                 "{all:?}"
             );
         }
+        // 改了表外面的一段：并过去会露、说不准的那几个字重写，写明藏着；本来就藏着的不用写。
+        book.replace(0, "起", "启");
+        let built = check(&book, EDITS).unwrap();
+        let written = look(&built, "并过").contains("<w:vanish/>");
+        assert_eq!(written, told.is_some(), "{outer} {inner}");
     }
 }
 
@@ -587,6 +604,27 @@ fn every_word_hidden_where_a_table_cannot_be_told_is_counted() {
         let wanted = format!("这里动过的 {count} 个字");
         assert!(said[0].contains(&wanted), "{inner} {said:?}");
     }
+}
+
+/// 甲格有编辑的建议、换上好几个字，乙格补写了注音底下的隐藏：乙格那条要是没有列，不能拿甲格换上的字来抵。
+#[test]
+fn a_suggestion_in_one_cell_does_not_excuse_another() {
+    let ruby = "<w:r><w:ruby><w:rt><w:r><w:t>yin</w:t></w:r></w:rt>\
+                <w:rubyBase><w:r><w:t>音注</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    let cell = torn(1, "", ruby) + &styled(UNSEEN, &dress("", "密语"));
+    let out = plain("头一段。") + &table("Head", &[&plain("甲格的字"), &cell]) + &plain("末段。");
+    let file = docx(&out, &[("styles", &styles())]);
+    let mut book = Book::open(file, IntoText);
+    book.replace(0, "头", "开");
+    let first = book.find("甲格的字");
+    book.suggest(first, "格的", "换上好几个字");
+    let mut built = check(&book, SHOWN).unwrap();
+    let all = built.lost.len();
+    built
+        .lost
+        .retain(|one| !one.body.contains("这里动过的 2 个字"));
+    assert_eq!(built.lost.len(), all - 1);
+    listed_right(&book, SHOWN, &built).unwrap_err();
 }
 
 /// 带隐藏的表格旁边怎么改，格子里没动的一个字节也不变。

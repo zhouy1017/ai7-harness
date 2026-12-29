@@ -545,8 +545,9 @@ pub struct Dressed {
     /// 段落给的粗体、斜体，和字自己带着的：直接写的，文字样式和段落不一样的。
     pub ground: [bool; 2],
     pub carried: [Option<bool>; 2],
-    /// 表格只在几行几列里藏字，字上又没有写明的：藏不藏说不准。记着段落样式算藏还是不藏，整张表又藏不藏。
-    pub loose: Option<[bool; 2]>,
+    /// 表格只在几行几列里藏字，字上又没有写明的：藏不藏说不准。记着段落样式算藏还是不藏，整张表又藏不藏，
+    /// 是文件里的哪一格：真 Word 里换一格就可能露。
+    pub loose: Option<([bool; 2], *const Node)>,
 }
 
 /// 看着一样就是一样，不管是谁带来的。
@@ -724,14 +725,25 @@ impl Sheet {
 }
 
 /// 在哪样的格子里。
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Around {
     fill: Option<String>,
     /// 表格样式藏不藏字。说不准的当藏着。
     hides: bool,
     unsure: bool,
-    /// 在哪张表里。
-    within: bool,
+    /// 在哪一格里，按元素在内存里的地方认。没有的不在表格里。
+    cell: *const Node,
+}
+
+impl Default for Around {
+    fn default() -> Self {
+        Self {
+            fill: None,
+            hides: false,
+            unsure: false,
+            cell: std::ptr::null(),
+        }
+    }
 }
 
 /// 一层里照先后的段落和表格。
@@ -841,7 +853,8 @@ impl Sheet {
             italic: look.on[2],
             ground: [ground.on[1], ground.on[2]],
             carried: [1, 2].map(carried),
-            loose: (around.unsure && !own(0)).then_some([ground.on[0], around.hides]),
+            loose: (around.unsure && !own(0))
+                .then_some(([ground.on[0], around.hides], around.cell)),
         }
     }
 }
@@ -1161,10 +1174,18 @@ pub fn settled(docx: &[u8]) -> String {
     out
 }
 
+/// 算不准的表格里直接写着隐藏的字，一格一格分开。格子套着格子的，算在最外面那一格。
+#[derive(Default)]
+pub struct Forced {
+    pub cells: Vec<BTreeMap<char, usize>>,
+    /// 全文第几段在哪一格，不在格子里的没有。
+    pub of: Vec<Option<usize>>,
+}
+
 /// 算不准的表格里，直接写着隐藏的字各有几个，删掉的也算。换行和注音的上一行不算。`view`：修订先照这样处置过；没有的，
 /// 是转成标记的稿子：两头配得上的移动，移来的那一份不写。
 /// 字从一张表并进套着的另一张、两张一张算得准一张算不准的，单看文件说不清是谁动的，不给数。
-pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<char, usize>> {
+pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
     type Count = BTreeMap<char, usize>;
     type Skip<'a> = &'a dyn Fn(&Node) -> bool;
     fn letters(element: &Node, hidden: bool, skip: Skip<'_>, out: &mut Count) {
@@ -1192,7 +1213,7 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<
         element: &Node,
         (view, skip): (Option<View>, Skip<'_>),
         (sheet, around): (&Sheet, &Around),
-        (waiting, out): (&mut Count, &mut Count),
+        (waiting, out): (&mut Count, &mut Forced),
         crossed: &mut bool,
     ) {
         let mut all = Vec::new();
@@ -1202,12 +1223,18 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<
         while let Some(one) = all.next() {
             if one.name == "w:tbl" {
                 let (unsure, joined) = (around.unsure, std::mem::take(&mut joined));
+                let outer = around.cell.is_null();
                 cells(one, sheet, around, &mut |cell, around| {
                     *crossed |= joined && around.unsure != unsure;
+                    if outer {
+                        out.cells.push(Count::new());
+                    }
                     walk(cell, (view, skip), (sheet, around), (waiting, out), crossed);
                 });
                 continue;
             }
+            let here = (!around.cell.is_null()).then(|| out.cells.len() - 1);
+            out.of.push(here);
             letters(one, false, skip, waiting);
             let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
             let mut mark = mark.iter().flat_map(|mark| &mark.kids);
@@ -1219,8 +1246,8 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<
                 continue;
             }
             for (letter, count) in std::mem::take(waiting) {
-                if around.unsure {
-                    *out.entry(letter).or_default() += count;
+                if let Some(here) = here.filter(|_| around.unsure) {
+                    *out.cells[here].entry(letter).or_default() += count;
                 }
             }
         }
@@ -1229,7 +1256,7 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<
     let (only, view) = (view, view.or(marked.then_some(View::Reject)));
     let parts = unzip(docx);
     let sheet = sheet(&parts);
-    let (mut out, mut crossed) = (BTreeMap::new(), false);
+    let (mut out, mut crossed) = (Forced::default(), false);
     for name in ["document", "footnotes", "endnotes"] {
         let Some(part) = parts.get(&format!("word/{name}.xml")) else {
             continue;
@@ -1273,14 +1300,13 @@ fn cells<'a>(
         let fill = fill.filter(|one| *one != "auto").map(str::to_uppercase);
         // 表里套的表，照外层那一格的底色，藏不藏只看自己的样式。
         let around = Around {
-            fill: if around.within {
-                around.fill.clone()
-            } else {
-                fill
+            fill: match around.cell.is_null() {
+                true => fill,
+                false => around.fill.clone(),
             },
             hides,
             unsure,
-            within: true,
+            cell,
         };
         each(cell, &around);
     }

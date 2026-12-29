@@ -24,7 +24,7 @@ use ai7_docx::{
     model::{Anchor as Model, PARSER},
 };
 use ai7_protocol::{
-    ids::{ImportId, MarkId, ParagraphId, SourceId},
+    ids::{ImportId, MarkId, ParagraphId, ReplyId, SourceId},
     ops::{
         import::ImportWhat,
         manuscript::{Anchor, Anchored},
@@ -194,6 +194,7 @@ impl Book {
         mark.replies = replies
             .iter()
             .map(|one| Reply {
+                id: ReplyId::random(),
                 author: "样例作者".into(),
                 body: (*one).into(),
                 at: AT - 5,
@@ -223,6 +224,7 @@ impl Book {
     fn export(&self) -> Outcome<Vec<u8>> {
         let request = Request {
             original: &self.original,
+            source: SourceId::random(),
             parser: PARSER,
             choice: RevisionChoice::AsMarks,
             paragraphs: &self.paragraphs,

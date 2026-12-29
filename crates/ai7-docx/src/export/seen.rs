@@ -46,6 +46,8 @@ struct Cell {
 struct Table {
     flips: bool,
     doubtful: bool,
+    /// 算不准的，是第几格：换一格，藏不藏就可能不一样。
+    place: usize,
 }
 
 /// 隐藏、粗体、斜体：几层样式合起来是同一个算法。
@@ -131,6 +133,8 @@ pub(super) struct Seen<'a> {
     table: Option<&'a str>,
     /// 表格里的段落，按它在内存里的地方记。
     cells: HashMap<*const El, Cell>,
+    /// 一共几格，套在里面的表也算。
+    count: usize,
     /// 移动的每一头在叫什么的范围里。两头叫一样的是一处。
     moves: HashMap<*const El, &'a str>,
 }
@@ -163,7 +167,7 @@ impl Backdrop {
 }
 
 impl Setting {
-    /// 在算不准的表格里，从那边来的字原来不在这样的表格里，或者段落样式不一样：字上没有写明的，两处藏不藏
+    /// 在算不准的表格里，从那边来的字原来不在这一格里，或者段落样式不一样：字上没有写明的，两处藏不藏
     /// 可能不一样。
     pub(super) fn parts(&self, other: &Self) -> bool {
         self.table.doubtful && self != other
@@ -311,13 +315,27 @@ impl<'a> Seen<'a> {
                     let shade = one.child("w:tcPr").and_then(|one| one.child("w:shd"));
                     let cell = Cell {
                         fill: colour(shade, "w:fill"),
-                        ..around.clone()
+                        ..self.placed(around)
                     };
+                    self.gather(one, &cell, true);
+                }
+                "w:tc" => {
+                    let cell = self.placed(around);
                     self.gather(one, &cell, true);
                 }
                 _ => self.gather(one, around, within),
             }
         }
+    }
+
+    /// 又一格。
+    fn placed(&mut self, around: &Cell) -> Cell {
+        self.count += 1;
+        let mut cell = around.clone();
+        if cell.table.doubtful {
+            cell.table.place = self.count;
+        }
+        cell
     }
 
     fn table(&self, style: &Layer) -> Table {
@@ -331,6 +349,7 @@ impl<'a> Seen<'a> {
                 || style.parts.1 && whole == Some(true)
                 || written && hidden
                 || style.ring,
+            place: 0,
         }
     }
 
@@ -375,7 +394,9 @@ impl<'a> Seen<'a> {
             own: [bold.1, italic.1],
         };
         let ring = back.layer.ring || named.is_some_and(|one| one.ring);
-        let Table { flips, doubtful } = back.table;
+        let Table {
+            flips, doubtful, ..
+        } = back.table;
         let hidden = match direct.turns[0] {
             Some(own) => own,
             None => ring || doubtful || hidden.1.unwrap_or(hidden.0) != flips,

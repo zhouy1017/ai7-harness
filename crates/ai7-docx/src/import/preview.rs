@@ -1,6 +1,6 @@
 //! 读进来、还没写库的一份稿件：预览、改章节，最后排成要存的样子。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_protocol::{
     ids::ImportId,
@@ -13,7 +13,7 @@ use ai7_text::utf16_len;
 
 use super::{
     ImportRefused, chapters, marks,
-    read::Loaded,
+    read::{Loaded, zero_width},
     sight::Sight,
     split::{slice, split},
 };
@@ -299,6 +299,7 @@ impl Preview {
                 notes.entry(key).or_default().push(at);
             }
         }
+        let mut remarks = self.hidden_in_comments();
         // 一条注引了多少次都只看一次，挂在头一处。
         let mut seen = HashSet::new();
         for (at, laid) in self.body.iter().enumerate() {
@@ -322,6 +323,7 @@ impl Preview {
                     }
                 }
             }
+            hidden.extend(remarks.remove(&at).into_iter().flatten());
             let mut add = |kind, excerpt| {
                 found.push(ImportIssue {
                     paragraph: at as u32,
@@ -361,6 +363,67 @@ impl Preview {
             };
             (one.paragraph, order)
         });
+        found
+    }
+
+    /// 批注和回复里藏着的几处，各挂在圈着的那一段上：圈着几段的挂在头一段，注里的挂在引着它的那一段，哪里都没提到
+    /// 的挂在开头。开头写明是批注里的还是回复里的。
+    fn hidden_in_comments(&self) -> BTreeMap<usize, Vec<(HiddenWhy, String)>> {
+        let comments = &self.document.comments;
+        let mut found: BTreeMap<usize, Vec<(HiddenWhy, String)>> = BTreeMap::new();
+        if self.body.is_empty() {
+            return found;
+        }
+        let mut places: Vec<Option<usize>> = vec![None; comments.len()];
+        let mut notes: HashMap<(u8, &str), usize> = HashMap::new();
+        for (at, laid) in self.body.iter().enumerate() {
+            for (_, anchor) in &laid.anchors {
+                match anchor {
+                    Anchor::CommentStart(one) | Anchor::CommentPoint(one) => {
+                        places[*one].get_or_insert(at);
+                    }
+                    Anchor::Note { part, id } => {
+                        notes.entry((*part as u8, id)).or_insert(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for paragraph in &self.document.paragraphs {
+            let note = paragraph.note.as_deref();
+            let note = note.and_then(|id| notes.get(&(paragraph.part as u8, id)));
+            for inline in paragraph.content.iter().filter(|_| note.is_some()) {
+                if let Inline::Anchor(Anchor::CommentStart(one) | Anchor::CommentPoint(one)) =
+                    inline
+                {
+                    places[*one] = places[*one].or(note.copied());
+                }
+            }
+        }
+        let tops = marks::tops(&self.document);
+        for (nth, (comment, veils)) in comments.iter().zip(self.sight.said()).enumerate() {
+            let whose = match comment.parent {
+                Some(_) => "回复里：",
+                None => "批注里：",
+            };
+            let letters: Vec<_> = comment.text.chars().zip(veils.iter().copied()).collect();
+            let mut hidden: Vec<(HiddenWhy, String)> = Vec::new();
+            for part in letters.chunk_by(|one, two| one.1 == two.1) {
+                let words: String = part.iter().map(|one| one.0).collect();
+                if let Some(why) = part[0].1.filter(|_| !words.trim().is_empty()) {
+                    hidden.push((why, unseen(why, &words)));
+                }
+            }
+            if zero_width(&comment.text, None, None) {
+                let why = HiddenWhy::ZeroWidth;
+                hidden.push((why, unseen(why, &comment.text)));
+            }
+            // 回复自己没有写圈着哪里的，照它回的那一条。
+            let place = places[nth].or(places[tops[nth]]);
+            let hidden = hidden.into_iter();
+            let hidden = hidden.map(|(why, words)| (why, format!("{whose}{words}")));
+            found.entry(place.unwrap_or(0)).or_default().extend(hidden);
+        }
         found
     }
 

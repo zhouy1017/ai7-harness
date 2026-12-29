@@ -434,6 +434,7 @@ fn mark(book: &mut Book, dice: &mut Dice) {
             0 | 1 => one.state = MarkState::Rejected,
             2 => one.state = MarkState::Resolved,
             3 => one.replies.push(Reply {
+                id: ai7_protocol::ids::ReplyId::random(),
                 author: String::new(),
                 body: "知道了。".into(),
                 at: AT,

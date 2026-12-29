@@ -32,9 +32,10 @@ pub use ai7_protocol::{
         manuscript::{ImageType, NotShownWhy as ImageNotShown, OriginalImage, Part},
     },
 };
+pub(crate) use combine::composed;
 pub use image::image;
 pub use marks::{Annotation, Concealed, Manuscript, Opening, Reply, Suggestion};
-pub use own::{Exported, without_code};
+pub use own::{Exported, old_reply, own_mark, without_code};
 pub use preview::{NoSuchParagraph, Preview};
 pub(crate) use sight::{Fix, Ground, Sight, Stress, Want};
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    ids::ParagraphId,
+    ids::{MarkId, ParagraphId, ReplyId},
     ops::{
         import::RevisionChoice,
         manuscript::{Anchored, Part},
@@ -24,11 +24,11 @@ use super::{
     leaves::{End, Kind, Leaves, Reading, Role, Tok, kept, model_key},
     pair::{self, Anchors, Now, Olds},
     plan::{self, Ed, Fresh, Item, New, Old, What},
-    veil::{Veils, alike},
+    veil::{Veil, Veils, alike},
     xml::El,
 };
 use crate::{
-    import::Manuscript,
+    import::{Manuscript, old_reply, own_mark},
     model::{Anchor, Document, Inline, Laid, Revised, RevisionKind, View},
 };
 
@@ -38,7 +38,7 @@ pub(super) struct Original<'a> {
     pub doc: &'a Document,
     pub base: &'a Manuscript,
     /// 见 [`Sight::said`](crate::import::Sight::said)。
-    pub said: &'a [Vec<bool>],
+    pub said: &'a [Vec<Veil>],
     /// 每个原件段落在部件里的样子，和段落外面有没有套着插入、删除的修订。
     pub elements: &'a [(&'a El, (bool, bool))],
     /// 每个注号和图是不是作者删掉的。
@@ -110,7 +110,7 @@ pub(super) struct Book<'a> {
     pub doc: &'a Document,
     pub base: &'a Manuscript,
     /// 原件每条批注里的每个字藏不藏。
-    pub said: &'a [Vec<bool>],
+    pub said: &'a [Vec<Veil>],
     pub view: View,
     /// 作者的修订是转成建议带进来的。
     pub marked: bool,
@@ -130,6 +130,9 @@ pub(super) struct Book<'a> {
     pub index: HashMap<ParagraphId, usize>,
     /// 每条标记是原件里的第几条建议或者批注，见 [`pair::originals`]。
     pub originals: Vec<Option<usize>>,
+    /// 收回来的自己的批注该是什么号：是 `base` 里的第几条。原件带来的回复：是原件里的第几条批注。
+    pub returned: HashMap<MarkId, usize>,
+    pub answers: HashMap<ReplyId, usize>,
     pub known: Anchors,
     /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
     pub anchors: Vec<Vec<(u32, u32)>>,
@@ -248,9 +251,17 @@ impl<'a> Book<'a> {
         }
 
         let originals = pair::originals(request, base, &index)?;
+        let own = 0..base.comments.len();
+        let returned = own.map(|at| (own_mark(request.source, at), at)).collect();
+        let answers = base.comments.iter().flat_map(|one| &one.replies);
+        let answers = answers
+            .map(|one| (old_reply(request.source, one.comment), one.comment))
+            .collect();
         let mut book = Self {
             request,
             originals,
+            returned,
+            answers,
             doc,
             base,
             said,

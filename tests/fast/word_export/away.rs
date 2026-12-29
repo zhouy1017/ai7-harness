@@ -588,3 +588,165 @@ fn white_words_moved_away_stay_hidden_on_a_dark_ground() {
         }
     }
 }
+
+/// 真 Word 里量过：头一行、头一列才藏字的表格，直接写着隐藏的字从别的格移进去，那边只靠表格样式藏着，退回移动
+/// 就露了。两头不在同一格，就不能当成藏法一样：照抄的要提醒，动过的写明隐藏。
+#[test]
+fn words_moved_between_cells_that_cannot_be_told_are_told_of() {
+    let style = |id: &str, part: &str| {
+        format!(
+            "<w:style w:type=\"table\" w:styleId=\"{id}\"><w:name w:val=\"{id}\"/>\
+             <w:tblStylePr w:type=\"{part}\"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>"
+        )
+    };
+    let styles = STYLES.to_string() + &style("Top", "firstRow") + &style("Left", "firstCol");
+    let table = |style: &str, rows: &[&[&str]]| {
+        let cell = |one: &&str| format!("<w:tc>{one}</w:tc>");
+        let row = |one: &&[&str]| {
+            let cells: String = one.iter().map(cell).collect();
+            format!("<w:tr>{cells}</w:tr>")
+        };
+        let rows: String = rows.iter().map(row).collect();
+        format!(
+            "<w:tbl><w:tblPr><w:tblStyle w:val=\"{style}\"/></w:tblPr>\
+             <w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>{rows}</w:tbl>"
+        )
+    };
+    let from = line("", "", &end("From", "m", &dress(HIDE, "暗号")));
+    let to = line("", "", &end("To", "m", &dress("", "暗号")));
+    let other = to.replace("w:name=\"m\"", "w:name=\"n\"");
+    let both = [&from, &to].map(|one| one.replace("<w:p>", "").replace("</w:p>", ""));
+    let both = both.map(|one| one.replace("<w:pPr></w:pPr>", "")).concat();
+    let far = |style: &str| table(style, &[&[&to]]) + &plain("隔着。") + &table(style, &[&[&from]]);
+    let within = table("Top", &[&[&to]]) + &from;
+    for (body, told) in [
+        (table("Top", &[&[&to], &[&from]]), true),
+        (table("Left", &[&[&to, &from]]), true),
+        (far("Top"), true),
+        (table("Top", &[&[&within]]), true),
+        // 同一格里挪的，藏法没有变。
+        (table("Top", &[&[&para(&both)]]), false),
+        // 两头名字不一样，Word 不当成一处移动：原处的字原样回来，不露。
+        (table("Top", &[&[&other], &[&from]]), false),
+    ] {
+        let body = plain("头一段。") + &body + &plain("末段。");
+        let book = Book::open(docx(&body, &[("styles", &styles)]), IntoText);
+        let built = check(&book, EDITS).unwrap();
+        let all = said(&built);
+        assert_eq!(all.len(), usize::from(told), "{all:?}\n{body}");
+        if !told {
+            continue;
+        }
+        let how = "退回这处移动以后，原来藏着的 2 个字说不定会露出来";
+        assert!(all[0].contains(how), "{all:?}");
+        // 改了表外面的一段：移到的那一份写明隐藏，列出来，不再说会露。
+        let built = &edited(&book, first_line)[1];
+        assert!(self::body(&built.bytes).matches("<w:vanish/>").count() >= 2);
+        let all = said(built);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert!(
+            all[0].contains("这里动过的 2 个字原来藏不藏说不准"),
+            "{all:?}"
+        );
+    }
+}
+
+/// 作者新敲的回车把靠段落样式藏字的一段和后一段隔开：这一段编辑改过、我们重写了，作者把回车退回去，藏着的字并到
+/// 看得见的一段里也还藏着，看得见的照旧。没有改过的照原件抄。
+#[test]
+fn hidden_words_stay_hidden_when_the_author_takes_back_a_paragraph_break() {
+    let who = "w:author=\"作者\" w:date=\"2026-01-01T00:00:00Z\"";
+    let broken = |id: usize, style: &str, words: &str| {
+        format!(
+            "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/><w:rPr><w:ins w:id=\"{id}\" {who}/></w:rPr></w:pPr>{words}</w:p>"
+        )
+    };
+    let shown = "<w:vanish w:val=\"0\"/><w:color w:val=\"000000\"/>";
+    for style in ["Unseen", "White"] {
+        let first = dress("", "密语暗号") + &dress(shown, "明处");
+        // 接连两个回车都是新敲的，也一路并过去。
+        for more in ["", "再一段"] {
+            let middle = match more {
+                "" => String::new(),
+                words => broken(91, style, &dress("", words)),
+            };
+            let body =
+                plain("头一段。") + &broken(90, style, &first) + &middle + &plain("后一段。");
+            let file = docx(&body, &[("styles", STYLES)]);
+            for (old, new) in [("语", "雨"), ("暗", ""), ("号", "号外"), ("", "整段删")] {
+                let mut book = Book::open(file.clone(), IntoText);
+                let at = book.find("密语");
+                match new {
+                    "整段删" => book.remove(at),
+                    new => book.replace(at, old, new),
+                }
+                for options in [EDITS, SHOWN] {
+                    let built = check(&book, options).unwrap();
+                    for view in [View::Accept, View::Reject, View::Back] {
+                        for one in dressed(&built.bytes, view).concat() {
+                            let hidden = "密语雨暗号外".contains(one.letter);
+                            assert!(!hidden || one.sight != '见', "{style} {old} {}", one.letter);
+                            let plain = "明处头后".contains(one.letter);
+                            assert!(!plain || one.sight == '见', "{style} {old} {}", one.letter);
+                        }
+                    }
+                }
+            }
+            let book = Book::open(file, IntoText);
+            let built = check(&book, EDITS).unwrap();
+            let body = |docx: &[u8]| unzip(docx)["word/document.xml"].clone();
+            assert!(body(&built.bytes) == body(&book.original));
+        }
+    }
+}
+
+/// 只退回一个回车、留着编辑打进去的字，藏着的那些到了后一段里也得藏着：直接写在字上，才不靠段落样式。编辑自己
+/// 分的段、后半截又改成标题的也一样。
+#[test]
+fn words_before_a_paragraph_break_carry_their_own_hiding() {
+    let who = "w:author=\"作者\" w:date=\"2026-01-01T00:00:00Z\"";
+    let first = format!(
+        "<w:p><w:pPr>{UNSEEN}<w:rPr><w:ins w:id=\"90\" {who}/></w:rPr></w:pPr>{}</w:p>",
+        dress("", "密语暗号")
+    );
+    let hides = |built: &Built, word: &str| {
+        let body = String::from_utf8(unzip(&built.bytes)["word/document.xml"].clone()).unwrap();
+        let at = body
+            .find(&format!(">{word}<"))
+            .unwrap_or_else(|| panic!("没有 {word}：{body}"));
+        let run = body[..at].rfind("<w:r>").unwrap();
+        assert!(body[run..at].contains("<w:vanish/>"), "{word} {body}");
+    };
+    let file = docx(&(first + &plain("后一段。")), &[("styles", STYLES)]);
+    let mut book = Book::open(file, IntoText);
+    book.replace(0, "语", "语雨");
+    for options in [EDITS, SHOWN] {
+        let built = check(&book, options).unwrap();
+        ["密语", "雨", "暗号"]
+            .iter()
+            .for_each(|one| hides(&built, one));
+    }
+
+    let whole = para(&format!("<w:pPr>{UNSEEN}</w:pPr>{}", dress("", "密语暗号")));
+    let file = docx(&(whole + &plain("后一段。")), &[("styles", STYLES)]);
+    let book = Book::open(file, IntoText);
+    let library = stock(&book);
+    let desk = library.desk();
+    let (paragraph, new) = (book.paragraphs[0].id, ParagraphId::random());
+    let split = EditChange::Split {
+        paragraph,
+        at: 2,
+        new,
+        kept: Half::Front,
+        before_anchors: false,
+    };
+    desk.edit(vec![split]).unwrap();
+    let level = EditChange::Level {
+        paragraph: new,
+        level: 1,
+    };
+    desk.edit(vec![level]).unwrap();
+    let built = check(&desk.book(&book, None), EDITS).unwrap();
+    desk.close();
+    ["密语", "暗号"].iter().for_each(|one| hides(&built, one));
+}

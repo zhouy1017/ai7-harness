@@ -108,6 +108,8 @@ struct Walk {
     cell_fill: Option<String>,
     /// 所在的表格带来的隐藏。
     shade: Shade,
+    /// 在第几个格子里，套在里面的表也一格格数。
+    place: u32,
     fields: Vec<Field>,
     whole_fields: HashSet<usize>,
     /// 落在段落之间的范围起点，挂到下一段开头。
@@ -132,6 +134,8 @@ struct Reader {
     document: Document,
     hints: Vec<Hint>,
     spots: Vec<Spot>,
+    /// 读到第几个格子了。
+    places: u32,
     /// 批注的 `w:id` 是第几条。
     comments: HashMap<String, usize>,
     ranged: HashSet<usize>,
@@ -214,11 +218,14 @@ fn words(element: &Element, out: &mut String) {
     }
 }
 
+/// 一条批注里的字，各怎么藏着。看得见的没有。
+type Veiled = Vec<Option<HiddenWhy>>;
+
 /// 一条批注里的字，和 [`words`] 数的一样，另记着每个字藏不藏。
 struct Said<'s> {
     styles: &'s Styles,
     text: String,
-    veils: Vec<bool>,
+    veils: Veiled,
 }
 
 /// 批注里的字在哪样的段、哪样的表格里。
@@ -231,8 +238,9 @@ struct Among {
 
 impl Said<'_> {
     fn push(&mut self, letter: char, veil: Option<HiddenWhy>) {
-        // 拆开写的字母合成一个，藏不藏照字母。
+        // 拆开写的字母合成一个。字母看得见、声调藏着的（反过来也是）不合，不然藏着的就跟着看得见了。
         let last = self.text.chars().next_back();
+        let last = last.filter(|_| self.veils.last() == Some(&veil));
         if let Some(both) = last.and_then(|last| combine::composed(last, letter)) {
             self.text.pop();
             self.text.push(both);
@@ -241,7 +249,7 @@ impl Said<'_> {
         self.text.push(letter);
         // 空白和底色一样不一样都看不出来。
         let blank = letter.is_whitespace() && veil == Some(HiddenWhy::SameColour);
-        self.veils.push(veil.is_some() && !blank);
+        self.veils.push(veil.filter(|_| !blank));
     }
 
     fn read(&mut self, element: &Element, among: &Among, veil: Option<HiddenWhy>) {
@@ -344,7 +352,7 @@ fn formatted(run_properties: &Element) -> bool {
 
 /// 夹着看不见的字符。表情和复杂文字里连字用的零宽字符不算。
 /// `before`、`after` 是这一截前后紧挨着的字：同一个表情常被拆在几截里。
-fn zero_width(text: &str, mut before: Option<char>, after: Option<char>) -> bool {
+pub(super) fn zero_width(text: &str, mut before: Option<char>, after: Option<char>) -> bool {
     let joins = |one: Option<char>| {
         one.is_some_and(
             |one| matches!(u32::from(one), 0x0600..=0x0DFF | 0x2600..=0x27BF | 0xFE0F | 0x1F000..),
@@ -516,6 +524,7 @@ impl Reader {
             match one.name.as_str() {
                 "w:p" => self.paragraph(walk, one, revised)?,
                 "w:tbl" => self.table(walk, one, revised)?,
+                "w:tc" => self.cell(walk, one, revised)?,
                 "w:sectPr" | "w:pPr" | "w:tblPr" | "w:trPr" | "w:tcPr" | "w:sdtPr"
                 | "w:sdtEndPr" => {}
                 "w:altChunk" => self.find(What::ForeignParts, How::LeftOut),
@@ -538,6 +547,19 @@ impl Reader {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn cell(
+        &mut self,
+        walk: &mut Walk,
+        cell: &Element,
+        revised: Revised,
+    ) -> Result<(), ImportRefused> {
+        self.places += 1;
+        let around = std::mem::replace(&mut walk.place, self.places);
+        self.block(walk, cell, revised)?;
+        walk.place = around;
         Ok(())
     }
 
@@ -621,6 +643,7 @@ impl Reader {
             fill: direct.fill.clone(),
             cell: walk.cell_fill.clone(),
             shade: walk.shade,
+            place: walk.place,
         };
         let mut context = Context {
             paragraph: resolved,
@@ -1165,7 +1188,7 @@ impl Reader {
                     self.loose(walk, marker);
                 }
                 done += 1;
-                self.block(walk, cell, revised)?;
+                self.cell(walk, cell, revised)?;
             }
         }
         for (_, marker) in between {
@@ -1251,7 +1274,7 @@ fn comments(
     rels: &[Rel],
     read: &mut HashSet<String>,
     styles: &Styles,
-) -> Result<(Vec<Comment>, Vec<Vec<bool>>), ImportRefused> {
+) -> Result<(Vec<Comment>, Vec<Veiled>), ImportRefused> {
     let mut part = |package: &mut Package<'_>, kind: &str| {
         let Some(rel) = rels.iter().find(|one| one.kind == kind && !one.external) else {
             return Ok(None);
@@ -1479,6 +1502,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         numbering,
         hints: Vec::new(),
         spots: Vec::new(),
+        places: 0,
         comments: HashMap::new(),
         ranged: HashSet::new(),
         pointed: HashSet::new(),

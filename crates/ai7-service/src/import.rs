@@ -16,7 +16,7 @@ use ai7_docx::{
     export::{self, Which, comment_digest},
     import::{
         Annotation, Concealed, Exported, MAX_FILE_MB, Manuscript, NoSuchParagraph, Preview,
-        Suggestion, without_code,
+        Suggestion, old_reply, own_mark, without_code,
     },
     model::{self, Document, Laid, PARSER},
 };
@@ -39,7 +39,7 @@ use ai7_protocol::{
     },
     ids::{
         BookId, BundleId, ChapterId, DecisionId, ImportId, ManuscriptId, MarkId, ParagraphId,
-        ReplyId, RoundId, SourceId, VersionId,
+        RoundId, SourceId, VersionId,
     },
     message::{Area, PartitionVersion},
     ops::{
@@ -748,6 +748,7 @@ impl Draft {
                 .replies
                 .iter()
                 .map(|reply| export::Reply {
+                    id: old_reply(self.source.id, reply.comment),
                     at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
                     author: reply.author.clone(),
                     body: reply.body.clone(),
@@ -769,6 +770,8 @@ impl Draft {
             mark.body = Some(without_code(&one.body).unwrap_or(&one.body).to_owned());
             mark.source = MarkSource::Editor;
             from = None;
+            // 没有导入编号，编辑改写过，导出时就靠这个号认它是原件里的哪一条。
+            mark.id = own_mark(self.source.id, nth as usize);
         }
         for (reply, read) in mark.replies.iter_mut().zip(&one.replies) {
             if let Some(body) = without_code(&read.body).filter(|_| read.own) {
@@ -780,7 +783,7 @@ impl Draft {
         self.receipt.comments += mark.replies.len() as u32;
         for reply in &mark.replies {
             self.changes.push(MarkChange::Reply(ai7_marks::Reply {
-                id: ReplyId::random().to_string(),
+                id: reply.id.to_string(),
                 mark: id,
                 author: reply.author.clone(),
                 body: reply.body.clone(),

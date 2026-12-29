@@ -353,6 +353,8 @@ impl<'a> Package<'a> {
 /// 批注部件要改的。
 pub(super) struct Comments<'a> {
     pub new: &'a [Comment],
+    /// 新批注里看得见的字要写的格式。
+    pub shown: String,
     pub dropped: HashSet<String>,
     /// 原有批注的号、段号和“已解决”要改成什么。
     pub done: HashMap<String, bool>,
@@ -374,7 +376,8 @@ fn paragraph_ids(element: &El, out: &mut Vec<String>) {
     });
 }
 
-fn comment_xml(comment: &Comment) -> Result<String, Failed> {
+/// `shown`：看得见的字要写什么格式，样式默认就藏字的才要。
+fn comment_xml(comment: &Comment, shown: &str) -> Result<String, Failed> {
     let mut out = format!(
         "<w:comment w:id=\"{}\" w:author=\"{}\"",
         comment.number,
@@ -384,10 +387,10 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
     let _ = write!(
         out,
         " w:date=\"{}\"><w:p w14:paraId=\"{id}\" w14:textId=\"77777777\"><w:r><w:annotationRef/>\
-         </w:r><w:r>",
+         </w:r><w:r>{shown}",
         attribute(&comment.date).map_err(unchecked)?
     );
-    let mut veils = comment.veils.iter().copied().chain(repeat(false));
+    let mut veils = comment.said.veils.iter().copied().chain(repeat(false));
     let mut veiled = false;
     for (nth, line) in comment.text.split('\n').enumerate() {
         if nth > 0 {
@@ -404,9 +407,10 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
             if let Some(&(_, veil)) = part.first().filter(|one| one.1 != veiled) {
                 veiled = veil;
                 out.push_str("</w:r><w:r>");
-                if veiled {
-                    out.push_str("<w:rPr><w:vanish/></w:rPr>");
-                }
+                out.push_str(match veiled {
+                    true => "<w:rPr><w:vanish/></w:rPr>",
+                    false => shown,
+                });
             }
             let words: String = part.iter().map(|one| one.0).collect();
             out.push_str("<w:t xml:space=\"preserve\">");
@@ -522,7 +526,11 @@ pub(super) fn comments(
             .or_else(|| what.paragraphs.get(parent).cloned())
     };
 
-    let body: String = what.new.iter().map(comment_xml).collect::<Result<_, _>>()?;
+    let body: String = what
+        .new
+        .iter()
+        .map(|one| comment_xml(one, &what.shown))
+        .collect::<Result<_, _>>()?;
     let mut extended = String::new();
     let mut ids = String::new();
     for comment in what.new {

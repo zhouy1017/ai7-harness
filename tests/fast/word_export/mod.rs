@@ -20,7 +20,7 @@ pub mod reader;
 mod refusals;
 pub mod returned;
 mod round_trip;
-mod said;
+pub mod said;
 mod stuck;
 mod tables;
 mod thrice;

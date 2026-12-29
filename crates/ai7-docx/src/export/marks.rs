@@ -18,12 +18,12 @@ use super::{
     leaves::{Kind, Leaves, Role, comment_mark, is_deletion, is_insertion},
     pair,
     plan::{At, Ed, Item, Sg, What, characters},
-    said,
+    said::{self, Said},
     veil::{Veil, letters, veil},
     xml::{El, writable},
 };
 use crate::{
-    import::{self, Annotation, without_code},
+    import::Annotation,
     model::{self, Document, Inline, RevisionKind},
 };
 
@@ -49,9 +49,7 @@ pub(super) struct Comment {
     pub signer: String,
     pub date: String,
     pub text: String,
-    /// 每个字藏不藏，和照着看的是原件里的哪几条。后面的都看得见。
-    pub veils: Vec<bool>,
-    pub sources: Vec<usize>,
+    pub said: Said,
     pub resolved: bool,
 }
 
@@ -217,6 +215,8 @@ pub(super) struct Marks<'a> {
     pub ledger: Vec<Entry>,
     pub left_out: Vec<(MarkId, LeftOut)>,
     pub lost: Vec<Lost>,
+    /// 引给编辑看的原件批注：第几条，引了什么。
+    pub told: Vec<(usize, String)>,
     pub number: String,
 }
 
@@ -556,6 +556,7 @@ impl<'a> Marks<'a> {
             ledger: Vec::new(),
             left_out: Vec::new(),
             lost: Vec::new(),
+            told: Vec::new(),
             number: export_number(request),
         };
         if !doc.comments.is_empty() {
@@ -728,7 +729,7 @@ impl<'a> Marks<'a> {
             all.sort_by_key(|one| one.0);
             let (at, _, first) = all[0];
             let note = &base.comments[at];
-            let said = !new_replies(first, note).is_empty();
+            let said = !new_replies(book, first).is_empty();
             let resolved = first.state == MarkState::Resolved;
             let changed = resolved != doc.comments[comment].resolved;
             // 在文本框里的跟着框走，挂着的那个字改没改、在不在都不管。
@@ -890,7 +891,7 @@ impl<'a> Marks<'a> {
     pub(super) fn aside(&self, book: &Book<'_>) -> bool {
         let boxed = |one: &Held<'_>| {
             let placed = one.first.placed && book.boxed.contains(&one.comment);
-            placed && !new_replies(one.first, one.note).is_empty()
+            placed && !new_replies(book, one.first).is_empty()
         };
         !self.dropped.is_empty() || !self.done.is_empty() || self.held.iter().any(boxed)
     }
@@ -1090,7 +1091,7 @@ impl<'a> Marks<'a> {
             // 文本框里的写进框里去，那一段不用重写。
             if held.first.placed
                 && !book.boxed.contains(&held.comment)
-                && !new_replies(held.first, held.note).is_empty()
+                && !new_replies(book, held.first).is_empty()
             {
                 self.touch_comment(book, held.comment);
             }
@@ -1310,19 +1311,20 @@ impl<'a> Marks<'a> {
                 continue;
             }
             let (mark, comment, quote) = (held.first, held.comment, held.note.quote.clone());
-            let replies = new_replies(mark, held.note);
+            let replies = new_replies(book, mark);
             for (nth, reply) in replies.into_iter().enumerate() {
                 speakable(book, mark, [&*reply.author, &*reply.body])?;
                 let words = (quote.clone(), String::new(), String::new());
                 let row = self.row(mark, words);
+                let said = said::replied(book, mark, reply);
+                self.lost.extend(said.told(*code + 1));
                 let one = Comment {
                     number: 0,
                     parent: Some(book.doc.comments[comment].id.clone()),
                     signer: reply.author.clone(),
                     date: time(reply.at, book.request.offset),
                     text: reply.body.clone(),
-                    veils: Vec::new(),
-                    sources: Vec::new(),
+                    said,
                     resolved: false,
                 };
                 let key = format!("{}{}+{nth}", self.number, mark.id);
@@ -1391,24 +1393,14 @@ impl<'a> Marks<'a> {
                 None => self.row(mark, quote(book, current, start, end)),
             };
             let said = said::carried(book, mark, &thread.text);
-            if said.doubts > 0 {
-                self.lost.push(Lost {
-                    author: String::new(),
-                    body: format!(
-                        "作者的一条批注里有藏着的字，批注又改写过，里面有 {} 个字分不清该不该藏，\
-                         写成了隐藏的，请在 Word 里核对。",
-                        said.doubts
-                    ),
-                });
-            }
+            self.lost.extend(said.told(*code + 1));
             let top = Comment {
                 number: 0,
                 parent: None,
                 signer: name_of(&mark.source),
                 date: time(mark.at, offset),
                 text: thread.text,
-                veils: said.veils,
-                sources: said.sources,
+                said,
                 resolved: mark.state == MarkState::Resolved,
             };
             let key = format!("{}{}", self.number, mark.id);
@@ -1416,15 +1408,15 @@ impl<'a> Marks<'a> {
             let mut ids = vec![number.to_string()];
             for (nth, reply) in mark.replies.iter().enumerate() {
                 let row = self.row(mark, Default::default());
-                let said = said::replied(book, &reply.body);
+                let said = said::replied(book, mark, reply);
+                self.lost.extend(said.told(*code + 1));
                 let one = Comment {
                     number: 0,
                     parent: Some(ids[0].clone()),
                     signer: reply.author.clone(),
                     date: time(reply.at, offset),
                     text: reply.body.clone(),
-                    veils: said.veils,
-                    sources: said.sources,
+                    said,
                     resolved: false,
                 };
                 let key = format!("{key}:{nth}");
@@ -1578,11 +1570,7 @@ impl<'a> Marks<'a> {
                 self.dropped.extend(family);
                 let held = self.held.iter().position(|one| one.comment == top);
                 if held.is_none() && !book.marked {
-                    let one = &book.doc.comments[top];
-                    self.lost.push(Lost {
-                        author: one.author.clone().unwrap_or_default(),
-                        body: said::quoted(book, top),
-                    });
+                    self.quote(book, top);
                 }
                 if held.is_some() {
                     self.forget(book, top, true);
@@ -1590,6 +1578,17 @@ impl<'a> Marks<'a> {
             }
         }
         Ok(())
+    }
+
+    /// 原件的一条批注没有了，引给编辑看；记着是哪一条，自检照它核。
+    fn quote(&mut self, book: &Book<'_>, comment: usize) {
+        let body = said::quoted(book, comment);
+        self.told.push((comment, body.clone()));
+        let author = book.doc.comments[comment].author.clone();
+        self.lost.push(Lost {
+            author: author.unwrap_or_default(),
+            body,
+        });
     }
 
     /// 原有的一条批注不在文件里了，编辑新加的回复和改过的“已解决”一起不写。
@@ -1642,10 +1641,7 @@ impl<'a> Marks<'a> {
             let family: Vec<usize> = family.chain([at]).collect();
             out.extend(family.iter().map(|&one| all[one].id.clone()));
             self.dropped.extend(family);
-            self.lost.push(Lost {
-                author: all[at].author.clone().unwrap_or_default(),
-                body: said::quoted(book, at),
-            });
+            self.quote(book, at);
             self.forget(book, at, false);
         }
         out
@@ -1675,24 +1671,11 @@ impl<'a> Marks<'a> {
     }
 }
 
-/// 作者那条批注导入以后编辑新加的回复。原件里由我们写的回复末尾有短号，收回来时去掉了，书库里不带：
-/// 先认一字不差的，剩下的再不看短号认。
-fn new_replies<'a>(first: &'a Mark, note: &Annotation) -> Vec<&'a super::Reply> {
-    let mut old: Vec<&import::Reply> = note.replies.iter().collect();
-    let mut new: Vec<&super::Reply> = first.replies.iter().collect();
-    for coded in [false, true] {
-        new.retain(|reply| {
-            let same = old.iter().position(|one| {
-                let body = match coded {
-                    true => without_code(&one.body),
-                    false => Some(&*one.body),
-                };
-                (&*one.author, body) == (&*reply.author, Some(&*reply.body))
-            });
-            same.map(|found| old.remove(found)).is_none()
-        });
-    }
-    new
+/// 作者那条批注导入以后编辑新加的回复。
+fn new_replies<'a>(book: &Book<'_>, first: &'a Mark) -> Vec<&'a super::Reply> {
+    let all = first.replies.iter();
+    all.filter(|one| !book.answers.contains_key(&one.id))
+        .collect()
 }
 
 pub(super) fn unit_with(book: &Book<'_>, paragraph: usize) -> usize {

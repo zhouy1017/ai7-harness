@@ -52,6 +52,7 @@ fn ends(id: u32) -> String {
 
 fn reply(author: &str, body: &str) -> Reply {
     Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: author.into(),
         body: body.into(),
         at: AT - 5,
