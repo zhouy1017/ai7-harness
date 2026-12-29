@@ -932,7 +932,20 @@ test("批量预览过期了会换成现在的", async ({ page }) => {
   await expect(line(page, 1)).toContainText("金桂");
 });
 
-test("批量预览翻页时标记变了：从头再读，不重也不漏", async ({ page }) => {
+/** 批量预览要过几次清单。 */
+const previews = (page: Page) =>
+  page.evaluate(
+    () =>
+      window.marksService.calls.filter(
+        ({ op }) =>
+          op.name === "marks.page" &&
+          op.params.which.by === "matching" &&
+          op.params.which.filter.kinds.includes("suggestion"),
+      ).length,
+  );
+
+/** 摆出 60 条建议，点了批量接受，头一页已经答了、还没送到。 */
+async function previewing(page: Page): Promise<void> {
   await open(
     page,
     Array.from({ length: 60 }, (_, nth) => suggestion(nth + 1)),
@@ -943,34 +956,57 @@ test("批量预览翻页时标记变了：从头再读，不重也不漏", async
     window.marksService.hold("marks.page", { answered: true }),
   );
   await press(page, "批量接受建议").click();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.marksService.calls.filter(
-            ({ op }) =>
-              op.name === "marks.page" &&
-              op.params.which.by === "matching" &&
-              op.params.which.filter.kinds.includes("suggestion"),
-          ).length,
-      ),
-    )
-    .toBe(1);
-  // 头一页已经答了、还没送到，别处拒绝了第 1 条。
-  await page.evaluate(() => {
+  await expect.poll(() => previews(page)).toBe(1);
+}
+
+/** 别处拒绝了第 1 条，扣着的答复这才送到。`again` 是后面的接着扣。 */
+const elsewhere = (page: Page, again = false) =>
+  page.evaluate((again) => {
     const { marksService: service } = window;
     service.marks[0]!.state = "rejected";
     service.change("marks", "book", false);
     service.release("marks.page");
-  });
-  const preview = rail(page).getByRole("region", { name: "批量处理" });
-  await expect(preview.getByRole("listitem")).toHaveCount(59);
-  const all = await preview.getByRole("listitem").allTextContents();
-  // 第 1 条在第 2 段。
+    if (again) service.hold("marks.page", { answered: true });
+  }, again);
+
+/** 列出来的正好是还没处置的 59 条：第 1 条在第 2 段。 */
+async function lists59(page: Page): Promise<void> {
+  const lines = rail(page)
+    .getByRole("region", { name: "批量处理" })
+    .getByRole("listitem");
+  await expect(lines).toHaveCount(59);
+  const all = await lines.allTextContents();
   expect(all.map((text) => parseInt(text.replace(/\D+/, "")))).toEqual(
     Array.from({ length: 59 }, (_, nth) => nth + 3),
   );
+}
+
+test("批量预览翻页时标记变了：从头再读，不重也不漏", async ({ page }) => {
+  await previewing(page);
+  await elsewhere(page);
+  await lists59(page);
 });
+
+for (const last of [false, true]) {
+  test(`批量预览读到${last ? "末" : "头一"}页时切走：不再往下问，回来重读一遍`, async ({
+    page,
+  }) => {
+    await previewing(page);
+    if (last) {
+      // 末页答的已经是另一版：没切走就要从头再读。
+      await elsewhere(page, true);
+      await expect.poll(() => previews(page)).toBe(2);
+    }
+    await page.getByRole("button", { name: "书库", exact: true }).click();
+    await expect(page.locator(".ai7-editor")).toBeHidden();
+    await elsewhere(page);
+    // 答复隔几毫秒就到，真要接着问早就问了。
+    await page.waitForTimeout(300);
+    expect(await previews(page)).toBe(last ? 2 : 1);
+    await page.getByRole("button", { name: "样稿", exact: true }).click();
+    await lists59(page);
+  });
+}
 
 test("批量拒绝：先列出来，拒绝以后稿面不动", async ({ page }) => {
   await open(page, [

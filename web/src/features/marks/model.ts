@@ -882,19 +882,26 @@ export class Model {
 
   /**
    * 整部稿件里符合这个要法的，批量处理前列出来用。各页取自同一时刻：翻页中间标记变过，会重也会漏，从头再读。
-   * 读不出来的不在里面，编号告诉 `lost`。
+   * 读不出来的不在里面，编号告诉 `lost`。`wanted` 说不要了（页面切走、换了一轮）就不再往下问，返回空的。
    */
   async everyMatching(
     filter: MarkFilter,
-    lost?: (ids: readonly string[]) => void,
-  ): Promise<Mark[]> {
+    {
+      lost,
+      wanted = () => true,
+    }: {
+      lost?: (ids: readonly string[]) => void;
+      wanted?: () => boolean;
+    } = {},
+  ): Promise<Mark[] | undefined> {
     const which = { by: "matching", filter } as const;
-    for (;;) {
+    while (wanted()) {
       let page = await this.#ask(which, null);
       const { version } = page;
       const all = [...page.items];
       const unreadable = [...page.unreadable];
       while (page.next !== null && page.version === version) {
+        if (!wanted()) return undefined;
         page = await this.#ask(which, page.next);
         all.push(...page.items);
         unreadable.push(...page.unreadable);
@@ -903,6 +910,7 @@ export class Model {
       lost?.(unreadable);
       return all;
     }
+    return undefined;
   }
 
   /** 从一份清单里找，找够 `count` 条就停。没复审的不在按段、按条件的读法里，只在它们自己那份里。 */
@@ -931,7 +939,7 @@ export class Model {
         kinds: [mark.kind],
         origins: [],
       });
-      const members = all.filter(of);
+      const members = all!.filter(of);
       if (members.length < size) {
         const rest = size - members.length;
         members.push(...(await this.#find({ by: "unreviewed" }, of, rest)));
