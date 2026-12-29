@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use super::xml::Element;
+use super::xml::{Element, on};
 use crate::model::Style;
 
 /// 一处格式里和“看不看得见”、排章节有关的几样。没写的不盖掉上一层。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Look {
     pub vanish: Option<bool>,
     /// 字的颜色，六位十六进制，大写。
@@ -22,23 +22,24 @@ impl Look {
         let Some(rpr) = run_properties else {
             return Self::default();
         };
+        Self::gather(|name, key| rpr.child(name).map(|one| one.attr(key)))
+    }
+
+    /// `find`：字的格式里叫这个名字的那一样，和它的这个属性。没写这一样的没有。
+    pub(super) fn gather<'e>(find: impl Fn(&str, &str) -> Option<Option<&'e str>>) -> Self {
+        let value = |name: &str, key: &str| find(name, key).flatten();
         let colour = |value: Option<&str>| {
             let value = value?.to_ascii_uppercase();
             (value != "AUTO").then_some(value)
         };
         Self {
-            vanish: rpr.child("w:vanish").map(Element::on),
-            color: colour(rpr.child("w:color").and_then(Element::val)),
-            fill: rpr
-                .child("w:highlight")
-                .and_then(Element::val)
+            vanish: find("w:vanish", "w:val").map(on),
+            color: colour(value("w:color", "w:val")),
+            fill: value("w:highlight", "w:val")
                 .and_then(highlight)
                 .map(str::to_string)
-                .or_else(|| colour(rpr.child("w:shd").and_then(|shade| shade.attr("w:fill")))),
-            size: rpr
-                .child("w:sz")
-                .and_then(Element::val)
-                .and_then(|size| size.parse().ok()),
+                .or_else(|| colour(value("w:shd", "w:fill"))),
+            size: value("w:sz", "w:val").and_then(|size| size.parse().ok()),
         }
     }
 

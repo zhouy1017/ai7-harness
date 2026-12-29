@@ -206,10 +206,11 @@ struct Change {
     hidden: Vec<(u32, u32, HiddenWhy)>,
 }
 
-/// 一段原有的字的开头几个。
+/// 一段原有的字的开头几个。要写进说明里给人看的，藏着的字不算。
 fn excerpt(document: &Document, at: usize) -> String {
     runs(&document.paragraphs[at])
         .filter(|run| run.revised.inserted.is_none())
+        .filter(|run| run.hidden.is_none_or(|why| why == HiddenWhy::ZeroWidth))
         .flat_map(|run| run.text.chars())
         .take(12)
         .collect()

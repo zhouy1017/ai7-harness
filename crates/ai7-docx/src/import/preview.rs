@@ -14,6 +14,7 @@ use ai7_text::utf16_len;
 use super::{
     ImportRefused, chapters, marks,
     read::Loaded,
+    sight::Sight,
     split::{slice, split},
 };
 use crate::model::{Anchor, Document, Inline, Laid, Part, View};
@@ -41,6 +42,7 @@ pub struct Preview {
     levels: Vec<u32>,
     openers: BTreeMap<usize, Opener>,
     pub(super) own: Vec<bool>,
+    sight: Sight,
 }
 
 /// 指到了没有的段，或者给不开章的段改章名。一处不对，整批不做。
@@ -90,7 +92,11 @@ impl Preview {
         converted: Option<Vec<u8>>,
         lost: Vec<ImportItem>,
     ) -> Result<Self, ImportRefused> {
-        let Loaded { document, hints } = loaded;
+        let Loaded {
+            document,
+            hints,
+            sight,
+        } = loaded;
         let body: Vec<Laid> = document
             .lay_out(View::Clean)
             .into_iter()
@@ -104,6 +110,7 @@ impl Preview {
             levels: body.iter().map(|laid| laid.level).collect(),
             document,
             loaded_hints: hints,
+            sight,
             lost,
             body,
             openers: BTreeMap::new(),
@@ -163,6 +170,11 @@ impl Preview {
 
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// 字放在哪一段里看不看得见，导出搬动字的时候要问。
+    pub(crate) fn sight(&self) -> &Sight {
+        &self.sight
     }
 
     /// 旧版 .doc 转换出来、实际读的那一份。图片和导出都认它。

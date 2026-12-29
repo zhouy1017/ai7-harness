@@ -1,0 +1,176 @@
+//! 一截字放在哪一段里看不看得见；该藏的没藏、不该藏的藏了，要改哪几样格式。
+//!
+//! 和读原件时标“看不见的字”是同一个算法。导出搬动、新写的字靠它，写完也按同一个算法核。
+
+use super::{
+    HiddenWhy,
+    read::hidden,
+    styles::{Look, Styles},
+};
+
+/// 没写底色的，纸是白的。
+pub(super) const PAPER: &str = "FFFFFF";
+/// 比这小的（单位是半磅），看不见。
+pub(super) const TINY: u32 = 4;
+
+/// 原件的一段，和它的字看不看得见有关的几样。
+#[derive(Debug, Clone, Default)]
+pub(super) struct Spot {
+    pub style: Option<String>,
+    /// 段落自己写的底色，和所在格子的底色。
+    pub fill: Option<String>,
+    pub cell: Option<String>,
+}
+
+pub(crate) struct Sight {
+    pub(super) styles: Styles,
+    /// 和 [`Document::paragraphs`](crate::model::Document::paragraphs) 一一对应。
+    pub(super) spots: Vec<Spot>,
+}
+
+/// 一段里大家共用的：段落样式给字的格式，和段落的底色。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Ground {
+    look: Look,
+    around: Option<String>,
+}
+
+/// 字的格式里要另写的几样。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Fix {
+    pub vanish: Option<bool>,
+    pub color: Option<String>,
+    pub size: Option<u32>,
+    pub fill: Option<String>,
+}
+
+/// 字的格式里叫这个名字的那一样，和它的这个属性。没写这一样的没有。
+pub(crate) type Find<'f, 'e> = &'f dyn Fn(&str, &str) -> Option<Option<&'e str>>;
+
+/// 压在这个底色上看得清的颜色。
+fn clear(ground: &str) -> &'static str {
+    let part = |at: usize| u32::from_str_radix(ground.get(at..at + 2)?, 16).ok();
+    match (part(0), part(2), part(4)) {
+        (Some(red), Some(green), Some(blue)) if red * 3 + green * 6 + blue < 1280 => "FFFFFF",
+        _ => "000000",
+    }
+}
+
+fn small(look: &Look) -> bool {
+    look.size.is_some_and(|size| size < TINY)
+}
+
+impl Ground {
+    fn under(&self, look: &Look) -> String {
+        let fill = look.fill.clone().or_else(|| self.around.clone());
+        fill.unwrap_or_else(|| PAPER.into())
+    }
+
+    fn sees(&self, look: &Look) -> Option<HiddenWhy> {
+        hidden(look, self.around.as_deref(), "字")
+    }
+}
+
+impl Fix {
+    fn over(&self, mut look: Look) -> Look {
+        look.under(&Look {
+            vanish: self.vanish,
+            color: self.color.clone(),
+            fill: self.fill.clone(),
+            size: self.size,
+        });
+        look
+    }
+}
+
+impl Sight {
+    /// 照原件的这一段。`style`：换成了别的段落样式的；`cell`：还在不在原来的格子里。
+    pub(crate) fn ground(
+        &self,
+        paragraph: usize,
+        style: Option<Option<&str>>,
+        cell: bool,
+    ) -> Ground {
+        let spot = &self.spots[paragraph];
+        let resolved = self
+            .styles
+            .paragraph(style.unwrap_or(spot.style.as_deref()));
+        let around = spot.fill.clone().or(resolved.props.fill);
+        Ground {
+            look: resolved.look,
+            around: around.or_else(|| spot.cell.clone().filter(|_| cell)),
+        }
+    }
+
+    fn look(&self, ground: &Ground, find: Find<'_, '_>) -> Look {
+        let mut look = ground.look.clone();
+        if let Some(style) = find("w:rStyle", "w:val").flatten() {
+            look.under(&self.styles.character(style));
+        }
+        look.under(&Look::gather(find));
+        look
+    }
+
+    /// 这样格式的字放在这里，藏不藏、怎么藏的。
+    pub(crate) fn sees(&self, ground: &Ground, find: Find<'_, '_>) -> Option<HiddenWhy> {
+        ground.sees(&self.look(ground, find))
+    }
+
+    /// 要这样格式的字放在 `here` 照 `want` 的样子藏着（或者看得见），另写哪几样。
+    /// `others`：接受、拒绝修订以后它会到那样的段里去，到那时也要是这个样子。不用另写的没有。
+    pub(crate) fn fix(
+        &self,
+        here: &Ground,
+        others: &[&Ground],
+        find: Find<'_, '_>,
+        want: Option<HiddenWhy>,
+    ) -> Option<Fix> {
+        let look = self.look(here, find);
+        let mut fix = Fix::default();
+        if here.sees(&look) != want {
+            if want == Some(HiddenWhy::Hidden) {
+                fix.vanish = Some(true);
+            } else if look.vanish == Some(true) {
+                fix.vanish = Some(false);
+            }
+            match want {
+                Some(HiddenWhy::Hidden) => {}
+                Some(HiddenWhy::TooSmall) => fix.size = (!small(&look)).then_some(2),
+                _ => {
+                    // 没有写多大的是五号字。
+                    let usual = here.look.size.filter(|&size| size >= TINY).unwrap_or(21);
+                    fix.size = small(&look).then_some(usual);
+                    let ground = here.under(&look);
+                    let same = look.color.as_ref() == Some(&ground);
+                    if want.is_some() {
+                        fix.color = (!same).then_some(ground);
+                    } else if same {
+                        let usual = here.look.color.clone().filter(|one| *one != ground);
+                        fix.color = Some(usual.unwrap_or_else(|| clear(&ground).into()));
+                    }
+                }
+            }
+        }
+        let now = fix.over(look);
+        let ground = here.under(&now);
+        let there = |other: &&Ground| other.sees(&fix.over(self.look(other, find))) == want;
+        if !others.iter().all(there) {
+            // 现在靠段落才是这个样子的，都写到字上，到哪里都一样。
+            let elsewhere = |other: &&Ground| other.under(&self.look(other, find)) != ground;
+            fix.vanish = Some(want == Some(HiddenWhy::Hidden));
+            if want != Some(HiddenWhy::Hidden) {
+                fix.size = Some(now.size.unwrap_or(21));
+            }
+            if !matches!(want, Some(HiddenWhy::Hidden | HiddenWhy::TooSmall)) {
+                fix.fill = others.iter().any(elsewhere).then(|| ground.clone());
+                fix.color = Some(now.color.unwrap_or_else(|| clear(&ground).into()));
+            }
+        }
+        (fix != Fix::default()).then_some(fix)
+    }
+
+    /// 原件的这一段用的段落样式。
+    pub(crate) fn style(&self, paragraph: usize) -> Option<&str> {
+        self.spots[paragraph].style.as_deref()
+    }
+}

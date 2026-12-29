@@ -232,34 +232,45 @@ async fn only_a_place_chosen_for_writing_is_written() {
     super::support::only_a_chosen_file(FileAccess::Write, word).await;
 }
 
-/// 标着隐藏的字，导出时照原件写回，一个字节也不多动；导出号认得出标没标、为什么标。
+/// 原件里本来就藏着的字，导出时照原件写回，一个字节也不多动；导出号认得出标没标、为什么标。
+/// 稿面标的和原件不一样的，照稿面写。
 #[test]
 fn hidden_words_go_back_as_they_were() {
-    let original = sample("tests/fixtures09/word/chapters.docx");
-    let mut book = Book::open(original, IntoText);
-    let plain = book.export(ExportOptions::CLEAN);
-    let at = book
-        .paragraphs
-        .iter()
-        .position(|one| ai7_text::utf16_len(&one.text) > 4)
-        .unwrap();
-    let mut numbers = vec![plain.number.clone()];
-    let kept = book.paragraphs[at].anchors.clone();
-    for (end, why) in [
-        (2, HiddenWhy::Hidden),
-        (3, HiddenWhy::Hidden),
-        (3, HiddenWhy::SameColour),
-        (3, HiddenWhy::TooSmall),
-        (3, HiddenWhy::ZeroWidth),
-    ] {
-        let what = Anchored::Hidden { end, why };
-        book.paragraphs[at].anchors = kept.clone();
-        book.paragraphs[at]
-            .anchors
-            .insert(0, Anchor { at: 0, what });
-        let marked = book.export(ExportOptions::CLEAN);
-        assert!(marked.bytes == plain.bytes, "{why:?}");
-        numbers.push(marked.number);
+    let looks = [
+        ("<w:vanish/>", HiddenWhy::Hidden),
+        ("<w:color w:val=\"FFFFFF\"/>", HiddenWhy::SameColour),
+        ("<w:sz w:val=\"2\"/>", HiddenWhy::TooSmall),
+    ];
+    let mut numbers = Vec::new();
+    for (look, why) in looks {
+        let odd = format!("<w:r><w:rPr>{look}</w:rPr><w:t>别外传</w:t></w:r>");
+        let body = para(&format!("{odd}{}", run("看得见的字。"))) + &plain("下一段。");
+        let mut book = Book::open(docx(&body, &[]), IntoText);
+        let hidden = |end, why| Anchor {
+            at: 0,
+            what: Anchored::Hidden { end, why },
+        };
+        assert_eq!(book.paragraphs[0].anchors, [hidden(3, why)]);
+        let kept = book.export(ExportOptions::CLEAN);
+        let part = |bytes: &[u8]| reader::unzip(bytes).remove(BODY).unwrap();
+        assert_eq!(part(&kept.bytes), part(&book.original));
+        numbers.push(kept.number);
+        // 夹着看不见的字符，不是藏字：和没标一样写，号不同。
+        for anchors in [
+            vec![],
+            vec![hidden(3, HiddenWhy::ZeroWidth)],
+            vec![hidden(2, why)],
+        ] {
+            let count = anchors.iter().filter(|one| **one == hidden(2, why)).count() * 2;
+            book.paragraphs[0].anchors = anchors;
+            let built = book.export(ExportOptions::CLEAN);
+            let words = |bytes: &[u8]| reader::read(bytes, BODY, View::Accept);
+            assert_eq!(words(&built.bytes), words(&book.original));
+            let sight = reader::dressed(&built.bytes, View::Accept).remove(0);
+            let hidden = sight.iter().take_while(|one| one.sight != '见').count();
+            assert_eq!(hidden, count, "{why:?}");
+            numbers.push(built.number);
+        }
     }
     let all = numbers.len();
     numbers.sort();

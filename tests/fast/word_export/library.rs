@@ -30,8 +30,8 @@ use ai7_protocol::{
     ops::{
         backup::BackupScope,
         manuscript::{
-            CommitEdit, EditChange, EditHistory, EditKind, EditStep, Part, ReadEditHistory,
-            TextChange, UndoEdit,
+            CommitEdit, EditChange, EditHistory, EditKind, EditStep, FindText, Part,
+            ReadEditHistory, ReplaceAll, TextChange, UndoEdit,
         },
         marks::{self as wire, MarkKind, MarkSource, MarkState},
         restore::MergeSide,
@@ -228,9 +228,11 @@ fn marks(book: &Book, round: RoundId) -> Marks {
                 number,
                 digest: Digest(imported.digest),
             };
+            let hidden = book.veiled.get(&one.id).into_iter().flatten();
+            let hidden = hidden.map(|&(start, end, why)| ai7_marks::Hidden { start, end, why });
             let from = FromWord {
                 imported: Some(imported),
-                hidden: Vec::new(),
+                hidden: hidden.collect(),
             };
             out.from.push((one.id, from));
         }
@@ -587,6 +589,125 @@ impl Desk {
             let moved = ai7_marks::follow(write, &edited)?;
             edit::log(write, &edited, &moved)
         })
+    }
+
+    /// 全书替换。一处也没有可换的，什么也不做。
+    pub fn replace_all(&self, old: &str, new: &str) {
+        let (manuscript, old, new) = (self.manuscript, old.to_owned(), new.to_owned());
+        let replace = self.write(move |write| {
+            let asked = ReplaceAll {
+                manuscript,
+                base: version(write, None, Area::Text)?,
+                intent: IntentId::random(),
+                find: FindText {
+                    text: old.clone(),
+                    match_case: true,
+                },
+                with: new.clone(),
+            };
+            let edited = edit::replace_all(write, &asked)?;
+            let moved = ai7_marks::follow(write, &edited)?;
+            edit::log(write, &edited, &moved)
+        });
+        assert!(matches!(replace, Ok(()) | Err(ErrorKind::EditInvalid(_))));
+    }
+
+    /// 照服务的做法，把现在的稿件或者存下的一版取出来，好拿去导。`like` 是当初收进来的那一份。
+    pub fn book(&self, like: &Book, version: Option<VersionId>) -> Book {
+        let mut reader = self.store.read().unwrap();
+        let subject = exports::subject(&mut reader, self.manuscript, version).unwrap();
+        let mut then: Option<HashMap<_, _>> = version.map(|version| {
+            let now = reader.transaction().unwrap();
+            let marks = versions::marks_once_restored(&now, self.manuscript, version).unwrap();
+            marks.into_iter().map(|one| (one.mark, one)).collect()
+        });
+        drop(reader);
+        let mut marks = Vec::new();
+        for mut mark in self.marks() {
+            let mut applied = None;
+            if let Some(then) = &mut then {
+                match then.remove(&mark.id) {
+                    Some(then) => {
+                        (mark.position, mark.placed) = (then.position, then.placed);
+                        mark.state = then.state;
+                        applied = then.applied;
+                    }
+                    None => mark.placed = false,
+                }
+            }
+            let reader = self.store.read().unwrap();
+            let replies = ai7_marks::replies(&reader, mark.id, None).unwrap();
+            assert!(replies.next.is_none());
+            let imported = match &mark.source {
+                MarkSource::Author { .. } => {
+                    ai7_marks::from_word(&reader, mark.id).unwrap().imported
+                }
+                _ => None,
+            };
+            let imported = imported.map(|one| ai7_docx::export::Imported {
+                which: match one.kind {
+                    ImportedKind::Suggestion => Which::Suggestion(one.number),
+                    ImportedKind::Comment => Which::Comment(one.number),
+                },
+                digest: one.digest.0,
+            });
+            marks.push(ai7_docx::export::Mark {
+                id: mark.id,
+                kind: mark.kind,
+                state: mark.state,
+                paragraph: mark.position.paragraph,
+                placed: mark.placed,
+                start: mark.position.start,
+                end: mark.position.end,
+                replacement: applied.or(mark.replacement),
+                body: mark.body,
+                source: mark.source,
+                imported,
+                at: mark.created_at,
+                group: mark
+                    .bundle
+                    .filter(|one| one.place.is_some())
+                    .map(|one| one.id),
+                replies: replies
+                    .items
+                    .into_iter()
+                    .map(|one| ai7_docx::export::Reply {
+                        author: one.author,
+                        body: one.body,
+                        at: one.at.unwrap_or(mark.created_at),
+                    })
+                    .collect(),
+            });
+        }
+        let places: HashMap<_, _> = subject
+            .paragraphs
+            .iter()
+            .map(|one| one.id)
+            .zip(0..)
+            .collect();
+        marks.sort_by_key(|one| {
+            let place = places.get(&one.paragraph).copied().unwrap_or(usize::MAX);
+            (place, one.paragraph, one.start, one.id)
+        });
+        let paragraphs = subject
+            .paragraphs
+            .iter()
+            .map(|one| ai7_docx::export::Paragraph {
+                id: one.id,
+                part: one.part,
+                level: one.level,
+                text: one.text.clone(),
+                anchors: one.anchors().unwrap(),
+                cell: one.cell().unwrap(),
+            });
+        Book {
+            original: like.original.clone(),
+            choice: like.choice,
+            paragraphs: paragraphs.collect(),
+            origins: like.origins.clone(),
+            marks,
+            veiled: like.veiled.clone(),
+        }
     }
 
     /// 把一段里头一处 `old` 改成 `new`。

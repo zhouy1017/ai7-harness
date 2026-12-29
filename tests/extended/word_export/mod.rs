@@ -3,12 +3,21 @@
 #[path = "../../fast/word_export/book.rs"]
 #[allow(dead_code)]
 mod book;
+#[path = "../../fast/word_export/dice.rs"]
+#[allow(dead_code)]
+mod dice;
+#[path = "../../fast/word_export/library.rs"]
+#[allow(dead_code)]
+mod library;
 #[path = "../../fast/word_export/make.rs"]
 #[allow(dead_code)]
 mod make;
 #[path = "../../fast/word_export/reader.rs"]
 #[allow(dead_code)]
 mod reader;
+#[path = "../../fast/word_export/veils.rs"]
+#[allow(dead_code)]
+mod veils;
 
 use std::time::Instant;
 
@@ -210,4 +219,14 @@ fn every_sample_edited_at_random() {
     println!("试了 {tried} 次");
     assert!(refused.is_empty(), "{refused:?}");
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn hidden_words_stay_hidden_in_four_hundred_books() {
+    veils::play_all(0..400, false);
+}
+
+#[test]
+fn bold_and_italic_follow_their_words_in_four_hundred_books() {
+    veils::play_all(0..400, true);
 }

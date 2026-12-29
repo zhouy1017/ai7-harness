@@ -13,10 +13,12 @@ use ai7_protocol::{
 use ai7_text::fingerprint;
 
 use super::{
-    Blocked, BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Written,
+    Blocked, BlockedWhy, Entry, Failed, LeftOut, Lost, Mark, Request, Which, Written,
     compose::{Alive, Book, Live, Region, rank},
     leaves::{Kind, Leaves, Role, comment_mark, is_deletion, is_insertion},
+    pair,
     plan::{At, Ed, Item, Sg, What, characters},
+    veil::{Veil, letters, veil},
     xml::{El, writable},
 };
 use crate::{
@@ -57,6 +59,8 @@ pub(super) struct Suggested<'a> {
     pub start: usize,
     pub end: usize,
     pub replacement: &'a str,
+    /// 换上的每个字藏不藏。
+    pub veils: Vec<Veil>,
     /// 作者的：原件重读出来的第几条。
     base: Option<usize>,
     /// 作者的：那一处修订在原件里排第几。别的排在最后。
@@ -69,6 +73,29 @@ pub(super) struct Suggested<'a> {
     token: u32,
     /// 只盖到半个拆不开的元素，整个换掉时，前后多带上几个字。
     pub around: (usize, usize),
+}
+
+impl Suggested<'_> {
+    /// 写在批注里的说法：藏着的字不写出来。
+    fn spoken(&self) -> String {
+        let mut out = String::new();
+        let mut hidden = 0;
+        let letters = self.replacement.chars().map(Some).chain([None]);
+        for (letter, veil) in letters.zip(self.veils.iter().copied().chain([None])) {
+            if veil.is_some() {
+                hidden += 1;
+                continue;
+            }
+            if hidden > 0 {
+                out.push_str(&format!(
+                    "（这里有 {hidden} 个字在原稿里是藏着的，没有写出来）"
+                ));
+                hidden = 0;
+            }
+            out.extend(letter);
+        }
+        out
+    }
 }
 
 /// 几截字各是哪天的，按先后：一截几个字、原件里写的时间（没写的是空的）。
@@ -610,19 +637,23 @@ impl<'a> Marks<'a> {
                 text,
             };
             match mark.kind {
-                MarkKind::Suggestion => self.suggested.push(Suggested {
-                    mark,
-                    paragraph: current,
-                    start,
-                    end,
-                    replacement: mark.replacement.as_deref().unwrap_or_default(),
-                    base: original,
-                    turn: usize::MAX,
-                    dates: Dates::default(),
-                    alive: None,
-                    token: 0,
-                    around: (0, 0),
-                }),
+                MarkKind::Suggestion => {
+                    let veils = self.veils(book, mark, (current, start));
+                    self.suggested.push(Suggested {
+                        mark,
+                        paragraph: current,
+                        start,
+                        end,
+                        replacement: mark.replacement.as_deref().unwrap_or_default(),
+                        veils,
+                        base: original,
+                        turn: usize::MAX,
+                        dates: Dates::default(),
+                        alive: None,
+                        token: 0,
+                        around: (0, 0),
+                    });
+                }
                 MarkKind::Note => self.threads.push(thread(format!("备注：{body}"))),
                 _ if original.is_some() => self.echoes.push(thread(body.to_string())),
                 _ => self.threads.push(thread(body.to_string())),
@@ -630,6 +661,40 @@ impl<'a> Marks<'a> {
         }
         self.hold(book, parts);
         self.settle(book, elements);
+    }
+
+    /// 一条建议换上的每个字藏不藏。编辑和模型的照换掉的头一个字，接受以后稿面上就是这样标的；
+    /// 作者的照原件。作者的那几个字里有藏着的、又被改写过，说不清是哪几个了，就都写成藏着，说一声。
+    fn veils(&mut self, book: &Book<'_>, mark: &Mark, (current, start): At) -> Vec<Veil> {
+        let words = mark.replacement.as_deref().unwrap_or_default();
+        let count = words.chars().count();
+        let Some(Which::Suggestion(at)) = mark.imported.map(|one| one.which) else {
+            return vec![book.veils.at(current, start); count];
+        };
+        let one = &book.base.suggestions[at as usize];
+        if one.replacement == words {
+            return letters(words, one.hidden.iter().copied());
+        }
+        // 导入时补成了整个字、和旁边的几处并成一条的，旁边的字也在里面。
+        let whole = pair::whole(book.base, at as usize);
+        let hidden = match &whole {
+            Some(whole) if whole.words == words => {
+                return letters(words, whole.hidden.iter().copied());
+            }
+            Some(whole) => &whole.hidden,
+            None => &one.hidden,
+        };
+        let odd = hidden.iter().any(|one| veil(one.2).is_some());
+        if !odd {
+            return vec![None; count];
+        }
+        self.lost.push(Lost {
+            author: String::new(),
+            body: "作者的一条修改建议里有藏着的字，建议又改写过，分不清哪几个字该藏。\
+                   换上的字都写成了隐藏的，请在 Word 里核对。"
+                .into(),
+        });
+        vec![Some(HiddenWhy::Hidden); count]
     }
 
     /// 原件自带的批注：留着的、删掉的、改了“已解决”的。
@@ -899,7 +964,7 @@ impl<'a> Marks<'a> {
         self.left_out.push((one.mark.id, LeftOut::AsComment));
         let what = match one.replacement {
             "" => "建议删掉这几个字。".to_string(),
-            words => format!("建议改为“{words}”。"),
+            _ => format!("建议改为“{}”。", one.spoken()),
         };
         self.threads.push(Thread {
             mark: one.mark,
@@ -1818,9 +1883,10 @@ impl<'i, 'a> Overlay<'i, 'a> {
 
     fn suggest(&mut self, one: &Suggested<'_>, signs: &Signs) -> Option<(usize, usize)> {
         let (paragraph, start, end) = (one.paragraph, one.start, one.end);
-        let mut words = one.replacement.to_string();
+        let own = one.replacement.chars().zip(one.veils.iter().copied());
+        let mut words: Vec<(char, Veil)> = own.collect();
         // 建议没盖到的后一半，还在原来的地方：夹在中间的注号后面。
-        let mut rest = String::new();
+        let mut rest = Vec::new();
         let mut grown = (0, 0);
         let stop = self.place((paragraph, start));
         let mut first = stop;
@@ -1829,11 +1895,11 @@ impl<'i, 'a> Overlay<'i, 'a> {
             false => stop,
         };
         // 注音这类拆不开的只盖到一半：整个换掉，没盖到的字补回去。
-        let letters = |range: std::ops::Range<usize>| -> String {
+        let letters = |range: std::ops::Range<usize>| -> Vec<(char, Veil)> {
             let each = self.items[range].iter().filter_map(|item| {
-                let kind = self.leaves.toks[token(item)? as usize].kind;
-                match kind {
-                    Kind::Char(one) => Some(one),
+                let tok = self.leaves.toks[token(item)? as usize];
+                match tok.kind {
+                    Kind::Char(one) => Some((one, tok.veil)),
                     _ => None,
                 }
             });
@@ -1855,8 +1921,8 @@ impl<'i, 'a> Overlay<'i, 'a> {
             let tail = if start < end { last + 1 } else { last };
             let head = letters(left.start..first);
             rest = letters(tail..right.end);
-            grown = (head.chars().count(), rest.chars().count());
-            words = head + &words;
+            grown = (head.len(), rest.len());
+            words.splice(0..0, head);
             (first, last) = (left.start, right.end - 1);
             remade = true;
             covers = true;
@@ -1891,12 +1957,12 @@ impl<'i, 'a> Overlay<'i, 'a> {
             (self.point((paragraph, start)), POINT)
         };
         // 补回去的字不算换上的，照整条的时间写。
-        let all = words.chars().count() + rest.chars().count();
-        let own = grown.0..all - rest.chars().count();
+        let own = grown.0..words.len();
         let mut nth = 0;
         for (words, place) in [(words, place), (rest, (last + 1, WORDS))] {
-            for letter in words.chars() {
+            for (letter, veil) in words {
                 let mut item = Item::new(What::New(letter), Ed::Kept);
+                item.veil = veil;
                 item.sg = Some(signs.added(own.contains(&nth).then(|| nth - grown.0)));
                 nth += 1;
                 self.insert(place.0, place.1, item);

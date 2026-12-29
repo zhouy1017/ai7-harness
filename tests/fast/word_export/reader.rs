@@ -526,3 +526,133 @@ pub fn apart(docx: &[u8], original: &[u8]) {
         assert!(known || found.contains_key(&note), "{note:?} 没有注文");
     }
 }
+
+/// 一个字在 Word 里是什么样子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dressed {
+    pub letter: char,
+    /// 设成隐藏的写 `藏`，小得看不见的写 `小`，和底色一样的写 `色`，看得见的写 `见`。
+    pub sight: char,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// 段落样式、段落、字各写了什么格式，后面的盖过前面的。
+#[derive(Default, Clone)]
+struct Look {
+    vanish: bool,
+    bold: bool,
+    italic: bool,
+    size: Option<u32>,
+    color: Option<String>,
+    fill: Option<String>,
+}
+
+impl Look {
+    fn over(mut self, properties: Option<&Node>) -> Self {
+        let Some(properties) = properties else {
+            return self;
+        };
+        let on = |name: &str, before: bool| {
+            let one = properties.child(name);
+            one.map_or(before, |one| {
+                !matches!(one.attr("w:val"), Some("0" | "false"))
+            })
+        };
+        let value = |name: &str, key: &str| {
+            let one = properties.child(name)?.attr(key)?;
+            (one != "auto").then(|| one.to_ascii_uppercase())
+        };
+        self.vanish = on("w:vanish", self.vanish);
+        self.bold = on("w:b", self.bold);
+        self.italic = on("w:i", self.italic);
+        let size = value("w:sz", "w:val").map(|one| one.parse().unwrap());
+        self.size = size.or(self.size);
+        self.color = value("w:color", "w:val").or(self.color);
+        self.fill = value("w:shd", "w:fill").or(self.fill);
+        self
+    }
+
+    fn sight(&self, letter: char) -> char {
+        let ground = self.fill.as_deref().unwrap_or("FFFFFF");
+        match () {
+            _ if self.vanish => '藏',
+            _ if self.size.is_some_and(|size| size < 4) => '小',
+            // 空白和底色一样不一样都看不出来。
+            _ if letter.is_whitespace() => '见',
+            _ if self.color.as_deref() == Some(ground) => '色',
+            _ => '见',
+        }
+    }
+}
+
+/// 正文里的每个字照这种读法是什么样子，一段一行，没有字的段不算。段落标记没了的，字归后一段，
+/// 段落样式和底色也照后一段的：Word 接受或拒绝以后就是这样。
+pub fn dressed(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
+    fn letters<'a>(
+        element: &'a Node,
+        view: View,
+        direct: Option<&'a Node>,
+        out: &mut Vec<(char, Option<&'a Node>)>,
+    ) {
+        for one in &element.kids {
+            match one.name.as_str() {
+                "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:instrText"
+                | "w:delInstrText" => {}
+                "w:t" | "w:delText" => out.extend(one.text.chars().map(|one| (one, direct))),
+                "w:tab" => out.push((' ', direct)),
+                "w:br" | "w:cr" if one.attr("w:type").is_none() => out.push(('\n', direct)),
+                name if gone(name, view) => {}
+                "w:r" => letters(one, view, one.child("w:rPr"), out),
+                _ => letters(one, view, direct, out),
+            }
+        }
+    }
+    let parts = unzip(docx);
+    let styles = parts.get("word/styles.xml").map(|bytes| parse(bytes));
+    let style = |id: Option<&str>| {
+        let all = styles.iter().flat_map(|one| &one.kids);
+        let mut all = all.filter(|one| one.name == "w:style");
+        all.find(|one| id.is_some() && one.attr("w:styleId") == id)
+    };
+    let body = parse(&parts["word/document.xml"]);
+    let mut out = Vec::new();
+    let mut waiting = Vec::new();
+    for paragraph in body.every("w:p") {
+        letters(paragraph, view, None, &mut waiting);
+        let properties = paragraph.child("w:pPr");
+        let mark = properties.and_then(|one| one.child("w:rPr"));
+        if mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, view))) {
+            continue;
+        }
+        let id = properties.and_then(|one| one.child("w:pStyle"));
+        let own = style(id.and_then(|one| one.attr("w:val")));
+        let shade = |of: Option<&Node>| {
+            let fill = of?.child("w:shd")?.attr("w:fill")?;
+            Some(fill.to_ascii_uppercase())
+        };
+        let fill = shade(properties).or(shade(own.and_then(|one| one.child("w:pPr"))));
+        let ground = Look {
+            fill,
+            ..Look::default()
+        };
+        let ground = ground.over(own.and_then(|one| one.child("w:rPr")));
+        let line = waiting.drain(..).map(|(letter, direct)| {
+            let id = direct.and_then(|one| one.child("w:rStyle"));
+            let named = style(id.and_then(|one| one.attr("w:val")));
+            let look = ground
+                .clone()
+                .over(named.and_then(|one| one.child("w:rPr")));
+            let look = look.over(direct);
+            Dressed {
+                letter,
+                sight: look.sight(letter),
+                bold: look.bold,
+                italic: look.italic,
+            }
+        });
+        out.push(line.collect::<Vec<_>>());
+    }
+    out.retain(|one| !one.is_empty());
+    out
+}

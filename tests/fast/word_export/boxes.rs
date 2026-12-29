@@ -16,13 +16,13 @@ use ai7_protocol::ops::{
 
 use super::{
     AT, Book,
+    dice::Dice,
     make::{para, plain, run},
     moved::{join, paste, select, split, type_over, write},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
     },
-    random::Dice,
     reader::{self, Node, View},
     stuck::table,
 };

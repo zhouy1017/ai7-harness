@@ -7,7 +7,7 @@ use ai7_docx::{
         Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, Which,
         build,
     },
-    import::{self, RevisionChoice},
+    import::{self, HiddenWhy, RevisionChoice},
     model::{Anchor as Model, PARSER},
 };
 use ai7_protocol::{
@@ -33,6 +33,28 @@ pub struct Book {
     pub paragraphs: Vec<Paragraph>,
     pub origins: Vec<Origin>,
     pub marks: Vec<Mark>,
+    /// 作者的建议换上的字里藏着的几截：起、止、怎么藏的。
+    pub veiled: HashMap<MarkId, Vec<(u32, u32, HiddenWhy)>>,
+}
+
+/// 盖着一截的锚点，到哪里为止。
+fn end_of(what: &mut Anchored) -> Option<&mut u32> {
+    match what {
+        Anchored::Hidden { end, .. } => Some(end),
+        _ => None,
+    }
+}
+
+/// 锚点照 `to` 挪，盖着一截的两头都挪。
+fn shifted(anchors: Vec<Anchor>, to: impl Fn(u32) -> u32) -> Vec<Anchor> {
+    let one = |mut one: Anchor| {
+        one.at = to(one.at);
+        if let Some(end) = end_of(&mut one.what) {
+            *end = to(*end);
+        }
+        one
+    };
+    anchors.into_iter().map(one).collect()
 }
 
 impl Book {
@@ -58,7 +80,7 @@ impl Book {
         let mut paragraphs = Vec::new();
         let mut origins = Vec::new();
         for (at, one) in manuscript.paragraphs.iter().enumerate() {
-            let anchors = one
+            let mut anchors: Vec<Anchor> = one
                 .anchors
                 .iter()
                 .filter_map(|(at, anchor)| {
@@ -82,6 +104,16 @@ impl Book {
                     Some(Anchor { at: *at, what })
                 })
                 .collect();
+            // 藏着的字，和服务一样标上。
+            let hidden = manuscript.hidden.iter().filter(|one| one.paragraph == at);
+            anchors.extend(hidden.map(|one| Anchor {
+                at: one.start,
+                what: Anchored::Hidden {
+                    end: one.end,
+                    why: one.why,
+                },
+            }));
+            anchors.sort_by_key(|one| one.at);
             paragraphs.push(Paragraph {
                 id: ids[at],
                 part: one.part,
@@ -100,6 +132,7 @@ impl Book {
         }
         let author = |name: &str| MarkSource::Author { name: name.into() };
         let mut marks = Vec::new();
+        let mut veiled = HashMap::new();
         let numbered = |which, mut mark: Mark, paragraph: usize| {
             mark.imported = Some(Imported::new(which, &mark, &origins[paragraph]));
             mark
@@ -121,6 +154,7 @@ impl Book {
                 replies: Vec::new(),
                 imported: None,
             };
+            veiled.insert(mark.id, one.hidden.clone());
             marks.push(numbered(Which::Suggestion(nth as u32), mark, one.paragraph));
         }
         for (nth, one) in manuscript.comments.iter().enumerate() {
@@ -160,6 +194,7 @@ impl Book {
             paragraphs,
             origins,
             marks,
+            veiled,
         }
     }
 
@@ -216,13 +251,11 @@ impl Book {
         paragraph.text =
             String::from_utf16([&units[..from], &new, &units[to..]].concat().as_slice()).unwrap();
         let after = start + new.len() as u32;
-        for anchor in &mut paragraph.anchors {
-            anchor.at = match anchor.at {
-                one if one <= start => one,
-                one if one >= end => one - end + after,
-                _ => after,
-            };
-        }
+        let anchors = std::mem::take(&mut paragraph.anchors);
+        paragraph.anchors = shifted(anchors, |at| match at {
+            at if at <= start => at,
+            at => at.max(end) - end + after,
+        });
         let id = paragraph.id;
         let mine = self.marks.iter_mut().filter(|one| one.paragraph == id);
         let edit = Edit {
@@ -250,20 +283,28 @@ impl Book {
         let units: Vec<u16> = paragraph.text.encode_utf16().collect();
         let rest = String::from_utf16(&units[cut as usize..]).unwrap();
         paragraph.text = String::from_utf16(&units[..cut as usize]).unwrap();
-        let (front, back): (Vec<_>, Vec<_>) =
-            paragraph.anchors.drain(..).partition(|one| one.at <= cut);
+        // 藏着的一截从中间断开的，两半都还藏着；从断开的地方起的归后一半。
+        let (mut front, mut back) = (Vec::new(), Vec::new());
+        for mut one in paragraph.anchors.drain(..) {
+            let mut rear = one.clone();
+            match end_of(&mut one.what) {
+                Some(end) if one.at < cut && *end > cut => {
+                    *end = cut;
+                    rear.at = cut;
+                    front.push(one);
+                    back.push(rear);
+                }
+                Some(_) if one.at == cut => back.push(rear),
+                _ if one.at <= cut => front.push(one),
+                _ => back.push(rear),
+            }
+        }
         paragraph.anchors = front;
         let new = Paragraph {
             id: ParagraphId::random(),
             text: rest,
             level: 0,
-            anchors: back
-                .into_iter()
-                .map(|one| Anchor {
-                    at: one.at - cut,
-                    ..one
-                })
-                .collect(),
+            anchors: shifted(back, |at| at - cut),
             ..paragraph.clone()
         };
         let (old, second) = (paragraph.id, new.id);
@@ -293,10 +334,7 @@ impl Book {
         front.text.push_str(&rear.text);
         front
             .anchors
-            .extend(rear.anchors.into_iter().map(|one| Anchor {
-                at: one.at + length,
-                ..one
-            }));
+            .extend(shifted(rear.anchors, |at| at + length));
         let kept = front.id;
         for mark in self.marks.iter_mut().filter(|one| one.paragraph == rear.id) {
             mark.paragraph = kept;

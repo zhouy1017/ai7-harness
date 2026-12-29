@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::{
     Built, ExportFailed, Failed, Request,
     check::{self, Stream},
+    claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
     flatten::{self, How},
@@ -137,7 +138,7 @@ fn build_with(
     }
     let located = texts.located(doc)?;
     let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
-    let mut before = Stream::read(doc, &elements, View::Original, &|_| false)?;
+    let mut before = Stream::read(doc, &elements, View::Original, &|_| false, None)?;
     go_on(cancelled)?;
 
     // 对起来，排好先后。
@@ -159,7 +160,7 @@ fn build_with(
     let mut book = Book::new(request, original)?;
     // 不带作者的修订：他新敲的回车，稿件里断开了的就是断开的。
     let before = match book.marked && book.strip.is_some() {
-        true => Stream::read(doc, &elements, View::Original, &|at| book.breaks(at))?,
+        true => Stream::read(doc, &elements, View::Original, &|at| book.breaks(at), None)?,
         false => before,
     };
     let mut marks = Marks::new(&book, &elements);
@@ -190,6 +191,12 @@ fn build_with(
         )?;
     }
     marks.write(&book, &leaves, &mut regions)?;
+    let live = |paragraph: usize, revision: usize| {
+        let units = &book.units;
+        let unit = units.partition_point(|one| one.paragraphs.end <= paragraph);
+        marks.live.contains_key(&(unit, revision))
+    };
+    claim(&book, &leaves, &live, &mut regions);
     go_on(cancelled)?;
 
     // 拼成段落。
@@ -234,8 +241,9 @@ fn build_with(
             }
         }
     }
+    let look = (&*elements, preview.sight());
     let ids = (Ids::after(texts.parts.iter().flatten()), copies);
-    let mut writer = Writer::new(&book, &leaves, &marks, &sources, &elements, how, ids);
+    let mut writer = Writer::new(&book, &leaves, &marks, &sources, look, how, ids);
     let mut notes = vec![String::new(); book.renewed.len()];
     let mut rewritten: HashMap<usize, String> = HashMap::new();
     let mut patches: [Vec<_>; 3] = Default::default();
@@ -351,7 +359,12 @@ fn build_with(
 
     // 原件自己就写错了层的，照抄过去不算我们的。
     let nested = nested(&texts);
-    let digests = verify(&bytes, &book, &marks, &before, nested)?;
+    let sight = preview.sight();
+    let drifts = doc.paragraphs.iter().enumerate().skip(1).any(|(at, _)| {
+        let gone = doc.paragraphs[at - 1].mark.deleted.is_some();
+        gone && sight.ground(at - 1, None, true) != sight.ground(at, None, true)
+    });
+    let digests = verify(&bytes, &book, &marks, &before, (nested, drifts))?;
     go_on(cancelled)?;
 
     let mut ledger = std::mem::take(&mut marks.ledger);
@@ -664,7 +677,7 @@ fn verify(
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: &Stream,
-    was_nested: bool,
+    (was_nested, drifts): (bool, bool),
 ) -> Result<HashMap<String, Vec<u8>>, Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
@@ -692,7 +705,9 @@ fn verify(
     }
     let located = texts.located(document)?;
     let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
-    check::check(book, marks, original, document, &elements)?;
+    let document = (document, written.sight());
+    check::check(book, marks, original, document, &elements, drifts)?;
+    let document = document.0;
     Ok(document
         .comments
         .iter()
@@ -821,7 +836,10 @@ mod tests {
     }
 
     fn open(choice: RevisionChoice) -> Book {
-        let original = original();
+        open_with(original(), choice)
+    }
+
+    fn open_with(original: Vec<u8>, choice: RevisionChoice) -> Book {
         let preview = import::open("稿.docx", &original).unwrap();
         let manuscript = preview.manuscript(choice);
         let mut book = Book {
@@ -859,6 +877,15 @@ mod tests {
                 starts_at: one.place.starts_at,
                 paragraph: id,
             });
+        }
+        for one in &manuscript.hidden {
+            let (end, why) = (one.end, one.why);
+            let what = ai7_protocol::ops::manuscript::Anchored::Hidden { end, why };
+            let anchor = ai7_protocol::ops::manuscript::Anchor {
+                at: one.start,
+                what,
+            };
+            book.paragraphs[one.paragraph].anchors.push(anchor);
         }
         for (nth, one) in manuscript.comments.iter().enumerate() {
             let from = &book.origins[one.paragraph];
@@ -968,6 +995,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 藏着的字写成了看得见的、看得见的写成了藏着的、换了一种藏法，都不交。
+    #[test]
+    fn a_file_whose_hidden_words_show_is_never_handed_over() {
+        const HIDE: &str = "<w:rPr><w:vanish/></w:rPr>";
+        let run = |look: &str, text: &str| format!("<w:r>{look}<w:t>{text}</w:t></w:r>");
+        let body = format!(
+            "<w:p>{}{}</w:p><w:p>{}{}</w:p>",
+            run(HIDE, "暗号"),
+            run("", "明话。"),
+            run("<w:rPr><w:b/><w:vanish/></w:rPr>", "底细"),
+            run("", "末段。")
+        );
+        let types =
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>";
+        let rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"r1\" Type=\"{OFFICE}/officeDocument\" Target=\"word/document.xml\"/>\
+             </Relationships>"
+        );
+        let original = pack(&[
+            ("[Content_Types].xml", types.to_string()),
+            ("_rels/.rels", rels),
+            (
+                "word/document.xml",
+                format!("<w:document {W}><w:body>{body}</w:body></w:document>"),
+            ),
+        ]);
+        let mut book = open_with(original, IntoText);
+        // 第二段藏着的字删掉了：接受以后没有，拒绝以后还该藏着。
+        let last = &mut book.paragraphs[1];
+        (last.text, last.anchors) = ("末段。".into(), Vec::new());
+        let ids: Vec<ParagraphId> = book.paragraphs.iter().map(|one| one.id).collect();
+        let hidden = format!("<w:r>{HIDE}<w:t>暗号");
+        let small = "<w:r><w:rPr><w:sz w:val=\"2\"/></w:rPr><w:t>暗号".to_string();
+        let shown = |text: &str| format!("<w:r><w:t>{text}");
+        let seen = shown("明话");
+        let veiled = format!("<w:r>{HIDE}<w:t>明话");
+        let all = [
+            (hidden.clone(), shown("暗号")),
+            (hidden, small),
+            (seen, veiled),
+        ];
+        for (old, new) in all {
+            for options in [ExportOptions::CLEAN, SHOWN] {
+                let (old, new) = (old.clone(), new.clone());
+                let one = blocked(book.broken(options, |_| (old, new)));
+                assert_eq!((one.why, one.paragraph), (BlockedWhy::Text, Some(ids[0])));
+            }
+        }
+        let old = "<w:b/><w:vanish/>";
+        let one = blocked(book.broken(SHOWN, |_| (old.into(), "<w:b/>".into())));
+        assert_eq!(
+            (one.why, one.paragraph),
+            (BlockedWhy::Original, Some(ids[1]))
+        );
     }
 
     /// 批注的记号少了一半：说清是哪一条标记、在哪一段，不只说一句“不成一套”。

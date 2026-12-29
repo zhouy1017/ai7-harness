@@ -3,7 +3,9 @@
 mod again;
 mod book;
 mod boxes;
+pub mod dice;
 mod edits;
+mod hidden;
 pub mod library;
 pub mod make;
 mod marks;
@@ -16,6 +18,7 @@ mod refusals;
 mod round_trip;
 mod stuck;
 mod twins;
+pub mod veils;
 
 pub use book::{AT, Book};
 
