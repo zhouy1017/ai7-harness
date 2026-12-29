@@ -132,10 +132,19 @@ interface Rest<Item> {
 export function useList<Name extends PagedOp["name"]>(
   op: Extract<ReadOp, { name: Name }> | undefined,
 ): Got<List<ItemOf<Name>>> {
+  const { cache } = useApp();
+  return useListFrom<Name>(op, useRead<Name>(op), () => cache.check(op!));
+}
+
+/** 同上，头一页是别处读来的 `first`；`check` 是把头一页再问一次。 */
+export function useListFrom<Name extends PagedOp["name"]>(
+  op: Extract<ReadOp, { name: Name }> | undefined,
+  first: Reading<ReadResult<Name>>,
+  check: () => void,
+): Got<List<ItemOf<Name>>> {
   type Item = ItemOf<Name>;
-  const { cache, client } = useApp();
+  const { client } = useApp();
   const shown = useShown();
-  const first = useRead<Name>(op);
   const page = first.value as Page<Item> | undefined;
   const { version, error } = first;
   /** 能摆的：读齐了，或者读到一半没读成。正往下读着的不摆，免得翻一页重画一遍。 */
@@ -169,7 +178,7 @@ export function useList<Name extends PagedOp["name"]>(
         // 换了一份头一页：那时再从头来。
         if (!current) return;
         // 读的途中变了。通知不一定到，自己去核对头一页，它换了就从头来。
-        if (more?.version !== version) return cache.check(op!);
+        if (more?.version !== version) return check();
         const { items, unreadable, next } = more!
           .value as unknown as Page<Item>;
         pages.push(items);
@@ -187,7 +196,6 @@ export function useList<Name extends PagedOp["name"]>(
   }, [page, tries, shown]);
 
   return useMemo(() => {
-    const check = () => cache.check(op!);
     if (!page) {
       return error ? { state: "failed", error, again: check } : READING;
     }

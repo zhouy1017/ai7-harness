@@ -91,7 +91,7 @@ export const BOOKS = {
 export function BookUsage() {
   const { client } = useApp();
   const op = BOOKS;
-  const { whole, error } = useWhole(useRead(op), (after) =>
+  const { whole, error, again } = useWhole(useRead(op), (after) =>
     client.read({ name: op.name, params: { ...op.params, after } }),
   );
   const [chosen, setChosen] = useState<BookId>();
@@ -103,7 +103,7 @@ export function BookUsage() {
       <p class="ai7-faint">
         只是给你看的。用量不会拦住任何任务，额度由各家服务自己管。
       </p>
-      {error && <ReadFailed op={op} error={error} />}
+      {error && <ReadFailed op={op} error={error} again={again} />}
       {whole && books.length === 0 && <p>书库里还没有书。</p>}
       {book && (
         <>

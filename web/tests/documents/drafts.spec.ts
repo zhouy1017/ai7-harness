@@ -1542,6 +1542,13 @@ for (const [what, ask] of Object.entries(asks)) {
     await restoredOnce(page);
     // 刚换过的那一会儿本来就不让开始，等它过去。
     await page.waitForTimeout(1000);
+    if (resending) {
+      // 换库以前同意的重发不算了。
+      const agree = page.getByRole("dialog").getByRole("checkbox");
+      await expect(agree).not.toBeChecked();
+      await expect(go).toBeDisabled();
+      await agree.check();
+    }
     await go.click();
     await page.waitForTimeout(300);
     expect(await calls(page, "tasks.start")).toHaveLength(before);
@@ -2081,4 +2088,233 @@ test("整篇重写同意了重发、正等着读，那一次在任务页交过�
   await page.evaluate(() => window.fake.release("documents.one"));
   await expect(talk(page)).toContainText("刚才在别处交过、又没有查清");
   expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+// ---- 恢复回来的，和换过书库以后照什么定
+
+const SEND_AGAIN = "备份以后做过的可能会重新发送，再算一次钱";
+const known = (page: Page) =>
+  page
+    .getByRole("dialog")
+    .getByRole("checkbox", { name: /知道了，还是要开始/ });
+/** 开始写、开始改的那个钮。 */
+const begin = (page: Page) =>
+  page.getByRole("dialog").getByRole("button", { name: /^开始/ });
+
+/** 两种开始的框：新写一篇，和点按钮叫它改。 */
+const BEGINS: Record<string, (page: Page) => Promise<unknown>> = {
+  新建: async (page) => {
+    await openDoc(page, "新闻稿");
+    await startNew(page, "书讯");
+    await wish(page).fill("要突出校注");
+  },
+  整篇重写: async (page) => {
+    await openDoc(page, "新闻稿（二）");
+    await button(page, "整篇重写").click();
+  },
+};
+
+for (const [what, ask] of Object.entries(BEGINS)) {
+  test(`${what}，预览说里面有从备份恢复的：先说可能再算一次钱，勾了才能开始，带着记号交`, async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const { fake } = window;
+      const sample = fake.reply("tasks.preview", "restored_and_unfinished");
+      fake.on("tasks.preview", () => ({
+        ...sample,
+        review: null,
+        unknown: [],
+        missing: [],
+      }));
+    });
+    await ask(page);
+    await expect(page.getByRole("dialog")).toContainText(SEND_AGAIN);
+    await expect(begin(page)).toBeDisabled();
+    expect(await calls(page, "tasks.start")).toEqual([]);
+    await known(page).check();
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    const [only] = await calls(page, "tasks.start");
+    expect(only!.params).toMatchObject({ saw_restored: true, resend: [] });
+  });
+
+  test(`${what}，没有从备份恢复的：不多问，也不带记号`, async ({ page }) => {
+    await open(page);
+    await ask(page);
+    await expect(begin(page)).toBeEnabled();
+    await expect(known(page)).toHaveCount(0);
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    const [only] = await calls(page, "tasks.start");
+    expect(only!.params).not.toHaveProperty("saw_restored");
+  });
+}
+
+for (const [from, act] of [
+  [
+    "新建",
+    async (page: Page) => {
+      await BEGINS["新建"]!(page);
+      await begin(page).click();
+    },
+  ],
+  [
+    "叫它改",
+    async (page: Page) => {
+      await openDoc(page, "新闻稿");
+      await say(page, "要突出校注");
+    },
+  ],
+  [
+    "右栏另写一篇",
+    async (page: Page) => {
+      await openDoc(page, "新闻稿");
+      await sayNew(page);
+    },
+  ],
+] as const) {
+  test(`${from}交了，服务说里面有从备份恢复的没认过：摆出来问，要求还在，勾了才再交`, async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() => {
+      const { fake } = window;
+      fake.on("tasks.start", ({ saw_restored }) => {
+        if (!saw_restored) {
+          throw fake.refusal("TASK_REFUSED", "restored_unconfirmed");
+        }
+      });
+    });
+    await act(page);
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await expect(page.getByRole("dialog")).toContainText(SEND_AGAIN);
+    await expect(begin(page)).toBeDisabled();
+    if (from !== "叫它改") await expect(wish(page)).toHaveValue("要突出校注");
+    await known(page).check();
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(2);
+    const [, second] = await calls(page, "tasks.start");
+    expect(second!.params).toMatchObject({ saw_restored: true });
+    expect(JSON.stringify(second!.params)).toContain("要突出校注");
+  });
+}
+
+/** 钮是灰的，硬点也不交。 */
+const cannotYet = async (page: Page) => {
+  await expect(begin(page)).toBeDisabled();
+  await expect(page.getByRole("dialog")).toContainText(
+    "照现在的重新读过才能定",
+  );
+  await begin(page).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await page.waitForTimeout(200);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+};
+const broken = (page: Page, now: boolean) =>
+  page.evaluate((now) => {
+    const { fake } = window;
+    fake.on("tasks.preview", () => {
+      if (!now) return fake.reply("tasks.preview", "first_review");
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+  }, now);
+
+for (const how of ["还没读回来", "没读成", "旧的回话晚到"] as const) {
+  test(`“新建”框开着时换过书库，要用哪个模型${how}：钮是灰的，填的都在；读到现在的才能开始`, async ({
+    page,
+  }) => {
+    await open(page);
+    if (how === "旧的回话晚到") {
+      await page.evaluate(() =>
+        window.fake.hold("tasks.preview", { answered: true }),
+      );
+    }
+    await BEGINS["新建"]!(page);
+    if (how === "旧的回话晚到") {
+      await expect.poll(() => calls(page, "tasks.preview")).not.toEqual([]);
+      await page.evaluate(() => {
+        const { fake } = window;
+        fake.operation("r", {
+          kind: { name: "backup.restore" },
+          status: { state: "ended", end: { result: "succeeded" } },
+        });
+        fake.release("tasks.preview");
+        fake.hold("tasks.preview");
+      });
+    } else {
+      await expect(begin(page)).toBeEnabled();
+      if (how === "没读成") await broken(page, true);
+      else await page.evaluate(() => window.fake.hold("tasks.preview"));
+    }
+    await swapping(page, true);
+    await cannotYet(page);
+    await expect(wish(page)).toHaveValue("要突出校注");
+    if (how === "没读成") {
+      await broken(page, false);
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "再试一次" })
+        .click();
+    } else {
+      await page.evaluate(() => window.fake.release("tasks.preview"));
+    }
+    await expect(begin(page)).toBeEnabled();
+    await begin(page).click();
+    await expect(created(page).getByRole("alert")).toContainText("AI 没有开始");
+    await begin(page).click();
+    expect(await started(page)).toMatchObject({ asked: "要突出校注" });
+  });
+}
+
+for (const [what, ask] of Object.entries(BEGINS)) {
+  test(`换过书库才打开${what}的框，要用哪个模型没读成：不拿以前读到的顶；读成了一下就开始`, async ({
+    page,
+  }) => {
+    await open(page);
+    // 换库以前开过一次，读到过。
+    await ask(page);
+    await expect(begin(page)).toBeEnabled();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "取消" })
+      .click();
+    await swapping(page, true);
+    await broken(page, true);
+    await ask(page);
+    await cannotYet(page);
+    await broken(page, false);
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "再试一次" })
+      .click();
+    await begin(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("“新建”里同意了重发，再换过书库：同样的号也要重新同意，填的都在", async ({
+  page,
+}) => {
+  await open(page);
+  await sentBefore(page);
+  await BEGINS["新建"]!(page);
+  const agree = created(page).getByRole("checkbox", { name: /同意重发/ });
+  await agree.check();
+  await expect(begin(page)).toBeEnabled();
+  await swapping(page, true);
+  await expect(agree).not.toBeChecked();
+  await expect(begin(page)).toBeDisabled();
+  await expect(wish(page)).toHaveValue("要突出校注");
+  expect(await calls(page, "tasks.start")).toEqual([]);
+  await agree.check();
+  await begin(page).click();
+  await begin(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
 });

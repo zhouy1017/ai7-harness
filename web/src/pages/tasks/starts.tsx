@@ -216,14 +216,22 @@ export class Starts {
   constructor(private readonly app: App) {
     // 换过书库，拦着的那几件的话跟着变。
     let library = libraryOf(app);
+    /** 缓存里的是照第几个书库读的。 */
+    let read = library;
     const look = () => {
-      if (library === libraryOf(app)) return;
-      library = libraryOf(app);
-      this.changed();
+      if (library !== libraryOf(app)) {
+        library = libraryOf(app);
+        this.changed();
+      }
+      if (read === library || swapping(app)) return;
+      read = library;
+      // 版本号不能拿来比了，整份重读。
+      app.cache.restarted();
     };
     app.operations.all.subscribe(look);
     app.operations.judged.subscribe(look);
     app.reopening.subscribe(look);
+    app.link.subscribe(look);
   }
 
   /**
@@ -332,15 +340,16 @@ export function useStarts(): Starts {
 
 /**
  * 勾没勾“同意重发”。认的是看着的 `attempts` 那几次；同样的一件、同样的几次又交过一笔、说了“不查了”的，
- * 哪怕还是那几次，也要重新勾。`more` 也变了的也要。
+ * 哪怕还是那几次，也要重新勾。换过书库的、`more` 变了的也要。
  */
 export function useAgreed(
   job: string,
   attempts: readonly AttemptId[],
   more = "",
 ): [agreed: boolean, agree: (yes: boolean) => void] {
+  const library = libraryOf(useApp());
   const drops = useStarts().drops(job, ...attempts);
-  const now = `${drops} ${[...attempts].sort().join()} ${more}`;
+  const now = `${library} ${drops} ${[...attempts].sort().join()} ${more}`;
   const [to, setTo] = useState<string>();
   return [to === now, (yes) => setTo(yes ? now : undefined)];
 }

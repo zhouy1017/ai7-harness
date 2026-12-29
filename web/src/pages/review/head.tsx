@@ -5,6 +5,7 @@ import type { BriefNow } from "../../generated/BriefNow";
 import type { ChapterId } from "../../generated/ChapterId";
 import type { OrderStatus } from "../../generated/OrderStatus";
 import type { TaskAction } from "../../generated/TaskAction";
+import type { TaskChange } from "../../generated/TaskChange";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import { useApp } from "../../shell/context";
 import { useLatest } from "../../shell/tasks";
@@ -15,7 +16,9 @@ import {
   TASK_ACTIONS,
 } from "../../features/why/words";
 import type { Session } from "../manuscript/session";
-import { useAskRestored } from "../tasks/restored";
+import { useRenewed } from "../tasks/dialogs";
+import { detailOf, useLibrary, useTaskNow } from "../tasks/now";
+import { type GoOn, useAskRestored } from "../tasks/restored";
 import { useSameLibrary } from "../tasks/starts";
 import { timeOf } from "../versions/state";
 import type { Act } from "./act";
@@ -198,33 +201,24 @@ function Running({
     at("上一次看是停在", before) ||
     stateWords(task);
   const [sure, setSure] = useState(false);
-  const change = (
-    kind:
-      "continue" | "cancel" | "continue_now" | "cancel_plan" | "restore_plan",
-  ) => {
-    const plan = task.plan?.plan;
-    const made =
-      kind === "continue" || kind === "cancel"
-        ? { kind }
-        : plan && { kind, plan };
-    if (!made) return;
+  const hand = (change: TaskChange) =>
     act.run(
       {
         name: "tasks.change",
-        params: { manuscript: task.manuscript, task: id, change: made },
+        params: { manuscript: task.manuscript, task: id, change },
       },
       () => setSure(false),
     );
-  };
+  const plan = task.plan;
   const goingOn = useAskRestored();
-  const goOn = (kind: "continue" | "continue_now") =>
-    goingOn.ask({ book, task: id, read: task }, () => change(kind));
+  const goOn = (how: GoOn) =>
+    goingOn.ask({ book, task: id, read: task, how }, hand);
   const toTasks = () => app.go({ page: "tasks", task: id });
   const DO: Record<TaskAction, () => void> = {
-    continue: () => goOn("continue"),
-    continue_now: () => goOn("continue_now"),
-    cancel_plan: () => change("cancel_plan"),
-    restore_plan: () => change("restore_plan"),
+    continue: () => goOn({ kind: "continue" }),
+    continue_now: () => plan && goOn({ kind: "continue_now", plan: plan.plan }),
+    cancel_plan: () => plan && hand({ kind: "cancel_plan", plan: plan.plan }),
+    restore_plan: () => plan && hand({ kind: "restore_plan", plan: plan.plan }),
     cancel: () => setSure(true),
     switch_route: toTasks,
     resend: toTasks,
@@ -233,7 +227,6 @@ function Running({
     see_result: see,
   };
   const why = task.why && gapWords(task.why);
-  const plan = task.plan;
   return (
     <>
       <div class="ai7-row">
@@ -291,8 +284,9 @@ function Running({
       {goingOn.box}
       {sure && (
         <Cancel
+          task={task}
           busy={act.state !== "idle"}
-          onSure={() => change("cancel")}
+          onSure={() => hand({ kind: "cancel" })}
           onClose={() => setSure(false)}
         />
       )}
@@ -300,12 +294,14 @@ function Running({
   );
 }
 
-/** 取消以前问一声。开着的时候换过书库的，看过现在的样子再点才算。 */
+/** 取消以前问一声。换过书库的，重新读过、现在还能取消才给点；开着的时候换的，看过再点才算。 */
 function Cancel({
+  task,
   busy,
   onSure,
   onClose,
 }: {
+  task: TaskSummary;
   busy: boolean;
   onSure: () => void;
   onClose: () => void;
@@ -313,16 +309,28 @@ function Cancel({
   const { same, why } = useSameLibrary(
     "没有取消。看看任务现在的样子，要取消就再点一次。",
   );
+  const { library } = useLibrary();
+  const now = useTaskNow(task);
+  const { sure, says } = useRenewed([[detailOf(task), now]]);
+  const gone = library > 0 && sure && !now.value!.actions.includes("cancel");
   return (
-    <p role="group" aria-label="确认取消">
-      取消以后，这个任务不再往下做；已经查出来的照样留着。正在发的请求可能照样计费。
-      {why}
-      <button type="button" disabled={busy} onClick={() => same() && onSure()}>
-        确定取消任务
-      </button>
-      <button type="button" onClick={onClose}>
-        不取消
-      </button>
-    </p>
+    <>
+      <p role="group" aria-label="确认取消">
+        取消以后，这个任务不再往下做；已经查出来的照样留着。正在发的请求可能照样计费。
+        {why}
+        {gone && `它现在是“${stateWords(now.value!)}”，用不着取消了。`}
+        <button
+          type="button"
+          disabled={busy || !sure || gone}
+          onClick={() => same() && onSure()}
+        >
+          确定取消任务
+        </button>
+        <button type="button" onClick={onClose}>
+          不取消
+        </button>
+      </p>
+      {says}
+    </>
   );
 }

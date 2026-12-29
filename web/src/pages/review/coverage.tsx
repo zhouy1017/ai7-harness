@@ -275,12 +275,11 @@ function Gap({
     continue: () => {
       const { task } = gap;
       if (!task) return;
-      const change = { kind: "continue" } as const;
-      const params = { manuscript, task, change };
-      // 缺口自己说不出任务是不是恢复回来的，先读任务。
-      ask({ book, task }, () =>
-        act.run({ name: "tasks.change", params }, () =>
-          session.say("接着审了。"),
+      // 缺口自己说不出任务是不是恢复回来的、现在还能不能继续，先读任务。
+      ask({ book, task, how: { kind: "continue" } }, (change) =>
+        act.run(
+          { name: "tasks.change", params: { manuscript, task, change } },
+          () => session.say("接着审了。"),
         ),
       );
     },

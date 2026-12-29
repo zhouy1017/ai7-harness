@@ -14,13 +14,16 @@ import type { TaskRequest } from "../../generated/TaskRequest";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { WriteOp } from "../../generated/WriteOp";
 import { gapWords, TASK_ACTIONS, unknownWords } from "../../features/why/words";
-import { useApp, useRead } from "../../shell/context";
+import { useApp } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { useLatest } from "../../shell/tasks";
 import { randomId } from "../../transport/id";
 import type { Session } from "../manuscript/session";
 import { idOf, nameOf, OnlyThisTime } from "../tasks/routes";
-import { continueWords, useAskRestored } from "../tasks/restored";
+import { gotOf, useLibrary, useNow } from "../tasks/now";
+import { useRenewed } from "../tasks/dialogs";
+import { continueWords, type GoOn, useAskRestored } from "../tasks/restored";
+import { isRestored, useSawRestored } from "../tasks/sawRestored";
 import {
   Blocked,
   jobOf,
@@ -30,7 +33,7 @@ import {
 } from "../tasks/starts";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
-import { type Got, inHand, type Review, useFresh, useGot } from "./reads";
+import { type Got, inHand, type Review, useFresh } from "./reads";
 import { Say } from "./say";
 import { LEVELS, TIERS } from "./words";
 
@@ -82,10 +85,30 @@ export function StartBox(props: Props) {
   const starts = useStarts();
   const { same, why } = useSameLibrary();
   const [other, setOther] = useState("");
-  const settings = useRead({ name: "settings.read" }).value;
-  const providers = useRead({ name: "settings.providers" }).value;
-  const name = (route: Route) => nameOf(route, settings, providers);
-  const schemes = useGot({ name: "review.schemes", params: { book } });
+  const { library, unsettled } = useLibrary();
+  const settingsOp = { name: "settings.read" } as const;
+  const providersOp = { name: "settings.providers" } as const;
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  const name = (route: Route) => nameOf(route, settings.value, providers.value);
+  const schemesNow = useNow({ name: "review.schemes", params: { book } });
+  const schemes = gotOf(schemesNow);
+  // 停着的审阅里有没有恢复回来的，和页头看的是同一份。
+  const haltedOp = {
+    name: "tasks.page",
+    params: { book, group: "needs_editor", after: null },
+  } as const;
+  const halted = useNow(haltedOp);
+  // 换过书库的，这几样要是现在的才能开始。没有换过的，名字没读到也照样能开始。
+  const renewed = useRenewed(
+    library > 0
+      ? [
+          [settingsOp, settings],
+          [providersOp, providers],
+          [haltedOp, halted],
+        ]
+      : [],
+  );
   const choices = inHand(schemes)?.value;
   // 摆得出来的才交：选过的方案、勾过的章后来没有了，就不算选了。
   const chosen =
@@ -125,8 +148,19 @@ export function StartBox(props: Props) {
   // 别的任务往下走一步，任务那几组也会重读，不为它重算。
   const mine = JSON.stringify(inHand(reviews)?.value.task);
   const preview = useFresh(
-    request && { name: "tasks.preview", params: { manuscript, request } },
-    [brief, schemes, chapters, mine, act.settled],
+    request && !(library > 0 && unsettled)
+      ? { name: "tasks.preview", params: { manuscript, request } }
+      : undefined,
+    [
+      brief,
+      schemesNow.value,
+      schemesNow.version,
+      schemesNow.error,
+      chapters,
+      mine,
+      act.settled,
+      library,
+    ],
   );
   const seen = preview.state === "sure" ? preview.value : undefined;
   const scope = seen?.review;
@@ -142,10 +176,31 @@ export function StartBox(props: Props) {
   const [allowed, allow] = useAgreed(job, resend);
   /** 别处交的一件带着同样的几次，还没查清。同样是审阅的，写在这一页上面了。 */
   const held = blocked ? undefined : starts.blocking(job, resend);
+  // 服务说过有没认的，就一直问，不看这一页看没看出来。
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (act.unasked) setRefused(true);
+  }, [act.unasked]);
+  const restored = useSawRestored(
+    !!seen &&
+      (refused ||
+        !!seen.restored ||
+        !!halted.value?.items.some(
+          (one) =>
+            one.kind === "review" &&
+            one.manuscript === manuscript &&
+            isRestored(one),
+        )),
+    `${seen?.restored} ${JSON.stringify(request)} ${resend.join()}`,
+    locked,
+  );
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
     !!request &&
     !!scope &&
+    renewed.sure &&
+    (library === 0 || schemesNow.sure) &&
+    restored.ready &&
     !nothing &&
     (!major || !!big) &&
     (resend.length === 0 || allowed);
@@ -165,6 +220,7 @@ export function StartBox(props: Props) {
           ? seen!.routes.map(({ tier }) => ({ tier, route: only }))
           : [],
         resend,
+        ...restored.saw,
       },
     };
     setUnsaved(false);
@@ -322,6 +378,7 @@ export function StartBox(props: Props) {
                 )}
               </Seen>
             )}
+            {renewed.says}
           </div>
           {nothing && <p>没有要补的缺口。</p>}
           {major && (
@@ -375,6 +432,7 @@ export function StartBox(props: Props) {
               </label>
             </div>
           )}
+          {restored.box}
         </>
       )}
       {held && !locked && <Blocked key={held.task} start={held} />}
@@ -508,13 +566,13 @@ function ResumeTask({
   const task = useLatest(read);
   const plan = task.plan?.plan;
   const goingOn = useAskRestored();
-  const change = task.actions.includes("continue")
-    ? ({ kind: "continue" } as const)
+  const how: GoOn | undefined = task.actions.includes("continue")
+    ? { kind: "continue" }
     : task.actions.includes("continue_now") && plan
-      ? ({ kind: "continue_now", plan } as const)
+      ? { kind: "continue_now", plan }
       : undefined;
   // 问着的时候任务变了，框还要在：由它说清楚。
-  if (!change) {
+  if (!how) {
     return (
       <>
         {none}
@@ -522,7 +580,7 @@ function ResumeTask({
       </>
     );
   }
-  const go = () =>
+  const go = (change: GoOn) =>
     act.run(
       {
         name: "tasks.change",
@@ -541,10 +599,10 @@ function ResumeTask({
         class="primary"
         disabled={act.state !== "idle"}
         onClick={() =>
-          goingOn.ask({ book: task.book, task: task.task, read: task }, go)
+          goingOn.ask({ book: task.book, task: task.task, read: task, how }, go)
         }
       >
-        {TASK_ACTIONS[change.kind]}
+        {TASK_ACTIONS[how.kind]}
       </button>
       {goingOn.box}
     </>

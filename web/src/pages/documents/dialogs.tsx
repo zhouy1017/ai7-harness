@@ -9,9 +9,11 @@ import type { ManuscriptId } from "../../generated/ManuscriptId";
 import type { TaskPreview } from "../../generated/TaskPreview";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import { TASK_ACTIONS } from "../../features/why/words";
-import { useApp, useRead, useShown } from "../../shell/context";
-import { ReadFailed } from "../../shell/pieces";
+import { useApp, useShown } from "../../shell/context";
 import { randomId } from "../../transport/id";
+import { useRenewed } from "../tasks/dialogs";
+import { useNow } from "../tasks/now";
+import { type Saw, useSawRestored } from "../tasks/sawRestored";
 import { Blocked, useAgreed, useSameLibrary, useStarts } from "../tasks/starts";
 import type { Filling, Written } from "./desk";
 import { WantedFields } from "./wanted";
@@ -50,27 +52,47 @@ function Dialog({
   );
 }
 
+/** 开始以前编辑认过的：同意重发哪几次，知道里面有从备份恢复的。 */
+export type Consent = { resend: AttemptId[] } & Saw;
+
 /**
- * 用哪个模型、缺什么、以前发过没有，同样的一件（`job`）是不是还占着。`ready` 是能不能开始。
+ * 用哪个模型、缺什么、以前发过没有、有没有从备份恢复的，同样的一件（`job`）是不是还占着。`ready` 是能不能
+ * 开始，`consent` 是编辑认过什么，跟着交出去。`refused` 是刚交过一次，服务说有恢复回来的、编辑没有认过。
  */
-function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
+function useCheck(
+  manuscript: ManuscriptId,
+  request: TaskRequest,
+  job: string,
+  refused = false,
+) {
   const op = {
     name: "tasks.preview",
     params: { manuscript, request },
   } as const;
-  const { value, error } = useRead(op);
+  const seen = useNow(op);
+  const { value } = seen;
+  const { sure, says } = useRenewed([[op, seen]]);
   const attempts: AttemptId[] =
     value?.unknown.map(({ attempt }) => attempt) ?? [];
   const before = useStarts().blocking(job, attempts);
   // 同意的是看到的这几次、这一件事。名单变了，换了写哪一种，都要重新同意。
   const [agreed, agree] = useAgreed(job, attempts, JSON.stringify(request));
+  const restored = useSawRestored(
+    !!value && (refused || !!value.restored),
+    `${value?.restored} ${JSON.stringify(request)}`,
+  );
   const none = !!value?.routes.some(({ route }) => !route);
   const short = none || !!value?.missing.length;
   const ready =
-    !!value && !short && !before && (attempts.length === 0 || agreed);
+    sure &&
+    !short &&
+    !before &&
+    restored.ready &&
+    (attempts.length === 0 || agreed);
+  const consent: Consent = { resend: attempts, ...restored.saw };
   return {
     ready,
-    resend: attempts,
+    consent,
     node: (
       <>
         <Seen
@@ -78,8 +100,10 @@ function useCheck(manuscript: ManuscriptId, request: TaskRequest, job: string) {
           short={short}
           agreed={agreed}
           onAgree={agree}
-          failed={error && <ReadFailed op={op} error={error} />}
+          failed={!!seen.error}
         />
+        {restored.box}
+        {says}
         {before && <Blocked key={before.task} start={before} />}
       </>
     ),
@@ -97,10 +121,11 @@ function Seen({
   short: boolean;
   agreed: boolean;
   onAgree: (agreed: boolean) => void;
-  failed: ComponentChildren;
+  /** 没读成：缘由另外说。 */
+  failed: boolean;
 }) {
   const app = useApp();
-  if (!preview) return <>{failed || <p>正在看用哪个模型…</p>}</>;
+  if (!preview) return failed ? null : <p>正在看用哪个模型…</p>;
   return (
     <>
       <ul aria-label="用的模型">
@@ -140,6 +165,7 @@ export function ConfirmRevise({
   whole,
   request,
   job,
+  refused,
   onClose,
   onStart,
 }: {
@@ -151,10 +177,12 @@ export function ConfirmRevise({
   request: TaskRequest;
   /** 见 `jobOf`。 */
   job: string;
+  /** 见 `useCheck`。 */
+  refused: boolean;
   onClose: () => void;
-  onStart: (resend: AttemptId[]) => void;
+  onStart: (consent: Consent) => void;
 }) {
-  const check = useCheck(manuscript, request, job);
+  const check = useCheck(manuscript, request, job, refused);
   return (
     <Dialog label={name} onClose={onClose}>
       <p>范围：{whole}。写完另起一版，原来的各版不动。</p>
@@ -169,7 +197,7 @@ export function ConfirmRevise({
           disabled={!check.ready}
           onClick={() => {
             onClose();
-            onStart(check.resend);
+            onStart(check.consent);
           }}
         >
           开始
@@ -196,9 +224,9 @@ export function NewDocument({
   onChange: (filling: Filling) => void;
   onClose: () => void;
   onLeave: () => void;
-  onStart: (written: Written, resend: AttemptId[]) => void;
+  onStart: (written: Written, consent: Consent) => void;
 }) {
-  const { wanted, asked, again, unsure } = filling;
+  const { wanted, asked, again, unsure, refused } = filling;
   // 看模型用不着那几个字：打一个字就问一次服务不值得。
   const [document] = useState(() => randomId<DocumentId>());
   const request = {
@@ -208,7 +236,7 @@ export function NewDocument({
     audience: null,
     asked: null,
   } as const;
-  const check = useCheck(manuscript, request, job);
+  const check = useCheck(manuscript, request, job, refused);
   const { same, why } = useSameLibrary();
   return (
     <Dialog label="新建文档" onClose={onClose} onLeave={onLeave}>
@@ -248,7 +276,7 @@ export function NewDocument({
           class="primary"
           disabled={!check.ready}
           onClick={() =>
-            same() && onStart({ wanted, asked: asked.trim() }, check.resend)
+            same() && onStart({ wanted, asked: asked.trim() }, check.consent)
           }
         >
           开始写

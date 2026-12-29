@@ -63,7 +63,9 @@ export function VersionsRail({
           存为版本
         </button>
       </form>
-      {versions.error && <ReadFailed op={op} error={versions.error} />}
+      {versions.error && (
+        <ReadFailed op={op} error={versions.error} again={versions.again} />
+      )}
       <ul aria-label="全部版本">
         <li>
           <button

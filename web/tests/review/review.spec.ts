@@ -1,10 +1,11 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { BriefNow } from "../../src/generated/BriefNow";
 import type { Coverage } from "../../src/generated/Coverage";
 import type { CoverageState } from "../../src/generated/CoverageState";
 import type { Finding } from "../../src/generated/Finding";
 import type { Mark } from "../../src/generated/Mark";
 import { FAILURES } from "../../src/generated/replies";
+import type { ReadOp } from "../../src/generated/ReadOp";
 import type { Schemes } from "../../src/generated/Schemes";
 import type { ServiceError } from "../../src/generated/ServiceError";
 import type { TaskDetail } from "../../src/generated/TaskDetail";
@@ -2001,6 +2002,16 @@ test("在审阅页开始、没有查清：到任务页也不能给这本书补�
   expect(await sent(page, "tasks.start")).toHaveLength(1);
 });
 
+/** 服务答得出设置和服务商：换过书库以后，用哪个模型要照现在的说，读不成的不让开始。 */
+const named = (page: Page) =>
+  page.evaluate(() => {
+    const { fake } = window;
+    fake.on("settings.read", () => fake.reply("settings.read", "three_tiers"));
+    fake.on("settings.providers", () =>
+      fake.reply("settings.providers", "every_kind"),
+    );
+  });
+
 for (const [range, done] of [
   ["全书", false],
   ["全书", true],
@@ -2010,7 +2021,7 @@ for (const [range, done] of [
   test(`审阅页开始的框开着时${done ? "换过书库" : "正在换书库"}（${range}）：点开始不开始，说清楚，选的留着；换好了看过再点才开始`, async ({
     page,
   }) => {
-    await mount(page, { tasks: [] });
+    await mount(page, { tasks: [] }, () => named(page));
     await button(page, "开始审阅").click();
     const box = dialog(page);
     const pick = box.getByRole("radio", { name: new RegExp(`^${range}`) });
@@ -2249,7 +2260,10 @@ for (const from of ["页头", "开始审阅的框", "覆盖与缺口"] as const)
     await sure.click();
     await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
     const [only] = await sent(page, "tasks.change");
-    expect(only!.params.change).toEqual({ kind: "continue" });
+    expect(only!.params.change).toEqual({
+      kind: "continue",
+      saw_restored: true,
+    });
     await expect(asks).toHaveCount(0);
   });
 }
@@ -2272,3 +2286,384 @@ test("缺口上点接着做，任务没读成：不交", async ({ page }) => {
   await page.waitForTimeout(300);
   expect(await sent(page, "tasks.change")).toEqual([]);
 });
+
+// ---- 恢复回来的，和换过书库以后照什么定
+
+const SEND_AGAIN = "备份以后做过的可能会重新发送，再算一次钱";
+const known = (page: Page) =>
+  dialog(page).getByRole("checkbox", { name: /知道了，还是要开始/ });
+/** 开始审阅、开始补查的那个钮。 */
+const begin = (page: Page) =>
+  dialog(page).getByRole("button", { name: /^开始(审阅|补查)$/ });
+
+/** 打开开始审阅的框的几处。 */
+const BEGINS: Record<string, (page: Page) => Promise<unknown>> = {
+  页头的开始审阅: (page) => button(page, "开始审阅").click(),
+  页头的补查: (page) =>
+    head(page).getByRole("button", { name: "补查没查到的" }).click(),
+  覆盖页的补查: async (page) => {
+    await button(page, "覆盖与缺口").click();
+    await page.getByRole("button", { name: "补查这一部分" }).first().click();
+  },
+};
+const HALTED: TaskSummary = { ...task, actions: ["fill_gaps", "cancel"] };
+
+for (const [from, ask] of Object.entries(BEGINS)) {
+  for (const by of ["任务是恢复回来的", "预览说有两处恢复回来的"] as const) {
+    test(`${from}，${by}：先说可能再算一次钱，勾了才能开始，带着记号交`, async ({
+      page,
+    }) => {
+      const restored = by === "任务是恢复回来的";
+      await mount(page, {
+        tasks: [{ ...HALTED, why: restored ? { kind: "restored" } : null }],
+      });
+      if (!restored) {
+        await page.evaluate(() => {
+          window.served.preview.restored = 2;
+        });
+      }
+      await ask(page);
+      await expect(dialog(page)).toContainText(SEND_AGAIN);
+      await expect(begin(page)).toBeDisabled();
+      expect(await sent(page, "tasks.start")).toEqual([]);
+      await known(page).check();
+      await begin(page).click();
+      await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+      const [only] = await sent(page, "tasks.start");
+      expect(only!.params).toMatchObject({ saw_restored: true, resend: [] });
+    });
+  }
+
+  test(`${from}，没有恢复回来的：不多问，也不带记号`, async ({ page }) => {
+    await mount(page, { tasks: [HALTED] });
+    await ask(page);
+    await expect(begin(page)).toBeEnabled();
+    await expect(known(page)).toHaveCount(0);
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    const [only] = await sent(page, "tasks.start");
+    expect(only!.params).not.toHaveProperty("saw_restored");
+  });
+}
+
+test("开始审阅交了，服务说里面有恢复回来的没认过：重新读预览再问，勾了才再交", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [HALTED] });
+  await page.evaluate(() => {
+    const { fake } = window;
+    fake.on("tasks.start", ({ saw_restored }) => {
+      if (!saw_restored) {
+        throw fake.refusal("TASK_REFUSED", "restored_unconfirmed");
+      }
+    });
+  });
+  await button(page, "开始审阅").click();
+  await expect(begin(page)).toBeEnabled();
+  const previews = (await sent(page, "tasks.preview")).length;
+  await begin(page).click();
+  await expect(dialog(page)).toContainText(SEND_AGAIN);
+  await expect(begin(page)).toBeDisabled();
+  expect(await sent(page, "tasks.start")).toHaveLength(1);
+  expect((await sent(page, "tasks.preview")).length).toBeGreaterThan(previews);
+  await known(page).check();
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(2);
+  const [, second] = await sent(page, "tasks.start");
+  expect(second!.params.saw_restored).toBe(true);
+});
+
+/** 钮是灰的，硬点也不交。 */
+const cannotYet = async (page: Page, go: Locator, sends: string) => {
+  await expect(go).toBeDisabled();
+  await go.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await page.waitForTimeout(200);
+  expect(await sent(page, sends)).toEqual([]);
+};
+/** 换好的通知先到，换库以前问的回话跟着到；换过以后问的先扣着。 */
+const lateAnswer = async (page: Page, read: ReadOp["name"]) => {
+  await page.evaluate((read) => {
+    const { fake } = window;
+    fake.operation("r", {
+      kind: { name: "backup.restore" },
+      status: { state: "ended", end: { result: "succeeded" } },
+    });
+    fake.release(read);
+    fake.hold(read);
+  }, read);
+  await swapping(page, true);
+};
+
+for (const read of [
+  "tasks.preview",
+  "review.schemes",
+  "tasks.page",
+  "settings.read",
+  "settings.providers",
+] as const) {
+  const trouble = read === "tasks.page" ? "tasks.page/needs_editor" : read;
+
+  test(`开始审阅的框开着时换过书库，${read} 还没重新读回来：钮是灰的；读回来了才行`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [HALTED] }, () => named(page));
+    await button(page, "开始审阅").click();
+    await expect(begin(page)).toBeEnabled();
+    await page.evaluate((read) => window.fake.hold(read), read);
+    await swapping(page, true);
+    await cannotYet(page, begin(page), "tasks.start");
+    await page.evaluate((read) => window.fake.release(read), read);
+    await begin(page).click();
+    await expect(dialog(page).getByRole("alert")).toContainText("AI 没有开始");
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+
+  test(`换过书库才打开开始审阅的框，${read} 没读成：不拿以前读到的顶，有“再试一次”；读成了才行`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [HALTED] }, () => named(page));
+    await page.evaluate(() => {
+      const { fake } = window;
+      for (const name of ["settings.read", "settings.providers"] as const) {
+        fake.on(name, () => {
+          if (window.trouble.broken.includes(name)) {
+            throw window.failure({
+              code: "TIMED_OUT",
+              reason: { kind: "nothing_written", limit_ms: 30000 },
+            });
+          }
+          return name === "settings.read"
+            ? fake.reply(name, "three_tiers")
+            : (fake.reply("settings.providers", "every_kind") as never);
+        });
+      }
+    });
+    await button(page, "开始审阅").click();
+    await expect(begin(page)).toBeEnabled();
+    await button(page, "先不开始").click();
+    await page.evaluate((name) => {
+      window.trouble.broken = [name];
+    }, trouble);
+    await swapping(page, true);
+    await button(page, "开始审阅").click();
+    const retry = dialog(page).getByRole("button", { name: "再试一次" });
+    await expect(retry.first()).toBeVisible();
+    await cannotYet(page, begin(page), "tasks.start");
+    await page.evaluate(() => {
+      window.trouble.broken = [];
+    });
+    await retry.first().click();
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+
+  test(`换库以前问的 ${read} 晚到：开始审阅的框不算数，等换过以后问的`, async ({
+    page,
+  }) => {
+    await mount(page, { tasks: [HALTED] }, () => named(page));
+    const asked = async () => (await sent(page, read)).length;
+    const before = await asked();
+    await page.evaluate((read) => {
+      const { fake } = window;
+      fake.hold(read, { answered: true });
+      fake.change("tasks", "first");
+      fake.change("rules", "first");
+      fake.change("rules", null);
+    }, read);
+    await button(page, "开始审阅").click();
+    await expect.poll(asked).toBeGreaterThan(before);
+    await lateAnswer(page, read);
+    await cannotYet(page, begin(page), "tasks.start");
+    await page.evaluate((read) => window.fake.release(read), read);
+    await begin(page).click();
+    await expect(dialog(page).getByRole("alert")).toContainText("AI 没有开始");
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+test("开始审阅的框开着时换过书库，换上来的缺口和模型都变了：头一下只说清楚，照新的看过才交", async ({
+  page,
+}) => {
+  await mount(page, { tasks: [HALTED] }, () => named(page));
+  await button(page, "开始审阅").click();
+  await expect(begin(page)).toBeEnabled();
+  await page.evaluate(() => {
+    const { preview } = window.served;
+    const [other] = preview.others;
+    preview.routes = preview.routes.map((one) => ({ ...one, route: other! }));
+    preview.review = { ...preview.review!, updated: 41, reread: 17 };
+  });
+  await swapping(page, true);
+  await expect(dialog(page)).toContainText("按改动更新 41 章，重读 17 章");
+  await expect(
+    dialog(page).getByRole("listitem").filter({ hasText: "sample-other" }),
+  ).not.toHaveCount(0);
+  await begin(page).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("AI 没有开始");
+  expect(await sent(page, "tasks.start")).toEqual([]);
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+});
+
+test("开始审阅的框里同意了重发，再换过书库：同样的号也要重新同意", async ({
+  page,
+}) => {
+  await mount(
+    page,
+    { tasks: [HALTED], preview: "sent_before_and_unknown" },
+    () => named(page),
+  );
+  await button(page, "开始审阅").click();
+  const agree = dialog(page).getByRole("checkbox", { name: /同意重发/ });
+  await agree.check();
+  await expect(begin(page)).toBeEnabled();
+  await swapping(page, true);
+  await expect(agree).not.toBeChecked();
+  await expect(begin(page)).toBeDisabled();
+  expect(await sent(page, "tasks.start")).toEqual([]);
+  await agree.check();
+  await begin(page).click();
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+});
+
+const sureCancel = (page: Page) => button(page, "确定取消任务");
+
+for (const how of ["还没读回来", "没读成", "旧的回话晚到"] as const) {
+  test(`审阅页取消的确认开着时换过书库，任务${how}：钮是灰的；读到现在的才能取消`, async ({
+    page,
+  }) => {
+    await mount(page);
+    await button(page, "取消任务").click();
+    await expect(sureCancel(page)).toBeEnabled();
+    if (how === "没读成") {
+      await page.evaluate(() => {
+        window.trouble.broken = ["tasks.one"];
+      });
+      await swapping(page, true);
+    } else if (how === "还没读回来") {
+      await page.evaluate(() => window.fake.hold("tasks.one"));
+      await swapping(page, true);
+    } else {
+      await page.evaluate(() => {
+        const { fake } = window;
+        fake.hold("tasks.one", { answered: true });
+        const params = { book: "first", task: "t1" } as never;
+        void window.app.client.read({ name: "tasks.one", params });
+      });
+      await lateAnswer(page, "tasks.one");
+    }
+    await cannotYet(page, sureCancel(page), "tasks.change");
+    if (how === "没读成") {
+      await page.evaluate(() => {
+        window.trouble.broken = [];
+      });
+      // 下面标准那一行也读这个任务，也有一个“再试一次”。
+      await head(page)
+        .getByRole("button", { name: "再试一次" })
+        .first()
+        .click();
+    } else {
+      await page.evaluate(() => window.fake.release("tasks.one"));
+    }
+    await sureCancel(page).click();
+    await expect(page.getByRole("group", { name: "确认取消" })).toContainText(
+      "没有取消",
+    );
+    await sureCancel(page).click();
+    await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
+  });
+}
+
+for (const when of ["开着时换过", "换过才打开"] as const) {
+  test(`审阅页取消的确认${when}书库，换上来的已经取消了：说现在怎样，不能再取消`, async ({
+    page,
+  }) => {
+    await mount(page);
+    if (when === "开着时换过") await button(page, "取消任务").click();
+    await page.evaluate(() => {
+      window.fake.hold("tasks.page");
+      window.served.detail.summary = {
+        ...window.served.detail.summary,
+        state: "cancelled",
+        actions: [],
+      };
+    });
+    await swapping(page, true);
+    if (when === "换过才打开") await button(page, "取消任务").click();
+    await expect(page.getByRole("group", { name: "确认取消" })).toContainText(
+      "它现在是“已取消”，用不着取消了",
+    );
+    await cannotYet(page, sureCancel(page), "tasks.change");
+  });
+}
+
+for (const [from, kind] of [
+  ["页头", "continue_now"],
+  ["开始审阅的框", "continue_now"],
+  ["覆盖与缺口", "continue"],
+] as const) {
+  test(`换过书库在${from}接着做，换上来的已经不是那样了：不交，说清楚`, async ({
+    page,
+  }) => {
+    const plan = {
+      plan: "plan-1" as never,
+      state: "scheduled" as const,
+      why: null,
+      window: "session" as const,
+      resets_at: 4_000_000_000,
+      continue_at: 4_000_000_060,
+      rescheduled: 0,
+    };
+    const halted: TaskSummary = {
+      ...task,
+      why: null,
+      ...(kind === "continue_now" && { plan, actions: ["continue_now"] }),
+    };
+    await mount(page, { tasks: [halted], gaps: [gap({ next: "continue" })] });
+    if (from === "开始审阅的框") {
+      await button(page, "开始审阅").click();
+      await dialog(page).getByRole("radio", { name: /续审/ }).check();
+    }
+    await page.evaluate(
+      ([kind, plan]) => {
+        window.fake.hold("tasks.page");
+        window.served.detail.summary = {
+          ...window.served.detail.summary,
+          ...(kind === "continue"
+            ? { actions: ["cancel"] }
+            : {
+                actions: ["continue_now"],
+                plan: { ...plan, plan: "p2" as never },
+              }),
+        };
+      },
+      [kind, plan] as const,
+    );
+    // 覆盖页的缺口自己说不出任务还能不能继续，没有换过书库也先核。
+    if (from !== "覆盖与缺口") await swapping(page, true);
+    else await button(page, "覆盖与缺口").click();
+    await {
+      页头: () => head(page),
+      开始审阅的框: () => dialog(page),
+      覆盖与缺口: () => page.getByRole("region", { name: "还有缺口的地方" }),
+    }
+      [from]()
+      .getByRole("button", {
+        name: kind === "continue" ? "接着做" : "现在就继续",
+      })
+      .click();
+    await expect(
+      page.getByRole("alert").filter({
+        hasText: kind === "continue" ? "不用再继续了" : "照现在的样子再选",
+      }),
+    ).toBeVisible();
+    await page.waitForTimeout(200);
+    expect(await sent(page, "tasks.change")).toEqual([]);
+  });
+}

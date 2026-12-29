@@ -26,7 +26,7 @@ import {
   SwitchDialog,
 } from "./dialogs";
 import { type Listing, pageOf, usePaged } from "./paged";
-import { useAskRestored } from "./restored";
+import { type GoOn, useAskRestored } from "./restored";
 import { Row } from "./row";
 import { BOOKS, BookUsage } from "./usage";
 import { GROUPS } from "./words";
@@ -48,6 +48,8 @@ const EARLIER =
 type Asking = {
   what: "cancel" | "resend" | "switch_route" | "fill_gaps";
   task: TaskSummary;
+  /** 刚交过一次补查，服务说里面有恢复回来的、编辑没有认过。 */
+  refused?: boolean;
 };
 
 const pageFor = ({ kind }: TaskSummary): BookPage =>
@@ -234,6 +236,14 @@ export function Page() {
       failed: (caught) => {
         start?.over();
         const { error } = toFailure(caught);
+        // 页面没看出来有恢复回来的：再问一遍，认了才带着交。
+        if (
+          starting &&
+          error.code === "TASK_REFUSED" &&
+          error.reason.kind === "restored_unconfirmed"
+        ) {
+          setAsking((now) => now ?? { what: "fill_gaps", task, refused: true });
+        }
         const other =
           error.code === "TASK_REFUSED" &&
           error.reason.kind === "already_running"
@@ -303,12 +313,12 @@ export function Page() {
     switch (action) {
       case "continue":
       case "continue_now": {
-        const one: TaskChange =
+        const how: GoOn =
           action === "continue"
             ? { kind: action }
             : { kind: action, plan: task.plan!.plan };
-        const wanted = { book: task.book, task: task.task, read: task };
-        return goingOn.ask(wanted, () => change(task, one));
+        const wanted = { book: task.book, task: task.task, read: task, how };
+        return goingOn.ask(wanted, (one) => change(task, one));
       }
       case "cancel_plan":
       case "restore_plan":
@@ -429,6 +439,7 @@ export function Page() {
       {asking?.what === "fill_gaps" && (
         <FillDialog
           task={asking.task}
+          refused={asking.refused}
           onClose={close}
           onSure={(start: StartTask) =>
             sureThen(() =>

@@ -25,6 +25,7 @@ import { howItWent, sameLibrary, whyNot } from "../tasks/check";
 import { jobOf, movedSince, startsOf } from "../tasks/starts";
 import { libraryOf } from "../tasks/swaps";
 import { deskOf, type Wanted } from "./desk";
+import type { Consent } from "./dialogs";
 import { SWAPPED as RESTORED, wasKept } from "./kept";
 import { atOf, contentOf } from "./model";
 import { wantedWords } from "./wanted";
@@ -44,6 +45,15 @@ const START_DOUBT =
  * 不查，那一次可能已经开始；假的是查清了，没有开始。
  */
 export type Lost = (dropped: boolean) => void;
+
+/** 服务没有收，是因为里面有要编辑先认的：以前发过、结果不明的，或者从备份恢复的。 */
+const refusedFor = (caught: unknown): Unasked | undefined => {
+  const { code, reason } = toFailure(caught).error;
+  if (code !== "TASK_REFUSED") return undefined;
+  if (reason.kind === "restored_unconfirmed") return "restored";
+  return reason.kind === "resend_unconfirmed" ? "resend" : undefined;
+};
+export type Unasked = "resend" | "restored";
 
 /** 读到现在这一刻以后，换过服务进程。 */
 class Swapped extends Error {}
@@ -269,11 +279,11 @@ export function useActions() {
       what: string;
     },
     rails: DocumentId[],
-    resend: AttemptId[],
+    consent: Consent,
     lost: Lost,
   ): Promise<true | "unsure"> => {
     const task = randomId<TaskId>();
-    const params = { task, manuscript, request, routes: [], resend };
+    const params = { task, manuscript, request, routes: [], ...consent };
     const tell = (text: string) => {
       for (const one of rails) desk.say(one, { from: "ai", text, task });
     };
@@ -281,7 +291,7 @@ export function useActions() {
     const of = `start ${task}`;
     const title = app.session(book)?.book.value.info.title;
     const mine = startsOf(app).begin(
-      { job, what, book, title, attempts: resend },
+      { job, what, book, title, attempts: consent.resend },
       task,
     );
     const none = `查过了，没有开始。${again}`;
@@ -342,7 +352,7 @@ export function useActions() {
    * 有没存成版的手改，先存成一版（FR-DOC-068），再照那一版开始；写完另出一版，原来的都不动。
    * `apart` 是有重名的那几篇怎么分得开，见 `callAll`。
    * 返回开始了没有；说不准的返回 `"unsure"`，后来不占着了、没有开始再叫 `lost`；
-   * 以前发过、要编辑同意重发的，返回这时那一篇到了哪一版：手改可能刚存成一版，再问、再开始都照它。
+   * 要编辑先认的，返回要认的是什么 `ask`，和这时那一篇到了哪一版 `at`：手改可能刚存成一版，再问、再开始都照它。
    */
   const revise = async (
     where: Where,
@@ -351,10 +361,11 @@ export function useActions() {
     how: Revision,
     what: string,
     library: number,
-    resend: AttemptId[],
+    consent: Consent,
     lost: Lost,
-  ): Promise<boolean | "unsure" | { resend: DocumentAt }> => {
+  ): Promise<boolean | "unsure" | { ask: Unasked; at: DocumentAt }> => {
     const { manuscript, document } = where;
+    const { resend } = consent;
     const job = jobOf.revise(document);
     if (blocked(job, resend, document)) return false;
     const drops = startsOf(app).drops(job, ...resend);
@@ -372,7 +383,7 @@ export function useActions() {
       );
       return false;
     };
-    let unconfirmed: DocumentAt | undefined;
+    let unconfirmed: { ask: Unasked; at: DocumentAt } | undefined;
     const done = await alone<true | "unsure">(document, document, async () => {
       if (!sameBooks()) return false;
       let now = await latest(where, document);
@@ -463,26 +474,23 @@ export function useActions() {
             what: `改“${title}”${apart && `（${apart}）`}`,
           },
           [document],
-          resend,
+          consent,
           lost,
         );
       } catch (caught) {
-        // 以前发出去过、结果不明的：由调用的地方问过编辑再带上。
-        const { error } = toFailure(caught);
-        const asks =
-          error.code === "TASK_REFUSED" &&
-          error.reason.kind === "resend_unconfirmed";
-        if (!asks) throw caught;
-        unconfirmed = base;
+        // 要编辑先认的：由调用的地方问过再带上。
+        const ask = refusedFor(caught);
+        if (!ask) throw caught;
+        unconfirmed = { ask, at: base };
         return false;
       }
     });
-    return unconfirmed ? { resend: unconfirmed } : done;
+    return unconfirmed ?? done;
   };
 
   /**
    * 新写一篇，不动已有的。开始了返回它的号，没有开始的返回假；说不准的返回 `"unsure"`，
-   * 后来不占着了、没有开始再叫 `lost`。
+   * 后来不占着了、没有开始再叫 `lost`。里面有从备份恢复的、编辑没有认过，服务没有收的，返回 `"unasked"`。
    * `from` 是编辑在哪一篇旁边叫的：成没成、说不说得准，都在那里说；新的那一篇里也留一份。
    */
   const create = async (
@@ -490,11 +498,11 @@ export function useActions() {
     wanted: Wanted,
     asked: string | null,
     from: DocumentId | undefined,
-    resend: AttemptId[],
+    consent: Consent,
     lost: Lost,
-  ): Promise<DocumentId | "unsure" | false> => {
+  ): Promise<DocumentId | "unsure" | "unasked" | false> => {
     const job = jobOf.write(where.book, wanted.what);
-    if (blocked(job, resend, from)) return false;
+    if (blocked(job, consent.resend, from)) return false;
     // 框里点的，框自己核过了；右栏里说的，正在换的时候也不能开始。
     const moved = movedSince(app, libraryOf(app));
     if (moved) {
@@ -503,6 +511,7 @@ export function useActions() {
     }
     const document = randomId<DocumentId>();
     if (asked) desk.say(document, { from: "me", text: asked });
+    let unasked = false;
     const said = `好，另写一篇${wantedWords(wanted)}，不动已有的。`;
     const done = await alone(document, from, () =>
       start(
@@ -516,10 +525,14 @@ export function useActions() {
           what: `写${KINDS[wanted.what]}`,
         },
         from ? [from, document] : [document],
-        resend,
+        consent,
         lost,
-      ),
+      ).catch((caught) => {
+        unasked = refusedFor(caught) === "restored";
+        throw caught;
+      }),
     );
+    if (unasked) return "unasked";
     return done === true ? document : done;
   };
 

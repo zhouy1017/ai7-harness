@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
 } from "preact/hooks";
-import type { AttemptId } from "../../generated/AttemptId";
 import type { BookId } from "../../generated/BookId";
 import type { DocumentAt } from "../../generated/DocumentAt";
 import type { DocumentId } from "../../generated/DocumentId";
@@ -36,7 +35,7 @@ import {
   type Wanted,
   type Written,
 } from "./desk";
-import { ConfirmRevise, NewDocument } from "./dialogs";
+import { ConfirmRevise, type Consent, NewDocument } from "./dialogs";
 import { unsaved } from "./edits";
 import { useSteady } from "./fresh";
 import { type Doubt, doubtOf } from "./intent";
@@ -183,6 +182,8 @@ export function Page({ session }: { session: Session }) {
     how: Revision;
     /** 打开时是第几个书库：换过的，框里写着的那一版就不是那边的了。 */
     library: number;
+    /** 刚交过一次，服务说里面有从备份恢复的、编辑没有认过。 */
+    refused: boolean;
   }>();
   const focus = useRef<"box" | "fields" | undefined>(undefined);
   const unstarted = desk.unstarted(book);
@@ -282,11 +283,12 @@ export function Page({ session }: { session: Session }) {
     how: Revision,
     name: string,
     library: number,
+    refused = false,
   ) => {
     // 手改刚存成一版的，清单还没有重读：照要改的那一版写。
     const now = docs.map((one) => (one.id === target.id ? target : one));
     const whole = callAll(now).get(target.id)?.whole ?? titleOf(target);
-    setConfirming({ doc: target, whole, name, how, library });
+    setConfirming({ doc: target, whole, name, how, library, refused });
   };
 
   /** 照编辑看见的那一篇那一版 `target` 改。`library` 是他看见的时候是第几个书库。 */
@@ -295,7 +297,7 @@ export function Page({ session }: { session: Session }) {
     how: Revision,
     name: string,
     library: number,
-    resend: AttemptId[] = [],
+    consent: Consent = { resend: [] },
   ) => {
     setView(undefined);
     const asked = how.kind === "continue" ? how.asked : undefined;
@@ -310,14 +312,15 @@ export function Page({ session }: { session: Session }) {
       how,
       asked === undefined ? name : `改：${asked}`,
       library,
-      resend,
+      consent,
       back,
     );
-    const resending = typeof done === "object";
-    if (resending) {
-      confirm({ ...target, at: done.resend }, how, name, library);
+    const asking = typeof done === "object";
+    if (asking) {
+      const refused = done.ask === "restored";
+      confirm({ ...target, at: done.at }, how, name, library, refused);
     }
-    if (!done || resending) back();
+    if (!done || asking) back();
     else if (asked !== undefined) desk.sent(target.id, asked);
   };
 
@@ -347,9 +350,9 @@ export function Page({ session }: { session: Session }) {
    * 见 `Lost`。
    */
   const create = async (
-    { wanted, asked }: Written,
+    { wanted, asked, unsure }: Written,
     back: Lost,
-    resend: AttemptId[] = [],
+    consent: Consent = { resend: [] },
   ) => {
     const from = doc?.id;
     const made = await actions.create(
@@ -357,9 +360,19 @@ export function Page({ session }: { session: Session }) {
       tidy(wanted),
       asked || null,
       from,
-      resend,
+      consent,
       back,
     );
+    // 要编辑先认的，在“新建”的框里问：填的都带过去。
+    if (made === "unasked") {
+      desk.leave(book, {
+        wanted,
+        asked,
+        ...(unsure && { unsure }),
+        refused: true,
+      });
+      return desk.openNew(book);
+    }
     if (!made) return back(false);
     if (made === "unsure" || !idle(from)) return;
     // 光标在说话的框里的，跟到新的一篇那里。
@@ -533,7 +546,9 @@ export function Page({ session }: { session: Session }) {
             <Drop start={start} />
           </p>
         ))}
-        {list.error && <ReadFailed op={op} error={list.error} />}
+        {list.error && (
+          <ReadFailed op={op} error={list.error} again={list.again} />
+        )}
         {!whole && !list.error && <p>正在读…</p>}
         {whole && docs.length === 0 && (
           <p>还没有文档。要写新闻稿、内容简介这一类，点“新建”。</p>
@@ -674,16 +689,16 @@ export function Page({ session }: { session: Session }) {
           onChange={(next) => desk.creating(book).set(next)}
           onClose={() => desk.closeNew(book)}
           onLeave={() => desk.leaveNew(book)}
-          onStart={(written, resend) => {
+          onStart={(written, consent) => {
             desk.closeNew(book, true);
             void create(
-              written,
+              { ...written, ...(creating.unsure && { unsure: true }) },
               (dropped) =>
                 desk.leave(book, {
                   ...written,
                   unsure: creating.unsure || dropped,
                 }),
-              resend,
+              consent,
             );
           }}
         />
@@ -695,14 +710,15 @@ export function Page({ session }: { session: Session }) {
           whole={confirming.whole}
           request={request(confirming.doc, confirming.how)}
           job={jobOf.revise(confirming.doc.id)}
+          refused={confirming.refused}
           onClose={() => setConfirming(undefined)}
-          onStart={(resend) =>
+          onStart={(consent) =>
             void revise(
               confirming.doc,
               confirming.how,
               confirming.name,
               confirming.library,
-              resend,
+              consent,
             )
           }
         />

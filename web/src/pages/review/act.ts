@@ -6,6 +6,7 @@ import type { BookId } from "../../generated/BookId";
 import type { App } from "../../shell/app";
 import { useApp } from "../../shell/context";
 import type { Notice } from "../../shell/nextStep";
+import { toFailure } from "../../transport/host";
 import { sorted } from "../knowledge/desk";
 import { useSureWrite } from "../library/sureWrite";
 import {
@@ -26,6 +27,8 @@ export interface Act {
   state: "idle" | "preparing" | "sending" | "unsure";
   /** 了结过几件：办成了、被拒绝了、编辑说不查了都算。照着现算的东西，过了一件就要重算。 */
   settled: number;
+  /** 刚才那一次被拒绝，是因为里面有从备份恢复的、编辑没有认过。又交了就清掉。 */
+  unasked: boolean;
   /**
    * 从点下去起就占着，正忙着时不接新的：点两下只算一下，也不自己再点。办成了才叫 `done`。
    * 要先等一等才能交的，`op` 给一个函数；它答空的就不交。`says` 是换过书库以后才查到开始过的，照它说。
@@ -106,6 +109,7 @@ export function useAct(book: BookId): Act {
   const sure = useSureWrite();
   const [state, setState] = useState<Act["state"]>("idle");
   const [settled, setSettled] = useState(0);
+  const [unasked, setUnasked] = useState(false);
   // 占没占着看这个，不看 `state`：连着点的第二下，来的时候页面还没有重画。
   const turn = useRef<{ sent: boolean; start?: Start } | undefined>(undefined);
   /** 交出去的那一次：怎么查，写的是哪一样。 */
@@ -145,6 +149,7 @@ export function useAct(book: BookId): Act {
   return {
     state,
     settled,
+    unasked,
     run(op, done) {
       if (turn.current) return;
       const mine: { sent: boolean; start?: Start } = { sent: false };
@@ -171,6 +176,7 @@ export function useAct(book: BookId): Act {
         }
         mine.sent = true;
         setState("sending");
+        setUnasked(false);
         let answered = false;
         const of = thingOf(book, made);
         const library = libraryOf(app);
@@ -196,6 +202,11 @@ export function useAct(book: BookId): Act {
             failed: (caught) => {
               answered = true;
               release();
+              const { code, reason } = toFailure(caught).error;
+              setUnasked(
+                code === "TASK_REFUSED" &&
+                  reason.kind === "restored_unconfirmed",
+              );
               app.fail(caught);
             },
             check: async () => {

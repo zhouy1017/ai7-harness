@@ -206,3 +206,81 @@ test("“给谁看”里按回车：不当成开始写", async ({ page }) => {
     ),
   ).toBe(1);
 });
+
+for (const [what, name] of [
+  ["文档清单", "documents.page"],
+  ["全部版本", "documents.versions"],
+] as const) {
+  test(`${what}读到一半没读成：再试一次从没读成的那一页接着读，头一页没变也读得齐`, async ({
+    page,
+  }) => {
+    await page.addInitScript((name) => {
+      Object.assign(window, { cutting: name });
+    }, name);
+    await open(page, () => {
+      const { fake } = window;
+      const { cutting } = window as unknown as { cutting: string };
+      const cut = { "documents.page": true, "documents.versions": true };
+      const on = <Item>(
+        name: keyof typeof cut,
+        after: unknown,
+        all: Item[],
+      ) => {
+        if (name !== cutting) {
+          return { items: all, unreadable: [], next: null };
+        }
+        if (!after) {
+          return {
+            items: all.slice(0, 1),
+            unreadable: [],
+            next: "more" as never,
+          };
+        }
+        if (cut[name]) {
+          cut[name] = false;
+          throw window.failure({
+            code: "TIMED_OUT",
+            reason: { kind: "nothing_written", limit_ms: 30000 },
+          });
+        }
+        return { items: all.slice(1), unreadable: [], next: null };
+      };
+      const { server } = window;
+      const docs = ["report", "press"].map((id) => server.doc(id).summary);
+      fake.on("documents.page", ({ after }) =>
+        on("documents.page", after, docs),
+      );
+      const { versions } = server.doc("report");
+      fake.on("documents.versions", ({ after }) =>
+        on(
+          "documents.versions",
+          after,
+          [0, 1].map((nth) => ({ ...versions[0]!.meta, number: 2 - nth })),
+        ),
+      );
+    });
+    const side = page.getByRole("complementary", { name: "这本书的文档" });
+    if (name === "documents.page") {
+      await side.getByRole("button", { name: "再试一次" }).click();
+    }
+    await expect(side).toContainText("新闻稿");
+    if (name === "documents.versions") {
+      await openDoc(page, "内部审稿报告");
+      await page.getByRole("button", { name: /· 版本$/ }).click();
+      const rail = page.getByRole("list", { name: "全部版本" });
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await expect(rail).toContainText("第 1 版 ·");
+    }
+    await expect(page.getByRole("button", { name: "再试一次" })).toHaveCount(0);
+    const asked = await page.evaluate(
+      (name) =>
+        window.fake.calls.flatMap(({ op }) =>
+          op.name === name
+            ? [(op.params as { after: string | null }).after]
+            : [],
+        ),
+      name,
+    );
+    expect(asked).toEqual([null, "more", "more"]);
+  });
+}

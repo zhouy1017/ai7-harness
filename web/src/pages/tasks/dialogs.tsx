@@ -1,9 +1,11 @@
 // 动手以前的确认框：取消任务、重发结果不明的、改用别的模型、开始补查。
 
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AccountId } from "../../generated/AccountId";
 import type { AttemptId } from "../../generated/AttemptId";
 import type { Need } from "../../generated/Need";
+import type { ReadOp } from "../../generated/ReadOp";
 import type { Reread } from "../../generated/Reread";
 import type { Route } from "../../generated/Route";
 import type { SendRecord } from "../../generated/SendRecord";
@@ -14,8 +16,7 @@ import type { TaskRequest } from "../../generated/TaskRequest";
 import type { TaskSummary } from "../../generated/TaskSummary";
 import type { TierRoute } from "../../generated/TierRoute";
 import type { StartTask } from "../../generated/StartTask";
-import type { Reading } from "../../shell/cache";
-import { useApp, useRead, useShown } from "../../shell/context";
+import { useApp, useShown } from "../../shell/context";
 import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { randomId } from "../../transport/id";
@@ -26,12 +27,20 @@ import {
   unknownWords,
   WORKS,
 } from "../../features/why/words";
-import { inHand, useList, whole } from "../review/reads";
+import { inHand, whole } from "../review/reads";
 import { timeOf } from "../versions/state";
 import { Modal } from "./modal";
+import {
+  detailOf,
+  type Now,
+  useLibrary,
+  useNow,
+  useNowList,
+  useTaskNow,
+} from "./now";
+import { isRestored, RESTORED, useSawRestored } from "./sawRestored";
 import { idOf, nameOf, OnlyThisTime } from "./routes";
 import { Blocked, jobOf, useAgreed, useSameLibrary, useStarts } from "./starts";
-import { libraryOf, swapping } from "./swaps";
 import { TIERS } from "./words";
 
 interface Props {
@@ -48,43 +57,46 @@ export function useOnline(): boolean {
   return ready(useStore(useApp().link).state);
 }
 
+/** 这几份能不能照着定；没读成的说出来，能再试一次。换过书库的，等新的读回来以前也说。 */
+export function useRenewed(read: readonly [ReadOp, Now<unknown>][]): {
+  sure: boolean;
+  says: ComponentChildren;
+} {
+  const { library } = useLibrary();
+  const sure = read.every(([, one]) => one.sure);
+  return {
+    sure,
+    says: (
+      <>
+        {read.map(
+          ([op, { error, again }]) =>
+            error && (
+              <ReadFailed key={op.name} op={op} error={error} again={again} />
+            ),
+        )}
+        {library > 0 && !sure && <p>中间换过书库，照现在的重新读过才能定。</p>}
+      </>
+    ),
+  };
+}
+
 /**
  * 在已有的任务上改的几个框用的：重发哪几次、换还没做的哪几步、取消的是什么样的任务，都是照读到的定的。
- * 换过书库的，头一次点只说清楚（见 `useSameLibrary`）；`read` 那几份在换上来的书库里重新读过，编辑照着
+ * 换过书库的，头一次点只说清楚（见 `useSameLibrary`）；`sure` 是那几份在换上来的书库里重新读过了，编辑照着
  * 再认一次，`ready` 才是真。认的是看着的 `seen`，变了要重新认。`version` 是任务现在什么样，给了的，开着的时候
  * 任务变了也要再认。
  */
 export function useLookedAgain(
-  read: readonly Reading<unknown>[],
+  sure: boolean,
   not: string,
   still: string,
   { seen = "", version = "" } = {},
 ) {
-  const app = useApp();
   const { same, why, swapped } = useSameLibrary(
     `${not}。选的都还在，看看现在的样子，要做就再点一次。`,
   );
-  // 这几样变了要重画：换过书库、正在换、换完说准了。
-  useStarts();
-  useStore(app.operations.all);
-  useStore(app.operations.judged);
-  useStore(app.reopening);
-  const library = libraryOf(app);
-  const unsettled = swapping(app);
-  /** 换书库的那一刻手里的，是原来那个书库的。 */
+  const { library } = useLibrary();
   const [opened] = useState(library);
-  const old = useRef({ library, values: [] as unknown[] });
-  if (old.current.library !== library) {
-    old.current = { library, values: read.map(({ value }) => value) };
-  }
-  const { values } = old.current;
-  const reread =
-    library === opened ||
-    read.every(({ value }) => value !== undefined && !values.includes(value));
-  useEffect(() => {
-    // 版本号不能拿来比了，整份重读。
-    if (library !== opened && !unsettled) app.cache.restarted();
-  }, [library, unsettled]);
   const [agreedTo, setAgreedTo] = useState<string>();
   const [before] = useState(version);
   const changed = version !== before;
@@ -94,18 +106,16 @@ export function useLookedAgain(
     same,
     /** 换过书库了，下一次点先说清楚、不交。 */
     moved: library !== opened,
-    swapped,
-    ready: reread && ((!swapped && !changed) || agreed),
+    ready: sure && ((!swapped && !changed) || agreed),
     /** 换没换过的话，和要重新认的那一勾。 */
     asks: (
       <>
         {why && <p role="alert">{why}</p>}
-        {!reread && <p>中间换过书库，照现在的重新读过才能定。</p>}
         {(swapped || changed) && (
           <label>
             <input
               type="checkbox"
-              disabled={!reread}
+              disabled={!sure}
               checked={agreed}
               onChange={(event) =>
                 setAgreedTo(event.currentTarget.checked ? now : undefined)
@@ -120,24 +130,19 @@ export function useLookedAgain(
   };
 }
 
-export const detailOf = ({ book, task }: TaskSummary) =>
-  ({ name: "tasks.one", params: { book, task } }) as const;
-
 export function CancelDialog({
   task,
   onClose,
   onSure,
 }: Props & { onSure: () => void }) {
   const online = useOnline();
+  const { library } = useLibrary();
   const op = detailOf(task);
-  const detail = useRead(op);
-  const { same, swapped, ready, asks } = useLookedAgain(
-    [detail],
-    "没有取消",
-    "还是要取消",
-  );
+  const detail = useTaskNow(task);
+  const { sure, says } = useRenewed([[op, detail]]);
+  const { same, ready, asks } = useLookedAgain(sure, "没有取消", "还是要取消");
   // 换过书库，任务可能早就停下了：照现在的说。
-  const now = swapped ? detail.value?.summary : undefined;
+  const now = library > 0 && sure ? detail.value : undefined;
   const gone = !!now && !now.actions.includes("cancel");
   return (
     <Modal title="取消这个任务？" onClose={onClose}>
@@ -147,10 +152,10 @@ export function CancelDialog({
           它现在是“{stateWords(now)}”{gone && "，用不着取消了"}。
         </p>
       )}
-      {swapped && detail.error && <ReadFailed op={op} error={detail.error} />}
       <p>
         已经交出来的都留着。正在发的请求可能照样计费。取消以后这个任务不会再往下做。
       </p>
+      {says}
       {asks}
       <div class="ai7-ask-acts">
         <button type="button" data-first onClick={onClose}>
@@ -183,8 +188,12 @@ export function ResendDialog({
       after: null,
     },
   } as const;
-  const got = useList(op);
-  const list = inHand(got)?.value;
+  const got = useNowList(op);
+  const held = useRef<{ items: readonly SendRecord[]; lost: number }>(
+    undefined,
+  );
+  held.current = inHand(got)?.value ?? held.current;
+  const list = held.current;
   /** 从头读到底、也核对过了。没有读全的不能确认：少列的那几次编辑没有看过。 */
   const all = whole(got);
   const trouble =
@@ -193,8 +202,22 @@ export function ResendDialog({
       : got.state === "unsure"
         ? got.doubts.find((one) => "again" in one)
         : undefined;
-  const settings = useRead({ name: "settings.read" }).value;
-  const providers = useRead({ name: "settings.providers" }).value;
+  // 发给谁、算谁的钱，也要是现在的。没有换过书库的，名字没读到也照样能定。
+  const { library } = useLibrary();
+  const settingsOp = { name: "settings.read" } as const;
+  const providersOp = { name: "settings.providers" } as const;
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  const now = useTaskNow(task);
+  const { sure, says } = useRenewed(
+    library > 0
+      ? [
+          [detailOf(task), now],
+          [settingsOp, settings],
+          [providersOp, providers],
+        ]
+      : [],
+  );
   const sends = list?.items ?? [];
   const listed = sends.map(({ attempt }) => attempt);
   // 打开时列着的是哪几次。后来又多出来的，要再看一遍、另外同意；同意以后又变了，不算同意过。
@@ -210,7 +233,7 @@ export function ResendDialog({
   /** 列着的里面，有重发过、没查清就不查了的。 */
   const dropped = starts.drops(...listed) > 0;
   const { same, moved, ready, asks } = useLookedAgain(
-    [useRead(op)],
+    all && sure,
     "没有重发",
     "同意重发",
     { seen: `${starts.drops(...listed)} ${listed.join()}` },
@@ -219,18 +242,19 @@ export function ResendDialog({
   const asksMore = !moved && (grown > 0 || dropped);
   return (
     <Modal title="重发结果不明的请求？" onClose={onClose}>
-      <p>{about(task)}</p>
+      <p>{about(now.value!)}</p>
       <p>下面这些请求发出去以后，不知道结果。重发可能会多算一次钱。</p>
       {trouble && "again" in trouble && (
         <ReadFailed op={op} error={trouble.error} again={trouble.again} />
       )}
       {!all && !trouble && <p>正在读…</p>}
+      {says}
       <ul>
         {sends.map((one) => (
           <Sent
             key={one.attempt}
             send={one}
-            to={nameOf(one.route, settings, providers)}
+            to={nameOf(one.route, settings.value, providers.value)}
           />
         ))}
       </ul>
@@ -267,7 +291,6 @@ export function ResendDialog({
           disabled={
             !online ||
             !!before ||
-            !all ||
             !ready ||
             sends.length === 0 ||
             (asksMore && !agreed)
@@ -308,6 +331,8 @@ function useConfigured(settings: Settings | undefined) {
   const { client } = useApp();
   const shown = useShown();
   const [found, setFound] = useState<{
+    /** 照哪一份设置查的。 */
+    of: Settings;
     configured: Set<AccountId>;
     failed: boolean;
   }>();
@@ -326,6 +351,7 @@ function useConfigured(settings: Settings | undefined) {
     ).then((all) => {
       if (!current) return;
       setFound({
+        of: settings,
         configured: new Set(all.filter(([, is]) => is).map(([id]) => id)),
         failed: all.some(([, is]) => is === undefined),
       });
@@ -380,9 +406,15 @@ export function SwitchDialog({
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
   const detailOp = detailOf(task);
-  const settings = useRead(settingsOp);
-  const providers = useRead(providersOp);
-  const detail = useRead(detailOp);
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  const detail = useNow(detailOp);
+  const { library } = useLibrary();
+  const { sure, says } = useRenewed([
+    [settingsOp, settings],
+    [providersOp, providers],
+    [detailOp, detail],
+  ]);
   const found = useConfigured(settings.value);
   const [chosen, setChosen] = useState<string>();
   const now = detail.value?.routes ?? [];
@@ -407,32 +439,28 @@ export function SwitchDialog({
   const { done, total } = current.steps;
   const {
     same: sameNow,
-    swapped,
     ready,
     asks,
   } = useLookedAgain(
-    [settings, providers, detail],
+    // 哪些账号配好了，也要是照现在的设置查的。
+    sure && found?.of === settings.value,
     "没有换模型",
     "还是改用它",
     { seen: `${done}/${total} ${chosen}` },
   );
-  const gone = swapped && !current.actions.includes("switch_route");
+  const gone = library > 0 && sure && !current.actions.includes("switch_route");
   return (
     <Modal title="改用别的模型" onClose={onClose}>
-      <p>{about(task)}</p>
+      <p>{about(current)}</p>
       <p>
         {total === null ? "还没做完的部分" : `还没做的 ${total - done} 步`}
         换成下面选的模型。只管这一个任务，
-        {current.why?.kind === "restored"
-          ? "不改设置里的三档。它是从备份恢复的，接着做的时候，备份以后做过的可能会重新发送，再算一次钱。"
+        {isRestored(current)
+          ? `不改设置里的三档。它是从备份恢复的，接着做的时候，${RESTORED}`
           : "已经做好的不重做，不改设置里的三档。"}
       </p>
       {gone && <p>它现在是“{stateWords(current)}”，现在换不了模型。</p>}
-      {settings.error && <ReadFailed op={settingsOp} error={settings.error} />}
-      {providers.error && (
-        <ReadFailed op={providersOp} error={providers.error} />
-      )}
-      {detail.error && <ReadFailed op={detailOp} error={detail.error} />}
+      {says}
       {found?.failed && <p>有账号这次没能查到配没配好，没有列出来。</p>}
       {none && <p>这个任务没有要模型做的部分，换不了。</p>}
       {!none && choices?.length === 0 && (
@@ -490,9 +518,14 @@ export function SwitchDialog({
 /** 补查缺口：另起一个只补缺口的审阅。确认框只有任务、范围、模型。 */
 export function FillDialog({
   task,
+  refused = false,
   onClose,
   onSure,
-}: Props & { onSure: (start: StartTask) => void }) {
+}: Props & {
+  /** 刚交过一次，服务说有恢复回来的、编辑没有认过。 */
+  refused?: boolean | undefined;
+  onSure: (start: StartTask) => void;
+}) {
   const app = useApp();
   const online = useOnline();
   // 同一个框里点几次，都是这一个任务。
@@ -507,15 +540,22 @@ export function FillDialog({
     name: "tasks.preview",
     params: { manuscript: task.manuscript, request },
   } as const;
-  const { value: preview, error } = useRead(op);
+  const seen = useNow(op);
+  const preview = seen.value;
   const { same, why } = useSameLibrary();
   const job = jobOf.review(task.manuscript);
   const settingsOp = { name: "settings.read" } as const;
   const providersOp = { name: "settings.providers" } as const;
-  const settings = useRead(settingsOp);
-  const providers = useRead(providersOp);
   // 账号和服务商的名字读到了，线路才认得全。
-  const named = settings.value && providers.value;
+  const settings = useNow(settingsOp);
+  const providers = useNow(providersOp);
+  const now = useTaskNow(task);
+  const { sure, says } = useRenewed([
+    [op, seen],
+    [settingsOp, settings],
+    [providersOp, providers],
+    [detailOf(task), now],
+  ]);
   const name = (route: Route) => nameOf(route, settings.value, providers.value);
   const [other, setOther] = useState<string>();
   const [reread, setReread] = useState<Reread>();
@@ -536,27 +576,29 @@ export function FillDialog({
     lines.set(line, [...(lines.get(line) ?? []), TIERS[tier]]);
   }
   const major = preview?.review?.major;
+  const restored = useSawRestored(
+    refused || isRestored(now.value!) || !!preview?.restored,
+    `${preview?.restored} ${listed.join()}`,
+  );
   return (
     <Modal title="补查没查到的" onClose={onClose}>
       <p>
-        {task.title} ·{" "}
+        {now.value!.title} ·{" "}
         {!major
-          ? "只补没查到的部分，别的不重做"
+          ? restored.asks
+            ? "只补没查到的部分"
+            : "只补没查到的部分，别的不重做"
           : reread === "book"
             ? "补没查到的部分，全书再重新通读一遍"
             : "只补没查到的部分；稿件改动很大，全书以前的结论怎么办，在下面选"}
       </p>
-      {error && <ReadFailed op={op} error={error} />}
-      {settings.error && <ReadFailed op={settingsOp} error={settings.error} />}
-      {providers.error && (
-        <ReadFailed op={providersOp} error={providers.error} />
-      )}
-      {!preview && !error && <p>正在看要做多少…</p>}
+      {says}
+      {!preview && !seen.error && <p>正在看要做多少…</p>}
       {preview && (
         <>
           <p>
-            范围：《{task.book_title}》全书里没查到的{" "}
-            {preview.review?.gaps ?? task.gaps} 处。
+            范围：《{now.value!.book_title}》全书里没查到的{" "}
+            {preview.review?.gaps ?? now.value!.gaps} 处。
           </p>
           <OnlyThisTime
             others={preview.others}
@@ -631,6 +673,7 @@ export function FillDialog({
               </label>
             </>
           )}
+          {restored.box}
         </>
       )}
       {before && <Blocked key={before.task} start={before} />}
@@ -647,7 +690,8 @@ export function FillDialog({
             !online ||
             !!before ||
             !preview ||
-            !named ||
+            !sure ||
+            !restored.ready ||
             !!unset ||
             !!lacking ||
             (unknown.length > 0 && !agreed) ||
@@ -663,6 +707,7 @@ export function FillDialog({
                 ? preview!.routes.map(({ tier }) => ({ tier, route: picked }))
                 : [],
               resend: unknown.map(({ attempt }) => attempt),
+              ...restored.saw,
             })
           }
         >

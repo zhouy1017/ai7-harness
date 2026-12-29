@@ -26,6 +26,8 @@ export interface Written {
   asked: string;
   /** 照它叫写过，有没有开始没有查清就不查了：可能已经开始，不能说成没有开始。 */
   unsure?: boolean;
+  /** 照它交过，服务说里面有从备份恢复的、编辑没有认过：再摆出来要问。 */
+  refused?: boolean;
 }
 
 const FIRST: Written = {
