@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    desk::{self, Button, Done, Key, Running, Window, family, pause, text, wait},
+    desk::{self, Button, Done, Key, Running, Window, family, pause, text, wait, whole_family},
     page::Page,
 };
 
@@ -170,7 +170,7 @@ impl App {
     /// 点窗口右上角关闭，等到全部进程都退出。
     pub fn close(mut self) -> Done {
         self.still_there()?;
-        let all = family(self.pid());
+        let all = whole_family(self.pid())?;
         self.window.close();
         let left = || -> Vec<_> { all.iter().filter(|one| one.alive()).collect() };
         wait("软件和它的全部进程退出", 20, || {

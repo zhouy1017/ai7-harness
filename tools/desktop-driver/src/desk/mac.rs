@@ -7,14 +7,16 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
-    process::{Command, Stdio},
-    sync::Mutex,
+    process::Command,
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
 use serde_json::{Value, json};
 
-use super::{Button, Done, Key, Rect, added_mb, pause, text, wait};
+use crate::bench::UNVERIFIED;
+
+use super::{Button, Done, Key, Rect, added_mb, pause, printed, text, wait};
 
 static HANDS: Mutex<Option<BufReader<UnixStream>>> = Mutex::new(None);
 
@@ -577,7 +579,7 @@ pub fn launch(program: &Path, args: &[&Path], env: &[(&str, String)]) -> Done<Ru
 
 /// 接手一个已经开着的，例如 Owner 自己打开的那个。
 pub fn running(pid: u32) -> Done<Running> {
-    let all = processes();
+    let all = processes().ok_or(format!("{UNVERIFIED}列不出进程"))?;
     let found = all.into_iter().find(|one| one.pid == pid);
     found.map(Running).ok_or("打开就退出了".into())
 }
@@ -598,28 +600,26 @@ pub struct Process {
     started: String,
 }
 
-/// `ps` 也是驱动拉起来的，列完就退，不能算进来，不然再去读它的内存就读不到。
+/// 列一次最多等多久。平常几十毫秒就完。
+const LIST_WITHIN: Duration = Duration::from_secs(5);
+
+/// 现在的全部进程。`ps` 出了错、几秒没有回来，就是没读到，返回空的：半截的单子上没有，不等于没有。
+///
+/// `ps` 自己不在里面：它也是驱动拉起来的，列完就退，再去读它的内存就读不到。
 /// 一次只列一份：两处同时列，会把对方的 `ps` 列进来。
-pub fn processes() -> Vec<Process> {
+pub fn processes() -> Option<Vec<Process>> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _alone = ONE_AT_A_TIME.lock().unwrap();
-    let Ok(ps) = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,lstart=,comm="])
-        .env("LC_ALL", "C")
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    let itself = ps.id();
-    let listed = ps.wait_with_output();
-    let listed = listed.map(|done| done.stdout).unwrap_or_default();
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["-axo", "pid=,ppid=,lstart=,comm="])
+        .env("LC_ALL", "C");
+    let (itself, listed) = printed(&mut ps, LIST_WITHIN)?;
     let mut all: Vec<Process> = String::from_utf8_lossy(&listed)
         .lines()
         .filter_map(process)
         .collect();
     all.retain(|one| one.pid != itself);
-    all
+    Some(all)
 }
 
 /// `  501     1 Thu Dec 24 21:00:00 2026     /路径/程序`
@@ -649,9 +649,9 @@ unsafe extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, into: *mut u64) -> i32;
 }
 
-/// 它自己和它拉起来的全部进程。网页内核的几个由系统代为拉起，要问系统它们替谁干活。
+/// 它自己和它拉起来的全部进程。网页内核的几个由系统代为拉起，要问系统它们替谁干活。没读到是空的。
 pub fn family(pid: u32) -> Vec<Process> {
-    let all = processes();
+    let all = processes().unwrap_or_default();
     let mut found: Vec<Process> = all.iter().filter(|one| one.pid == pid).cloned().collect();
     let mut at = 0;
     while at < found.len() {
@@ -670,13 +670,15 @@ pub fn family(pid: u32) -> Vec<Process> {
 }
 
 impl Process {
+    /// 没读到的不能说它没了。
     pub fn alive(&self) -> bool {
-        processes().contains(self)
+        processes().is_none_or(|all| all.contains(self))
     }
 }
 
+/// 同上。
 pub fn alive(pid: u32) -> bool {
-    processes().iter().any(|one| one.pid == pid)
+    processes().is_none_or(|all| all.iter().any(|one| one.pid == pid))
 }
 
 pub fn kill(pid: u32) -> Done {
@@ -771,7 +773,7 @@ mod tests {
     fn listing_processes_does_not_list_the_lister() {
         let own = std::process::id();
         let list = || {
-            let all = processes();
+            let all = processes().unwrap();
             assert!(all.iter().any(|one| one.pid == own));
             assert!(all.iter().all(|one| one.parent != own || one.name != "ps"));
         };
