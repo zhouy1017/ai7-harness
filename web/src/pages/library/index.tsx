@@ -9,25 +9,15 @@ import { ReadFailed } from "../../shell/pieces";
 import { useStore } from "../../shell/store";
 import { ImportPage } from "../import";
 import { Book, NewBook } from "./book";
+import { libraryDesk, type View } from "./desk";
 import { Find } from "./find";
 import "./library.css";
 import { booksOp, Pages, type Query } from "./list";
 import { Package } from "./package";
-import { packageSession } from "./session";
 import { WhyShut } from "./shut";
 import { useSureWrite } from "./sureWrite";
 import { Unlisted } from "./unlisted";
 import { STAGES, when } from "./words";
-
-type View =
-  | { at: "list" }
-  | { at: "new" }
-  | { at: "book"; book: BookId }
-  | { at: "import"; book: BookId }
-  | { at: "package" };
-
-/** 正在给哪本书导稿件。刷新以后还要记得。 */
-const INTO = "ai7.import-into";
 
 const ALL: Query = {
   search: null,
@@ -38,23 +28,14 @@ const ALL: Query = {
 
 export function LibraryPage() {
   const app = useApp();
-  const [view, setView] = useState<View>(() => {
-    // 恢复、合并做到一半或者刚做完，回到那里。
-    if (packageSession(app).state.value.step.at !== "choose") {
-      return { at: "package" };
-    }
-    const book = sessionStorage.getItem(INTO) as BookId | null;
-    return book ? { at: "import", book } : { at: "list" };
-  });
+  const desk = libraryDesk(app);
+  useState(() => desk.arrive());
+  const view = useStore(desk.view);
   const [query, setQuery] = useState(ALL);
-  const go = (next: View): void => {
-    if (next.at === "import") sessionStorage.setItem(INTO, next.book);
-    else sessionStorage.removeItem(INTO);
-    setView(next);
-  };
+  const go = (next: View): void => desk.show(next);
   const back = (): void => go({ at: "list" });
 
-  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。
+  // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。填着的在 `desk` 里，打得开了还在。
   if (useStore(app.operations.system)?.data === "unavailable") {
     return (
       <div class="ai7-sheet ai7-library">
@@ -65,19 +46,17 @@ export function LibraryPage() {
 
   return (
     <div class="ai7-sheet ai7-library">
-      {view.at === "new" && (
-        <NewBook onDone={(book) => go({ at: "book", book })} onCancel={back} />
-      )}
+      {view.at === "new" && <NewBook form={desk.fresh} onCancel={back} />}
       {view.at === "book" && (
         <Book
           key={view.book}
-          book={view.book}
+          form={desk.form(view.book)}
           onImport={() => go({ at: "import", book: view.book })}
           onBack={back}
         />
       )}
       {view.at === "import" && <Into book={view.book} onBack={back} />}
-      {view.at === "package" && <Package onBack={back} />}
+      {view.at === "package" && <Package onBack={() => desk.leavePackage()} />}
       {view.at === "list" && (
         <>
           <Unlisted />
@@ -137,6 +116,7 @@ function Books({
       {
         done: catalog,
         failed: (caught) => app.fail(caught, { refresh_compare: catalog }),
+        doubt: `还不知道《${book.info.title}》找回来了没有。可能已经找回来了，也可能没有。点“查一下结果”，不会做两遍。`,
         unsure: `还不知道《${book.info.title}》找回来了没有。看看书库里有没有它。`,
       },
     );

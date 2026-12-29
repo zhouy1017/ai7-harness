@@ -321,6 +321,9 @@ test("旧读法读进来的原件：说明白和下一步，不给重试", async
   await look(page);
   await expect(alert(page)).toContainText("以前的版本导进来的");
   await expect(alert(page)).toContainText("复制");
+  // 还有一条路，和它的代价。
+  await expect(alert(page)).toContainText("把作者的原文件重新导进来，再导出");
+  await expect(alert(page)).toContainText("改过的字和批注不会跟着过去");
   await expect(button(page, "再试一次")).toHaveCount(0);
 });
 
@@ -826,4 +829,61 @@ test("重新接上以后版本号还没有，不误说又变了", async ({ page 
   await expect(page.getByRole("region", { name: "导出好了" })).toBeVisible();
   await expect(alert(page)).toHaveCount(0);
   expect(await calls(page, "export.preview")).toHaveLength(1);
+});
+
+/** 预览里的 `lost` 换成这几样。 */
+const losing = (page: Page, lost: { author: string; body: string }[]) =>
+  page.evaluate((lost) => {
+    const preview = window.fake.on.bind(window.fake, "export.preview");
+    preview(
+      () =>
+        ({
+          number: "n1",
+          suggestions: 3,
+          comments: 2,
+          notes: 0,
+          edits: 5,
+          unplaced: 0,
+          items: [],
+          left_out: [],
+          lost,
+        }) as never,
+    );
+  }, lost);
+const WARNINGS = [
+  { author: "", body: "接受修订以后，原来藏着的“甲”会露出来。" },
+  { author: "", body: "换上的“乙”写成了隐藏的字。" },
+  { author: "", body: "没有字的脚注没有了。" },
+];
+
+test("导出以前的提醒另起一栏，不当成作者的批注；两样各数各的", async ({
+  page,
+}) => {
+  const comments = page.getByRole("list", { name: "跟着没有了的批注" });
+  const warnings = page.getByRole("list", { name: "请看一眼" });
+  await losing(page, [
+    WARNINGS[0]!,
+    { author: "王老师", body: "这里再想想" },
+    ...WARNINGS.slice(1),
+  ]);
+  await look(page);
+  await expect(
+    page.getByRole("heading", { name: "作者原来的批注，跟着没有了（1 条）" }),
+  ).toBeVisible();
+  await expect(comments.getByRole("listitem")).toHaveText([
+    "王老师：这里再想想",
+  ]);
+  await expect(
+    page.getByRole("heading", { name: "还有几处请看一眼（3 处）" }),
+  ).toBeVisible();
+  await expect(warnings.getByRole("listitem")).toHaveText(
+    WARNINGS.map(({ body }) => body),
+  );
+});
+
+test("只有提醒，没有批注：不摆批注那一栏", async ({ page }) => {
+  await losing(page, WARNINGS.slice(0, 1));
+  await look(page);
+  await expect(page.getByText("还有几处请看一眼（1 处）")).toBeVisible();
+  await expect(page.getByText("作者原来的批注，跟着没有了")).toHaveCount(0);
 });

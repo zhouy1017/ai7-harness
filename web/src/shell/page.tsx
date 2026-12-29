@@ -1,5 +1,5 @@
 import { type ComponentChildren, render } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { RestoreOnly } from "../pages/library/restoreOnly";
 import type { Difference, Notice, Session } from "../pages/manuscript/session";
 import { VersionsEntry } from "../pages/versions/entry";
@@ -65,7 +65,9 @@ function Frame() {
   );
 }
 
-function useDeveloper(enabled: boolean) {
+/** 开发者模式开着。那一块还收着时（`showsUnfinished`）不算开，也不去问。 */
+function useDeveloper(asked: boolean) {
+  const enabled = useStore(useApp().showsUnfinished) && asked;
   const settings = useRead<"settings.read">(
     enabled ? { name: "settings.read" } : undefined,
   );
@@ -189,29 +191,138 @@ function LinkStatus() {
 const NOTHING = new Store<Notice | undefined>(undefined);
 const UNCOVERED = new Store<ComponentChildren>(undefined);
 
-/** 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。 */
+/**
+ * 提示：整个窗口的在前，然后是后台服务断开的，最后是这本书的。关掉以后，光标回到稿件。
+ *
+ * 收起来以后原处留着空，下面的不往上挪。空处跟着页面滚走，换一页、来了新的提示才收。
+ * 点一下收掉了、换掉了哪一条，紧跟着的第二下不算，见 `useOnce`。
+ */
 export function NoticePlace() {
   const app = useApp();
-  useStore(app.route);
+  const route = useStore(app.route);
   const { current } = app;
   const ours = useStore(app.notice);
   const outage = useStore(app.outage);
   const theirs = useStore(current?.notice ?? NOTHING);
   const covered = !!useStore(current?.cover ?? UNCOVERED);
-  const notice: Notice | undefined = ours ?? outage ?? theirs;
-  const had = useRef(false);
+  const doubts = useStore(app.doubts);
+  const first: Notice | undefined = ours ?? outage ?? theirs;
+  const all = first ? [first, ...doubts] : doubts;
+  const place = useRef<HTMLElement>(null);
+  const page = route ? keyOf(route) : "";
+  const had = useRef({ count: 0, page });
+  // 这时画面还没有换，量的是原来多高。
+  const before = heightOf(place.current);
+  const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
+    const { count, page: last } = had.current;
+    had.current = { count: all.length, page };
     // 按钮跟着提示没了，焦点就掉在页面上。编辑正在别处打字的，不去抢。
     const lost = document.activeElement === document.body;
-    if (had.current && !notice && lost && current?.shown) current.focus();
-    had.current = !!notice;
+    if (count > 0 && all.length === 0 && lost && current?.shown) {
+      current.focus();
+    }
+    const fresh = count === 0 && all.length > 0;
+    const kept = last === page ? room : 0;
+    setRoom(fresh ? 0 : Math.max(0, kept + before - heightOf(place.current)));
   });
+  useOnce(place);
   return (
-    <section class="ai7-notice" role="alert" hidden={!notice}>
-      {notice && <NoticeBody {...notice} covered={covered} />}
-    </section>
+    <>
+      <section
+        class="ai7-notice"
+        role="alert"
+        hidden={all.length === 0}
+        ref={place}
+      >
+        {all.map((one, nth) => (
+          <NoticeBody key={nth} {...one} covered={covered} />
+        ))}
+      </section>
+      {room > 0 && (
+        <div class="ai7-notice-room" style={{ height: `${room}px` }} />
+      )}
+    </>
   );
 }
+
+/** 连点的第二下最晚隔多久，最多偏开多远。 */
+const TWICE_MS = 500;
+const TWICE_PX = 24;
+/** 鼠标移过去、按一下，先后来的这几样。 */
+const PRESS = [
+  "pointermove",
+  "pointerdown",
+  "mousedown",
+  "pointerup",
+  "mouseup",
+  "click",
+  "dblclick",
+] as const;
+
+/**
+ * 提示上的按钮只算一下。点了以后提示收掉了、换成别的了，原处露出来的可能是工具栏，可能是后一条提示：
+ * 紧跟着落在同一处的第二下是连点，不是要点它们，拦下来。提示没有变的不拦。
+ */
+function useOnce(place: { readonly current: HTMLElement | null }): void {
+  const app = useApp();
+  useLayoutEffect(() => {
+    /** 这时摆着哪几条。看手里的，不看画面：画面晚一步才换。 */
+    const shown = () =>
+      [
+        app.notice.value,
+        app.outage.value,
+        app.current?.notice.value,
+        ...app.doubts.value,
+      ].map((one) => one?.buttons);
+    let last:
+      { at: number; x: number; y: number; shown: unknown[] } | undefined;
+    /** 正拦着的这一下，从按下到松开都算。 */
+    let stopping = false;
+    const repeats = (): boolean => {
+      if (!last || performance.now() - last.at > TWICE_MS) return false;
+      const [then, now] = [last.shown, shown()];
+      return (
+        now.length !== then.length || now.some((one, nth) => one !== then[nth])
+      );
+    };
+    const look = (event: MouseEvent): void => {
+      const { type, target, clientX: x, clientY: y } = event;
+      const keyed = type === "click" && event.detail === 0;
+      // 鼠标离开过那一处的，再点就不是连点了。
+      const away =
+        last &&
+        !keyed &&
+        Math.max(Math.abs(x - last.x), Math.abs(y - last.y)) > TWICE_PX;
+      if (away) last = undefined;
+      if (type === "pointermove") return;
+      const ours =
+        target instanceof Element &&
+        !!target.closest("button") &&
+        !!place.current?.contains(target);
+      // 按着回车不放的，没有鼠标按下那几样，只在提示里面算连着的。
+      if (type === "pointerdown") stopping = repeats();
+      else if (keyed) stopping = ours && repeats();
+      if (stopping) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      } else if (type === "click" && ours) {
+        last = { at: performance.now(), x, y, shown: shown() };
+      }
+    };
+    // 抢在编辑器和各页自己的前面。
+    for (const type of PRESS) addEventListener(type, look, { capture: true });
+    return () => {
+      for (const type of PRESS) {
+        removeEventListener(type, look, { capture: true });
+      }
+    };
+  }, []);
+}
+
+/** 收着的是 0。 */
+const heightOf = (place: HTMLElement | null): number =>
+  place?.getBoundingClientRect().height ?? 0;
 
 function NoticeBody({
   text,
@@ -222,7 +333,7 @@ function NoticeBody({
 }: Notice & { covered: boolean }) {
   const waits = (label: string) => covered && changing.includes(label);
   return (
-    <>
+    <div>
       <p>
         {text}
         {buttons.some(([label]) => waits(label)) &&
@@ -239,7 +350,7 @@ function NoticeBody({
         </button>
       ))}
       {differences && <Differences all={differences} />}
-    </>
+    </div>
   );
 }
 

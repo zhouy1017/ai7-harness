@@ -1,7 +1,26 @@
 // 找书、书目、删掉和找回、新建。
 
-import { expect, test } from "@playwright/test";
-import { button, openLibrary, sent, shelfOf } from "./open";
+import { expect, type Page, test } from "@playwright/test";
+import { slowClear } from "../keepalive/support";
+import {
+  answers,
+  button,
+  close,
+  cutOff,
+  DETAILS,
+  HELD,
+  infoOf,
+  lookFirst,
+  notice,
+  ONLY,
+  openLibrary,
+  remove,
+  retitleUnsaved,
+  sent,
+  shelfOf,
+  writable,
+  writeIds,
+} from "./open";
 
 test("搜索和筛选一起交给服务，没找到时照实说", async ({ page }) => {
   await openLibrary(page, () => {
@@ -293,91 +312,7 @@ test("同一栏两边都改过：框里还是编辑填的，说出这一栏变�
   await expect(page.getByLabel("书名")).toHaveValue("编辑填的书名");
 });
 
-/**
- * 渡口的书目和删掉、找回、改名都照真服务的样子应。不发变了的通知：这几条测的是服务写完就没了，
- * 通知也送不到；页面办成以后自己会重读。
- */
-function writable() {
-  const removed = new Set<string>();
-  const people = [{ person: "p1" as never, name: "周安", role: "author" }];
-  window.fake.on("library.books", ({ shelf }) => ({
-    items: window.fake.books
-      .map(({ summary }) => summary)
-      .filter(({ id }) => removed.has(id) === (shelf === "removed")),
-    unreadable: [],
-    next: null,
-  }));
-  window.fake.on("library.book", ({ book }) => ({
-    summary: window.fake.books.find(({ summary }) => summary.id === book)!
-      .summary,
-    people: people as never,
-    credits: null,
-    created_at: 0,
-  }));
-  window.fake.on("library.removal", () => ({
-    rounds: 1,
-    versions: 1,
-    marks: 0,
-    open_marks: 0,
-    series_name: null,
-  }));
-  window.fake.on("library.change_book", ({ book, info }) => {
-    window.fake.books.find(({ summary }) => summary.id === book)!.summary.info =
-      info;
-    window.fake.change("catalog", null, false);
-  });
-  window.fake.on("library.rename_person", ({ name }) => {
-    people[0]!.name = name;
-    window.fake.change("catalog", null, false);
-  });
-  window.fake.on("library.shelve_book", ({ book, shelf }) => {
-    if (shelf === "removed") removed.add(book);
-    else removed.delete(book);
-    window.fake.change("catalog", null, false);
-  });
-}
-
-type Written =
-  "library.change_book" | "library.rename_person" | "library.shelve_book";
-
-/** 写下了（`landed`）或者没写，回话没送到，服务没了、又起一个新的。 */
-async function cutOff(
-  page: Parameters<typeof openLibrary>[0],
-  name: Written,
-  start: () => Promise<void>,
-  { landed = true } = {},
-): Promise<void> {
-  await page.evaluate(
-    ([name, landed]) => window.fake.hold(name, { answered: landed }),
-    [name, landed] as const,
-  );
-  const asked = (await sent(page, name)).length;
-  await start();
-  await expect
-    .poll(async () => (await sent(page, name)).length)
-    .toBe(asked + 1);
-  const before = (await sent(page, "system.status")).length;
-  await page.evaluate(() => window.fake.disconnect());
-  await expect
-    .poll(async () => (await sent(page, "system.status")).length)
-    .toBeGreaterThan(before);
-  await page.evaluate((name) => window.fake.release(name), name);
-}
-
-const notice = (page: Parameters<typeof openLibrary>[0]) =>
-  page.locator(".ai7-notice");
-
-/** 发过的几次写入各用的什么号。 */
-const writeIds = (page: Parameters<typeof openLibrary>[0], name: Written) =>
-  page.evaluate(
-    (name) =>
-      window.fake.calls.flatMap((call) =>
-        call.mode === "write" && call.op.name === name ? [call.write_id] : [],
-      ),
-    name,
-  );
-
-async function retitle(page: Parameters<typeof openLibrary>[0]) {
+async function retitle(page: Page) {
   await button(page, "《渡口》的书目").click();
   await page.getByLabel("书名").fill("渡口故人");
   await button(page, "存好修改").click();
@@ -444,6 +379,8 @@ for (const leave of ["放弃修改", "返回书库"]) {
     });
     await expect(button(page, "查一下结果")).toBeVisible();
     await button(page, leave).click();
+    // 填的还没存上，回去以前先问。
+    if (leave === "返回书库") await button(page, "不要了，回书库").click();
     await expect(notice(page)).toBeHidden();
   });
 }
@@ -455,6 +392,7 @@ test("改书目时还没回话就返回书库，随后断开：照实说，不�
   await page.evaluate(() => window.fake.hold("library.change_book"));
   await retitle(page);
   await button(page, "返回书库").click();
+  await button(page, "不要了，回书库").click();
   await page.evaluate(() => window.fake.disconnect());
   await expect(notice(page)).toContainText("还不知道存上了没有");
   await expect(notice(page)).not.toContainText("查一下结果");
@@ -474,12 +412,6 @@ test("改人名时断开：查一下结果有结果", async ({ page }) => {
   const [first, second] = await writeIds(page, "library.rename_person");
   expect(second).toBe(first);
 });
-
-async function remove(page: Parameters<typeof openLibrary>[0]) {
-  await button(page, "《渡口》的书目").click();
-  await button(page, "删掉这本书").click();
-  await expect(button(page, "确认删掉")).toBeVisible();
-}
 
 test("删书时断开：查一下结果查到删掉了，回书库", async ({ page }) => {
   await openLibrary(page, writable);
@@ -518,4 +450,487 @@ test("找回来时断开：查一下结果有结果", async ({ page }) => {
   await button(page, "查一下结果").click();
   await expect(notice(page)).toBeHidden();
   await expect(shelfOf(page).getByText("没有删掉的书。")).toBeVisible();
+});
+
+for (const [what, leave] of Object.entries(ONLY)) {
+  test(`要删的书只有${what}：先说出来，不删`, async ({ page }) => {
+    await openLibrary(page, writable);
+    await page.evaluate(() => window.app.open(window.fake.books[1]!.summary));
+    await expect(page.locator(".ai7-bar").getByRole("status")).toHaveText(
+      "已保存",
+    );
+    await leave(page);
+    await button(page, "书库").click();
+    await remove(page);
+    await button(page, "确认删掉").click();
+    await expect(notice(page)).toContainText(`《渡口》${HELD}，没有删掉`);
+    expect(await sent(page, "library.shelve_book")).toEqual([]);
+  });
+}
+
+// 书目资料改了还没有点“存好修改”：本机没有记，关了窗口就没了。
+
+test("书目资料没存，点关闭：先问；回去接着填，字还在；说不要才关", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await button(page, "设置").click();
+  await close(page);
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(notice(page)).toContainText("关了窗口就没了");
+  await answers(page, [false]);
+  await button(page, "回去接着填").click();
+  await expect(notice(page)).toBeHidden();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await close(page);
+  await button(page, "不要这些改动，直接关").click();
+  await answers(page, [false, false, true]);
+});
+
+test("书目资料没存，问着的时候存好了：改口说都存好了；没改过的、改回去的不问", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await close(page);
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "存好修改").click();
+  await expect(notice(page)).toContainText("都存好了");
+  await button(page, "先不关").click();
+  await page.getByLabel("书名").fill("又改");
+  await page.getByLabel("书名").fill("渡口故人");
+  await close(page);
+  await answers(page, [false, true]);
+});
+
+test("书目资料没存，服务断开了：不说“没有还没保存的字”", async ({ page }) => {
+  await retitleUnsaved(page);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    // 断开马上就说，新的那个迟迟接不上。
+    window.fake.delay = 6000;
+  });
+  await expect(notice(page)).toContainText("后台服务断开了");
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(notice(page)).not.toContainText("没有还没保存的字");
+});
+
+test("稿件的字和书目资料都没存：两样都说；说了不要、正在清的时候又改了书目，重新问", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await page.evaluate(() => {
+    window.app.open(window.fake.books[0]!.summary);
+    window.fake.hold("manuscript.commit_edit");
+  });
+  await page.locator(".ai7-editor p").first().click();
+  await page.keyboard.type("还没存上的字");
+  await button(page, "书库").click();
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await close(page);
+  await expect(notice(page)).toContainText("《桂花巷》有 1 段还没保存", {
+    timeout: 9000,
+  });
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "书库").click();
+  await slowClear(page, 1500);
+  await button(page, "不保存，直接关").click();
+  await expect(notice(page)).toContainText("正在清掉");
+  await page.getByLabel("书名").fill("渡口故人又改");
+  await expect(notice(page)).toContainText(DETAILS);
+  await page.waitForTimeout(300);
+  await answers(page, [false]);
+  await button(page, "不保存，直接关").click();
+  await answers(page, [false, true]);
+});
+
+test("正要新建的书、正改的人名也算没存的", async ({ page }) => {
+  await openLibrary(page, writable);
+  await button(page, "新建一本书").click();
+  await close(page);
+  await answers(page, [true]);
+  await page.getByLabel("书名").fill("新来的书");
+  await close(page);
+  await expect(notice(page)).toContainText("正要新建的那本书还没有存好");
+  await button(page, "先不关").click();
+  await button(page, "不建了").click();
+  await button(page, "不要了，回书库").click();
+  await button(page, "《渡口》的书目").click();
+  await button(page, "给周安改名").click();
+  await page.getByLabel("新名字").fill("周平");
+  await close(page);
+  await expect(notice(page)).toContainText("周安的新名字还没有存好");
+  await answers(page, [true, false, false]);
+});
+
+test("两件写入都没有回话：两条都看得到，各说各的，各查各的", async ({
+  page,
+}) => {
+  await openLibrary(page, () => {
+    window.fake.on("library.books", ({ shelf }) => ({
+      items:
+        shelf === "removed" ? window.fake.books.map((one) => one.summary) : [],
+      unreadable: [],
+      next: null,
+    }));
+    window.fake.on("library.shelve_book", () => {});
+  });
+  await button(page, "看删掉的书").click();
+  await page.evaluate(() => window.fake.hold("library.shelve_book"));
+  await button(page, "找回《桂花巷》").click();
+  await button(page, "找回《渡口》").click();
+  await expect
+    .poll(async () => (await sent(page, "library.shelve_book")).length)
+    .toBe(2);
+  await page.evaluate(() => {
+    window.fake.disconnect();
+    window.fake.release("library.shelve_book");
+  });
+  const first = notice(page).locator(":scope > *", { hasText: "《桂花巷》" });
+  const second = notice(page).locator(":scope > *", { hasText: "《渡口》" });
+  await expect(first).toContainText("还不知道《桂花巷》找回来了没有");
+  await expect(second).toContainText("还不知道《渡口》找回来了没有");
+
+  // 收掉一条，另一条还在；连点的第二下也不会把它一起收掉。
+  await expect
+    .poll(() => page.evaluate(() => window.app.link.value.state))
+    .toBe("ready");
+  await second.getByRole("button", { name: "知道了" }).dblclick();
+  await expect(second).toHaveCount(0);
+  await page.waitForTimeout(600);
+  await expect(first).toBeVisible();
+  await first.getByRole("button", { name: "查一下结果" }).click();
+  await expect(notice(page)).toBeHidden();
+  const ids = await writeIds(page, "library.shelve_book");
+  expect(ids).toHaveLength(3);
+  expect(ids[2]).toBe(ids[0]);
+});
+
+test("两件都没有回话，编辑离开了那里：两条的按钮都收走", async ({ page }) => {
+  await openLibrary(page, writable);
+  await cutOff(page, "library.change_book", () => retitle(page), {
+    landed: false,
+  });
+  await expect(button(page, "查一下结果")).toHaveCount(1);
+  await cutOff(
+    page,
+    "library.change_book",
+    async () => {
+      await page.getByLabel("本社书号").fill("A-12");
+      await button(page, "存好修改").click();
+    },
+    { landed: false },
+  );
+  await expect(button(page, "查一下结果")).toHaveCount(2);
+  await button(page, "返回书库").click();
+  await button(page, "不要了，回书库").click();
+  await expect(notice(page)).toBeHidden();
+});
+
+test("书目页收久了，缓存不再留着：回来时正填着的新名字还在", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await button(page, "《渡口》的书目").click();
+  await button(page, "给周安改名").click();
+  await page.getByLabel("新名字").fill("周平");
+  await button(page, "设置").click();
+  await page.evaluate(() => {
+    for (let nth = 0; nth < 250; nth += 1) {
+      const params = { search: `第${nth}个`, after: null };
+      window.app.cache.watch({ name: "library.people", params }, () => {})();
+    }
+    window.fake.hold("library.book");
+  });
+  await button(page, "书库").click();
+  await expect(page.getByLabel("新名字")).toHaveValue("周平");
+  await page.evaluate(() => window.fake.release("library.book"));
+  await expect(page.getByLabel("新名字")).toHaveValue("周平");
+});
+
+// 会把书目这一块换掉的走法：填了没存的先问。
+
+const GONE = "离开这里就没了";
+test("书目资料没存，点“返回书库”：先问；先不回去，填的还在；不要了才丢", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await page.getByLabel("本社书号").fill("A-12");
+  await button(page, "返回书库").click();
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(notice(page)).toContainText(GONE);
+  await button(page, "先不回去").click();
+  await expect(notice(page)).toBeHidden();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await expect(page.getByLabel("本社书号")).toHaveValue("A-12");
+  await button(page, "返回书库").click();
+  await button(page, "不要了，回书库").click();
+  await expect(button(page, "《渡口》的书目")).toBeVisible();
+  await expect(notice(page)).toBeHidden();
+  expect(await sent(page, "library.change_book")).toEqual([]);
+});
+
+test("没改过、改回去了的，点“返回书库”直接走；问着的时候存好了，问话收走", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await page.getByLabel("书名").fill("渡口");
+  await button(page, "返回书库").click();
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await button(page, "返回书库").click();
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "存好修改").click();
+  await expect(notice(page)).toBeHidden();
+  await button(page, "返回书库").click();
+  await expect(button(page, "《渡口故人》的书目")).toBeVisible();
+});
+
+test("存好再回去：存成了才走；没存成的留下，填的还在", async ({ page }) => {
+  await retitleUnsaved(page);
+  await page.evaluate(() => {
+    window.fake.on("library.change_book", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "nothing_written" },
+      });
+    });
+  });
+  await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
+  await expect
+    .poll(async () => (await sent(page, "library.change_book")).length)
+    .toBe(1);
+  await expect(notice(page)).toContainText(/\S/);
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await expect(button(page, "返回书库")).toBeVisible();
+
+  // 书名空着的存不了，也不走。
+  await page.getByLabel("书名").fill(" ");
+  await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
+  await expect(notice(page)).toContainText("书名还空着");
+  await expect(button(page, "返回书库")).toBeVisible();
+  expect(await sent(page, "library.change_book")).toHaveLength(1);
+
+  await page.getByLabel("书名").fill("渡口故人");
+  await page.evaluate(() =>
+    window.fake.on("library.change_book", ({ info }) => {
+      window.fake.books[1]!.summary.info = info;
+      window.fake.change("catalog", null, false);
+    }),
+  );
+  await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
+  await expect(button(page, "《渡口故人》的书目")).toBeVisible();
+  expect(await infoOf(page, 1)).toMatchObject({ title: "渡口故人" });
+});
+
+test("存好再回去，存的途中断开：不知道存没存上的不走；途中又填的也不丢", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await button(page, "返回书库").click();
+  await cutOff(
+    page,
+    "library.change_book",
+    () => button(page, "存好再回去").click(),
+    { landed: false },
+  );
+  await expect(button(page, "查一下结果")).toBeVisible();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  // 又问一回，“查一下结果”那条还跟着。
+  await button(page, "返回书库").click();
+  await expect(notice(page)).toContainText(DETAILS);
+  await expect(button(page, "查一下结果")).toBeVisible();
+
+  await page.evaluate(() => window.fake.hold("library.change_book"));
+  await button(page, "存好再回去").click();
+  await page.waitForTimeout(600);
+  await page.getByLabel("本社书号").fill("A-12");
+  await page.evaluate(() => window.fake.release("library.change_book"));
+  await expect.poll(() => infoOf(page, 1)).toMatchObject({ title: "渡口故人" });
+  await expect(page.getByLabel("本社书号")).toHaveValue("A-12");
+  await expect(button(page, "返回书库")).toBeVisible();
+});
+
+test("正存着就点“存好再回去”：等那一回，不交两遍；没存成的不走", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  await page.evaluate(() => window.fake.hold("library.change_book"));
+  await button(page, "存好修改").click();
+  await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
+  await page.evaluate(() => window.fake.disconnect());
+  await expect(button(page, "查一下结果")).toBeVisible();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  expect(await sent(page, "library.change_book")).toHaveLength(1);
+
+  await page.evaluate(() => window.fake.release("library.change_book"));
+  await lookFirst(page);
+  await button(page, "查一下结果").click();
+  await expect(notice(page)).toBeHidden();
+  await button(page, "返回书库").click();
+  await expect(button(page, "《渡口故人》的书目")).toBeVisible();
+});
+
+test("人名改到一半，点“返回书库”：说得出是谁；和书目一起没存的，两样都存好才走", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await button(page, "《渡口》的书目").click();
+  await button(page, "给周安改名").click();
+  await page.getByLabel("新名字").fill("周平");
+  await button(page, "返回书库").click();
+  await expect(notice(page)).toContainText("周安的新名字还没有存好");
+  await button(page, "先不回去").click();
+  await expect(page.getByLabel("新名字")).toHaveValue("周平");
+
+  await page.getByLabel("书名").fill("渡口故人");
+  // 有没存的书目资料时名字先改不了，说清楚，填的不收。
+  await expect(button(page, "改名")).toBeDisabled();
+  await expect(page.getByText("先把上面改的存好")).toBeVisible();
+  await button(page, "返回书库").click();
+  await expect(notice(page)).toContainText(
+    "周安的新名字、《渡口》的书目资料还没有存好",
+  );
+  await button(page, "存好再回去").click();
+  await expect(button(page, "《渡口故人》的书目")).toBeVisible();
+  expect(await sent(page, "library.rename_person")).toMatchObject([
+    { person: "p1", name: "周平" },
+  ]);
+});
+
+test("人名没改成：新名字留在框里，说清没改成；再点改成了才收", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await button(page, "《渡口》的书目").click();
+  await button(page, "给周安改名").click();
+  await page.getByLabel("新名字").fill("周平");
+  await page.evaluate(() =>
+    window.fake.on("library.rename_person", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "nothing_written" },
+      });
+    }),
+  );
+  await button(page, "改名").click();
+  await expect(page.getByText("名字没有改成")).toBeVisible();
+  await expect(page.getByLabel("新名字")).toHaveValue("周平");
+  // 从问话里存的也一样，没改成不走。
+  await button(page, "返回书库").click();
+  await button(page, "存好再回去").click();
+  await expect
+    .poll(async () => (await sent(page, "library.rename_person")).length)
+    .toBe(2);
+  await expect(page.getByLabel("新名字")).toHaveValue("周平");
+  await expect(page.getByText("名字没有改成")).toBeVisible();
+  await page.evaluate(() =>
+    window.fake.on("library.rename_person", () => undefined),
+  );
+  await button(page, "改名").click();
+  await expect(page.getByLabel("新名字")).toHaveCount(0);
+  await expect(page.getByText("名字没有改成")).toHaveCount(0);
+});
+
+test("没存的时候去导入、删掉这本书：一样先问", async ({ page }) => {
+  await openLibrary(page, writable);
+  await page.evaluate(() => {
+    window.fake.books[1]!.summary.paragraphs = 0;
+    window.fake.change("catalog", null);
+  });
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await button(page, "导入稿件").click();
+  await expect(notice(page)).toContainText(DETAILS);
+  await button(page, "先不去").click();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+
+  await button(page, "删掉这本书").click();
+  await button(page, "确认删掉").click();
+  await expect(notice(page)).toContainText(DETAILS);
+  expect(await sent(page, "library.shelve_book")).toEqual([]);
+  await button(page, "先不删").click();
+  await expect(page.getByLabel("书名")).toHaveValue("渡口故人");
+  await button(page, "确认删掉").click();
+  await button(page, "不要了，删掉").click();
+  await expect
+    .poll(async () => (await sent(page, "library.shelve_book")).length)
+    .toBe(1);
+
+  await expect(button(page, "《渡口》的书目")).toBeHidden();
+});
+
+test("没存的时候导入：存好再去", async ({ page }) => {
+  await openLibrary(page, writable);
+  await page.evaluate(() => {
+    window.fake.books[1]!.summary.paragraphs = 0;
+    window.fake.change("catalog", null);
+  });
+  await button(page, "《渡口》的书目").click();
+  await page.getByLabel("书名").fill("渡口故人");
+  await button(page, "导入稿件").click();
+  await button(page, "存好再去导入").click();
+  await expect(button(page, "选择文件")).toBeVisible();
+  expect(await infoOf(page, 1)).toMatchObject({ title: "渡口故人" });
+});
+
+test("填着的新书点“不建了”：先问；空着的直接走；存好再回去就是建好", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await button(page, "新建一本书").click();
+  await button(page, "不建了").click();
+  await button(page, "新建一本书").click();
+  await page.getByLabel("书名").fill("新来的书");
+  await button(page, "不建了").click();
+  await expect(notice(page)).toContainText("正要新建的那本书还没有存好");
+  await button(page, "先不回去").click();
+  await expect(page.getByLabel("书名")).toHaveValue("新来的书");
+  await page.evaluate(() =>
+    window.fake.on("library.create_book", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "nothing_written" },
+      });
+    }),
+  );
+  await button(page, "不建了").click();
+  await button(page, "存好再回去").click();
+  await expect
+    .poll(async () => (await sent(page, "library.create_book")).length)
+    .toBe(1);
+  await expect(page.getByLabel("书名")).toHaveValue("新来的书");
+  await page.evaluate(() =>
+    window.fake.on("library.create_book", () => undefined as never),
+  );
+  await button(page, "不建了").click();
+  await button(page, "存好再回去").click();
+  await expect(button(page, "新建一本书")).toBeVisible();
+  expect(await sent(page, "library.create_book")).toHaveLength(2);
+});
+
+test("点侧栏、打开稿件、书库一时打不开：不换掉这一块，回来填的还在", async ({
+  page,
+}) => {
+  await retitleUnsaved(page);
+  const title = page.getByLabel("书名");
+  for (const go of ["设置", "书库", "打开稿件", "书库"]) {
+    await button(page, go).click();
+    await expect(notice(page)).toBeHidden();
+    if (go === "书库") await expect(title).toHaveValue("渡口故人");
+    else await expect(title).toBeHidden();
+  }
+  const turn = (data: "ready" | "unavailable") =>
+    page.evaluate((data) => {
+      window.fake.data = { data, unlisted: null };
+      return window.app.operations.sync();
+    }, data);
+  await turn("unavailable");
+  await expect(title).toBeHidden();
+  await turn("ready");
+  await expect(title).toHaveValue("渡口故人");
 });

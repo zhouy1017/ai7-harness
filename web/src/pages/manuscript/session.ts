@@ -101,6 +101,8 @@ export interface Step {
   readonly name: string | undefined;
   /** 改不改稿件的字。 */
   readonly rewrites: boolean;
+  /** 做的是哪一件事。没做成、又点一次的，还是这一件；说不出的空着。 */
+  readonly of?: string;
 }
 
 /** 一本书还没落定的，见 `Session.unsettled`。 */
@@ -122,6 +124,13 @@ interface Left {
   readonly steps: readonly Step[];
 }
 
+/** 问编辑要不要丢的时候，这一页手里是什么样子，见 `Session.held`。 */
+export interface Held {
+  readonly text: string;
+  readonly cards: string;
+  readonly steps: ReadonlySet<Step>;
+}
+
 /** 这几步还没有做：说得出名字的说名字。 */
 export function undone(steps: readonly Step[]): string {
   const names = new Set(steps.flatMap(({ name }) => name ?? []));
@@ -129,6 +138,16 @@ export function undone(steps: readonly Step[]): string {
   const count = steps.length > 1 ? `${steps.length} 步` : "一步";
   const some = steps.length > 1 ? " " : "";
   return `刚才点的${which && `${which}那${some}`}${count}还没有做完`;
+}
+
+/** 这本书有几条批注写到一半，写了些什么。没有就是空的。 */
+export function tellOfCards({ halfWritten, book }: Session): string {
+  const { written: all } = halfWritten;
+  if (all.length === 0) return "";
+  const begins = all.slice(0, 3).map((one) => `“${one}”`);
+  const more = all.length > begins.length ? "等" : "";
+  const { title } = book.value.info;
+  return `《${title}》的批注里有 ${all.length} 处写到一半：${begins.join("、")}${more}。`;
 }
 
 /**
@@ -312,6 +331,25 @@ export class Session {
     return this.unfinished || this.unsettled.cards !== "stored";
   }
 
+  /** 手里现在的样子。编辑说了不要，只算说到问他的那一刻；以后变了没有，拿 `heldMore` 比。 */
+  get held(): Held {
+    return {
+      text: this.#open ? this.#copyText() : "",
+      cards: JSON.stringify(this.halfWritten.words),
+      steps: new Set(this.#undone),
+    };
+  }
+
+  /** 那时以后又改了字、又写了批注、又点了别的。 */
+  heldMore(then: Held): boolean {
+    const { text, cards, steps } = this.held;
+    return (
+      text !== then.text ||
+      cards !== then.cards ||
+      [...steps].some((one) => !then.steps.has(one))
+    );
+  }
+
   /** 眼前的字都在另存的那份文件里，之后没有再改过。 */
   get copied(): boolean {
     return this.#copy !== undefined && this.#copy === this.#copyText();
@@ -336,10 +374,13 @@ export class Session {
 
   /**
    * 编辑点了要服务做的一步，从点下去起就算，不等它排上队。`name` 是跟编辑怎么叫它；`rewrites` 是
-   * 改不改稿件的字：不改的，像记下批注、存版本，写的字本机另记着。有了结果都要 `end`。
+   * 改不改稿件的字：不改的，像记下批注、存版本，写的字本机另记着。`of` 见 `Step`。有了结果都要 `end`。
    */
-  begin(name?: string, { rewrites = false } = {}): Step {
-    const step = { name, rewrites };
+  begin(
+    name?: string,
+    { rewrites = false, of }: { rewrites?: boolean; of?: string } = {},
+  ): Step {
+    const step = { name, rewrites, ...(of && { of }) };
     this.#undone.add(step);
     if (rewrites) this.typed();
     else {
@@ -354,9 +395,14 @@ export class Session {
 
   /**
    * 这一步有了结果。`refused` 是没有做成：平常自有一句话说明，正在关窗口时那句话给盖着，编辑看不到，
-   * 就还算没做成的，等问过他再 `forgetRefused`。
+   * 就还算没做成的，等问过他再 `forgetRefused`。同一件事早先没做成的那几回，都由这一回的结果来算。
    */
   end(step: Step, { refused = false } = {}): void {
+    for (const one of this.#refused) {
+      if (one === step || !step.of || one.of !== step.of) continue;
+      this.#refused.delete(one);
+      this.#undone.delete(one);
+    }
     if (refused && this.app.deciding) this.#refused.add(step);
     else if (!this.#undone.delete(step)) return;
     this.tellKept();
@@ -605,6 +651,19 @@ export class Session {
   }
 
   /**
+   * 这本书在库里换成了备份、合并里的那一份，这一页手里还有没存的，放不掉：和换过服务进程一样，
+   * 整份核对过才接着交。
+   */
+  swapped(): void {
+    if (!this.#open) return this.missed();
+    this.#open.drafts.pause();
+    this.#links += 1;
+    this.#restarted = true;
+    this.#renewNext = this.#loading;
+    void this.refresh();
+  }
+
+  /**
    * 换了一个服务进程，它手里的库可能是刚从备份恢复的：版本号碰巧一样，字却不一样。所以整份读一遍，
    * 拿字来比，比完才接着交。一样的用原来的写号交，服务收过的会认出来；不一样的合上去，合不了就问编辑。
    */
@@ -768,16 +827,23 @@ export class Session {
 
   /**
    * 到这一段，放在最上面；给了起止位置的，把那几个字选中。看着旧版时不动：回来还要在原处。
+   *
+   * `quote` 是当初那几个字。对不上了就到段首，说一声，不把现在的字选中当成是它；整段没了就哪里也不去。
    */
-  jump(to: ParagraphId | Position): void {
-    if (this.cover.value) return;
+  jump(to: ParagraphId | Position, quote?: string): void {
     const editor = this.#open?.editor;
+    if (!editor || this.cover.value) return;
     const at =
       typeof to === "string" ? { paragraph: to, start: 0, end: 0 } : to;
-    // 这一段改短了，那几个字已经不在，就到段首。
-    if (!editor?.reveal(at, { top: true })) {
-      editor?.reveal({ ...at, start: 0, end: 0 }, { top: true });
-    }
+    const now = editor.textAt(at);
+    if (editor.textOf(at.paragraph) === undefined) {
+      this.say(
+        "原来的那一段已经不在稿件里了，可能删掉了，也可能并到了别的段。",
+      );
+    } else if (now === undefined || (quote !== undefined && now !== quote)) {
+      editor.reveal({ ...at, start: 0, end: 0 }, { top: true });
+      this.say("原来的那几个字已经改过了，这里是它们所在的那一段。");
+    } else editor.reveal(at, { top: true });
     this.focus();
   }
 

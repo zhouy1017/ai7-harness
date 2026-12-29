@@ -1,5 +1,5 @@
 import { createContext } from "preact";
-import { useContext, useLayoutEffect, useState } from "preact/hooks";
+import { useContext, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ReadOp } from "../generated/ReadOp";
 import type { ReadResult } from "../transport/client";
 import type { App } from "./app";
@@ -36,4 +36,22 @@ export function useRead<Name extends ReadOp["name"]>(
     );
   }, [cache, key, shown]);
   return read.key === key ? read.reading : {};
+}
+
+/**
+ * 和 `useRead` 一样，读空了的时候先给上一次读到的；`error` 总是这一次的。摆着表单的地方用它：
+ * 页面收久了，缓存不再留着这一份，回来时从头读，照“读到了才画”会把没存的字连表单一起卸掉。
+ * 参数换了是另一份，不拿原来的顶。
+ */
+export function useKept<Name extends ReadOp["name"]>(
+  op: Extract<ReadOp, { name: Name }>,
+): Reading<ReadResult<Name>> {
+  const reading = useRead<Name>(op);
+  const key = JSON.stringify(op);
+  const last = useRef({ key, reading });
+  if (reading.value !== undefined || last.current.key !== key) {
+    last.current = { key, reading };
+  }
+  const { error: _, ...kept } = last.current.reading;
+  return reading.error ? { ...kept, error: reading.error } : kept;
 }
