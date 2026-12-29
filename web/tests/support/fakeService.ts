@@ -176,6 +176,8 @@ export class FakeService implements Host {
   #onFrame: (frame: Uint8Array) => void = () => {};
   #onCloseAsked = (): void => {};
   #connections = 0;
+  /** 服务没了，页面还没有重新接上。 */
+  protected down = false;
   #seq = 0;
 
   constructor(readonly books: FakeBook[]) {
@@ -274,8 +276,9 @@ export class FakeService implements Host {
     }
   }
 
-  /** 服务没了，马上又起一个新的。没答的，照真的壳那样答。 */
+  /** 服务没了，马上又起一个新的。没答的，照真的壳那样答；接上以前再交的，不收。 */
   disconnect(): void {
+    this.down = true;
     for (const { id, call } of this.#waiting.keys()) {
       const { error } = unanswered(call);
       this.#send({
@@ -346,6 +349,7 @@ export class FakeService implements Host {
   ): Promise<void> {
     this.#onFrame = onFrame;
     this.#onCloseAsked = onCloseAsked;
+    this.down = false;
     this.#connections += 1;
     this.#seq = 0;
     this.#send({
@@ -360,6 +364,8 @@ export class FakeService implements Host {
     const message = JSON.parse(
       new TextDecoder().decode(frame.subarray(HEADER_BYTES)),
     ) as ClientMessage;
+    // 和真的壳一样当场退回，确定没有转出去，见 `desktop/src/shell.rs` 的 `send`。
+    if (this.down) throw unanswered({ mode: "read" } as Call);
     if (message.type === "cancel") this.cancelled.push(message.target);
     if (message.type !== "request") return;
     this.calls.push(message.call);

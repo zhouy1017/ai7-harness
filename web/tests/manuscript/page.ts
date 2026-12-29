@@ -42,7 +42,6 @@ class Service extends FakeService {
   /** 每一版的样子，答“改了哪几段”用。 */
   readonly #seen = new Map<number, Shown[]>();
   readonly kept: Kept;
-  #down = false;
   /** 撤销一律说动过了。 */
   refuseUndo = false;
 
@@ -169,27 +168,10 @@ class Service extends FakeService {
     onFrame: (frame: Uint8Array) => void,
     onCloseAsked: () => void,
   ): Promise<void> {
-    this.#down = false;
     return super.connect(
       (frame) => onFrame(this.#stamped(frame)),
       onCloseAsked,
     );
-  }
-
-  /** 断开以后、接上以前，和真的壳一样，送不出去。 */
-  override disconnect(): void {
-    this.#down = true;
-    super.disconnect();
-  }
-
-  override async send(frame: Uint8Array): Promise<void> {
-    if (this.#down) {
-      throw failure(
-        { code: "SERVICE_INTERRUPTED", reason: { kind: "nothing_written" } },
-        { next: "retry", retryable: true },
-      );
-    }
-    await super.send(frame);
   }
 
   /** 假服务给这几样读的版本号总是 1，换成真的。 */

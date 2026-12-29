@@ -476,3 +476,49 @@ test("还有字没存上就要关窗口，先问", async ({ page }) => {
   await expect(page.locator(".ai7-bar h1")).toHaveText("桂花巷");
   expect(await page.evaluate(() => window.fake.closeAnswers)).toEqual([false]);
 });
+
+test("断开以后、接上以前交的，假服务和真的壳一样当场退回，不记也不答", async ({
+  page,
+}) => {
+  const before = await asked(page);
+  const got = await page.evaluate(async () => {
+    const { fake } = window;
+    const before = fake.calls.length;
+    const ask = async () => {
+      const body = new TextEncoder().encode(
+        JSON.stringify({
+          type: "request",
+          id: "00000000-0000-4000-8000-000000000001",
+          timeout_ms: 1000,
+          call: { mode: "read", known: null, op: { name: "system.status" } },
+        }),
+      );
+      const frame = new Uint8Array(4 + body.length);
+      new DataView(frame.buffer).setUint32(0, body.length);
+      frame.set(body, 4);
+      try {
+        await fake.send(frame);
+        return "收下了";
+      } catch (caught) {
+        const { error } = caught as {
+          error: { code: string; reason: unknown; next: string };
+        };
+        return { code: error.code, reason: error.reason, next: error.next };
+      }
+    };
+    fake.disconnect();
+    const down = await ask();
+    return { down, kept: fake.calls.length - before };
+  });
+  expect(got).toEqual({
+    down: {
+      code: "SERVICE_INTERRUPTED",
+      reason: { kind: "nothing_written" },
+      next: "reconnect",
+    },
+    kept: 0,
+  });
+  // 接上了就照常收。
+  await expect.poll(() => asked(page)).toBeGreaterThan(before);
+  await expect(status(page)).toHaveText("已保存");
+});

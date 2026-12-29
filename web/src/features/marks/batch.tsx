@@ -16,6 +16,8 @@ interface Plan {
   left: number;
   /** 没放进来的里头，换上去的字有原件里看不见的有几条。 */
   unseen: number;
+  /** 读不出来、所以没有列的有几条。 */
+  lost: number;
 }
 
 /** 位置认不准的、表格里的、换上去的字里有原件里看不见的，接受不了。 */
@@ -26,7 +28,11 @@ const blocked = (model: Model, mark: Mark): boolean =>
  * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进，没有列全的也一样：
  * 写进稿件的不能有编辑没看到的。拒绝不改字，全部都行。
  */
-function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
+function plan(
+  model: Model,
+  all: readonly Mark[],
+  verb: Verb,
+): Omit<Plan, "lost"> {
   if (verb === "rejected") return { take: all, left: 0, unseen: 0 };
   const out = new Set<Mark>(all.filter((one) => blocked(model, one)));
   // 读回来是按稿件顺序的：抢同一处的挨在一起。
@@ -120,15 +126,16 @@ export function Batch({
     // 刚到的答复还会追问下一页。
     if (!shown) return setFound(undefined);
     let gone = false;
+    let lost = 0;
     const { origins } = model.state.value.filter;
     void model
       .everyMatching(
         { states: ["open"], kinds: ["suggestion"], origins },
-        { wanted: () => !gone },
+        { lost: (ids) => (lost = ids.length), wanted: () => !gone },
       )
       .then(
         (all) => {
-          if (all && !gone) setFound(plan(model, all, verb));
+          if (all && !gone) setFound({ ...plan(model, all, verb), lost });
         },
         (caught: unknown) => {
           if (!gone) model.session.fail(caught);
@@ -159,6 +166,8 @@ export function Batch({
               `另有 ${found.left} 条不在里面：位置认不准、在表格里、和别的建议改同一处，或者同一组的没有列全，请一条条看。`}
             {found.unseen > 0 &&
               `其中 ${found.unseen} 条换上去的字里有原件里看不见的，要单独看。`}
+            {found.lost > 0 &&
+              `还有 ${found.lost} 条读不出来，不在里面，这次不处置。`}
           </p>
           <Lines model={model} marks={found.take} />
           <button
