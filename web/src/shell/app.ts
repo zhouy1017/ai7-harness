@@ -184,6 +184,8 @@ export class App {
   #opening = false;
   /** 拖进来的稿件，第几份。 */
   #droppedIn = 0;
+  /** 拖进窗口的那一份正在读，还没有交给导入页。 */
+  readonly readingDropped = new Store(false);
   #closing = false;
   /**
    * 眼前正问着关不关窗口。收起来了、给别的话盖掉了，就是撤销了，不再有。凡是等过一会儿才答应关的，
@@ -945,6 +947,7 @@ export class App {
     this.go({ page: "import", turn });
     this.#scroll.delete("import");
     const id = randomId<ImportId>();
+    this.readingDropped.set(true);
     try {
       const params = { import: id, file: token };
       const value = await this.client.act({ name: "import.open", params });
@@ -957,6 +960,8 @@ export class App {
       await this.client.act({ name: "import.close", params: { import: id } });
     } catch (caught) {
       if (turn === this.#droppedIn) this.failReading(caught, FILE_NOT_READ);
+    } finally {
+      if (turn === this.#droppedIn) this.readingDropped.set(false);
     }
   }
 

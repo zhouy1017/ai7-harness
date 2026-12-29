@@ -41,45 +41,73 @@ export function ImportPage({
   /** 这一页自己开的导入。导进指定的书时，别处读的文件不接过来。 */
   const mine = useRef(new Set<ImportId>());
 
+  /** 拖进窗口的那一份正在读：外框读好了才交过来，这会儿手里已经是它了。 */
+  const reading = useStore(app.readingDropped);
+
   // 页面刷新以后，读文件和导入的回话没人收，从长操作里取。
   const late = operations.filter((one) => one.late && one.result);
-  const finished = late.find(
-    ({ result }) =>
-      result?.name === "import.confirm" &&
-      (!into || result.value.book === into.id),
+  const receipts = late.flatMap(({ operation, result }) =>
+    result?.name === "import.confirm" &&
+    (!into || result.value.book === into.id)
+      ? [{ id: operation.id, receipt: result.value }]
+      : [],
   );
-  const opened = late.find(
-    ({ result }) =>
-      result?.name === "import.open" &&
-      (!into || mine.current.has(result.value.import)),
+  // 稿次号就是导入号：预览和回执是不是同一份，照它认。
+  const isOf = (receipt: ImportReceipt, id: ImportId): boolean =>
+    String(receipt.round) === String(id);
+  const opened = late.flatMap(({ result }) =>
+    result?.name === "import.open" &&
+    !dropped.current.has(result.value.import) &&
+    !receipts.some(({ receipt }) => isOf(receipt, result.value.import)) &&
+    (!into || mine.current.has(result.value.import))
+      ? [result.value]
+      : [],
+  )[0];
+  /** 刷新前读的那一份还没读好，或者读好了、结果还没取到。 */
+  const awaited = operations.some(
+    ({ operation: { kind, status }, late, result }) =>
+      kind.name === "import.open" &&
+      late &&
+      !result &&
+      (status.state !== "ended" || status.end.result === "succeeded"),
   );
-  // 手里正有另一份的，不去换掉它：没有收的回执角上会说，等手里的办完再摆。
+  // 正看着的这一份导成了，接回它的回执。手里是另一份的，不去换掉：角上会说，等手里的办完再摆。
+  const finished =
+    step.at === "preview"
+      ? receipts.find(({ receipt }) => isOf(receipt, step.preview.import))
+      : step.at === "choose" && !reading && !awaited && !opened
+        ? receipts[0]
+        : undefined;
   useEffect(() => {
-    if (step.at !== "choose") return;
-    if (finished?.result?.name === "import.confirm") {
-      const receipt = finished.result.value;
-      setStep({ at: "done", receipt });
-      app.operations.dismiss(finished.operation.id);
-      forget(receipt);
-    } else if (opened?.result?.name === "import.open") {
-      const preview = opened.result.value;
-      if (!dropped.current.has(preview.import)) {
-        setStep({ at: "preview", preview });
-      }
+    if (finished) {
+      app.operations.dismiss(finished.id);
+      done(finished.receipt);
+    } else if (opened && step.at === "choose") {
+      setStep({ at: "preview", preview: opened });
     }
-  }, [finished?.operation.id, opened?.operation.id, step.at]);
+  }, [finished?.id, opened?.import, step.at]);
 
-  /** 读文件的那几条结果用完了，刷新以后不再翻出来。带着回执的，只收它自己那一份：稿次号就是导入号。 */
-  const forget = (receipt?: ImportReceipt): void => {
-    for (const { operation, result } of app.operations.all.value) {
-      const { kind, status, id } = operation;
+  const done = (receipt: ImportReceipt): void => {
+    const id = String(receipt.round) as ImportId;
+    dropped.current.add(id);
+    forget(id);
+    setStep({ at: "done", receipt });
+  };
+
+  /**
+   * 读这一份文件的结果用完了，刷新以后不再翻出来。别的一份不动：正在读的、有号对不上的、
+   * 结果还在路上不知道是哪一份的。
+   */
+  const forget = (id: ImportId): void => {
+    for (const { operation, result, late } of app.operations.all.value) {
+      const { kind, status } = operation;
+      if (kind.name !== "import.open" || status.state !== "ended") continue;
       const other =
-        receipt &&
-        result?.name === "import.open" &&
-        String(result.value.import) !== String(receipt.round);
-      if (kind.name === "import.open" && status.state === "ended" && !other) {
-        app.operations.dismiss(id);
-      }
+        status.end.result === "succeeded" &&
+        (result?.name === "import.open"
+          ? result.value.import !== id
+          : late || app.readingDropped.value);
+      if (!other) app.operations.dismiss(operation.id);
     }
   };
 
@@ -105,7 +133,7 @@ export function ImportPage({
 
   const drop = (id: ImportId): void => {
     dropped.current.add(id);
-    forget();
+    forget(id);
     setStep({ at: "choose" });
     void app.client
       .act({ name: "import.close", params: { import: id } })
@@ -142,10 +170,16 @@ export function ImportPage({
         key={step.preview.import}
         first={step.preview}
         into={into}
-        importing={operations.some(
-          ({ operation: { kind, status } }) =>
-            kind.name === "import.confirm" && status.state !== "ended",
-        )}
+        importing={
+          !!finished ||
+          // 办成了、回执还没取到的也算：说不定就是这一份，这时不能再确认一次。
+          operations.some(
+            ({ operation: { kind, status }, late, result }) =>
+              kind.name === "import.confirm" &&
+              (status.state !== "ended" ||
+                (late && !result && status.end.result === "succeeded")),
+          )
+        }
         onOtherBook={
           onOtherBook &&
           (() => {
@@ -154,12 +188,9 @@ export function ImportPage({
           })
         }
         onCancel={() => drop(step.preview.import)}
-        onDone={(receipt) => {
-          forget();
-          setStep({ at: "done", receipt });
-        }}
+        onDone={done}
         onGone={() => {
-          forget();
+          forget(step.preview.import);
           setStep({ at: "choose" });
         }}
       />

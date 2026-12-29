@@ -186,176 +186,178 @@ export function Preview({
   const marked = preview.revisions + preview.comments > 0;
   return (
     <div class="ai7-sheet ai7-import">
-      <p>
-        {preview.file_name}：{lists?.chapters.length ?? preview.chapters} 章，
-        {preview.paragraphs} 段，
-        {preview.characters} 字。
-        {preview.converted && "这是旧格式的文件，已经转换过。"}
-        确认以前什么都没有存。
-      </p>
-      {target ? (
-        <p>导进《{target.info.title}》。</p>
-      ) : (
-        <label class="ai7-import-title">
-          书名
-          <input
-            value={title}
-            onInput={(event) => setTitle(event.currentTarget.value)}
-          />
-        </label>
-      )}
+      {/* 正在导的时候改的都用不上，导完就没了，所以先不让改。 */}
+      <fieldset class="ai7-import-form" disabled={busy}>
+        <p>
+          {preview.file_name}：{lists?.chapters.length ?? preview.chapters} 章，
+          {preview.paragraphs} 段，
+          {preview.characters} 字。
+          {preview.converted && "这是旧格式的文件，已经转换过。"}
+          确认以前什么都没有存。
+        </p>
+        {target ? (
+          <p>导进《{target.info.title}》。</p>
+        ) : (
+          <label class="ai7-import-title">
+            书名
+            <input
+              value={title}
+              onInput={(event) => setTitle(event.currentTarget.value)}
+            />
+          </label>
+        )}
 
-      {marked && (
-        <fieldset>
-          <legend>
-            原稿里有 {preview.revisions} 处修改、{preview.comments} 条批注
-          </legend>
-          {preview.own_comments > 0 && (
-            <p>其中 {preview.own_comments} 条批注是从这里导出去的。</p>
-          )}
-          {(
-            [
-              ["as_marks", "转成修改建议和批注，逐条处理"],
-              ["into_text", "修改直接并进正文，批注不带"],
-            ] as const
-          ).map(([value, label]) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="revisions"
-                checked={revisions === value}
-                onChange={() => setRevisions(value)}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
-      )}
-
-      {preview.items.length > 0 && (
-        <section aria-label="带进来会怎样">
-          <h2>带进来会怎样</h2>
-          <ul>
-            {preview.items.map((item) => (
-              <li key={`${item.what}-${item.how}`}>{itemLine(item)}</li>
+        {marked && (
+          <fieldset>
+            <legend>
+              原稿里有 {preview.revisions} 处修改、{preview.comments} 条批注
+            </legend>
+            {preview.own_comments > 0 && (
+              <p>其中 {preview.own_comments} 条批注是从这里导出去的。</p>
+            )}
+            {(
+              [
+                ["as_marks", "转成修改建议和批注，逐条处理"],
+                ["into_text", "修改直接并进正文，批注不带"],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="revisions"
+                  checked={revisions === value}
+                  onChange={() => setRevisions(value)}
+                />
+                {label}
+              </label>
             ))}
-          </ul>
-        </section>
-      )}
+          </fieldset>
+        )}
 
-      {lists && lists.issues.length > 0 && (
-        <section aria-label="请看一看">
-          <h2>请看一看（{lists.issues.length} 处）</h2>
-          <ul>
-            {lists.issues.map((issue, nth) => (
-              <li key={nth}>
-                <button type="button" onClick={() => see(issue.paragraph)}>
-                  第 {issue.paragraph + 1} 段
-                </button>{" "}
-                {issueLine(issue)}
-                {issue.excerpt && <q>{issue.excerpt}</q>}
+        {preview.items.length > 0 && (
+          <section aria-label="带进来会怎样">
+            <h2>带进来会怎样</h2>
+            <ul>
+              {preview.items.map((item) => (
+                <li key={`${item.what}-${item.how}`}>{itemLine(item)}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {lists && lists.issues.length > 0 && (
+          <section aria-label="请看一看">
+            <h2>请看一看（{lists.issues.length} 处）</h2>
+            <ul>
+              {lists.issues.map((issue, nth) => (
+                <li key={nth}>
+                  <button type="button" onClick={() => see(issue.paragraph)}>
+                    第 {issue.paragraph + 1} 段
+                  </button>{" "}
+                  {issueLine(issue)}
+                  {issue.excerpt && <q>{issue.excerpt}</q>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section aria-label="章节">
+          <h2>章节</h2>
+          <button type="button" onClick={() => adjust({ kind: "one_chapter" })}>
+            整本作为一章
+          </button>
+          {!lists && <p>正在读…</p>}
+          <ol class="ai7-chapters">
+            {lists?.chapters.map((chapter, nth) => (
+              <li key={chapter.paragraph}>
+                <ChapterName
+                  label={`第 ${nth + 1} 项章名`}
+                  title={chapter.title}
+                  rename={(title) =>
+                    adjust({
+                      kind: "rename",
+                      paragraph: chapter.paragraph,
+                      title,
+                    })
+                  }
+                />
+                <small>
+                  第 {chapter.paragraph + 1} 段起，{chapter.paragraphs} 段，
+                  {chapter.characters} 字
+                  {!chapter.styled && "，原稿里没有设标题样式"}
+                </small>
+                <button type="button" onClick={() => see(chapter.paragraph)}>
+                  看看这里
+                </button>
+                {nth > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      adjust({ kind: "join", paragraph: chapter.paragraph })
+                    }
+                  >
+                    并到上一章
+                  </button>
+                )}
               </li>
             ))}
-          </ul>
+          </ol>
         </section>
-      )}
 
-      <section aria-label="章节">
-        <h2>章节</h2>
-        <button type="button" onClick={() => adjust({ kind: "one_chapter" })}>
-          整本作为一章
-        </button>
-        {!lists && <p>正在读…</p>}
-        <ol class="ai7-chapters">
-          {lists?.chapters.map((chapter, nth) => (
-            <li key={chapter.paragraph}>
-              <ChapterName
-                label={`第 ${nth + 1} 项章名`}
-                title={chapter.title}
-                rename={(title) =>
-                  adjust({
-                    kind: "rename",
-                    paragraph: chapter.paragraph,
-                    title,
-                  })
-                }
-              />
-              <small>
-                第 {chapter.paragraph + 1} 段起，{chapter.paragraphs} 段，
-                {chapter.characters} 字
-                {!chapter.styled && "，原稿里没有设标题样式"}
-              </small>
-              <button type="button" onClick={() => see(chapter.paragraph)}>
-                看看这里
-              </button>
-              {nth > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    adjust({ kind: "join", paragraph: chapter.paragraph })
-                  }
+        <section aria-label="正文">
+          <h2>正文</h2>
+          {text && (
+            <Pager
+              skip={text.skip}
+              total={text.page.total}
+              go={(to) => see(to)}
+            />
+          )}
+          <div class="ai7-import-text">
+            {text?.page.paragraphs.map((paragraph, index) => {
+              const nth = text.skip + index;
+              return (
+                <div
+                  key={nth}
+                  id={`import-p${nth}`}
+                  data-opens={paragraph.opens || undefined}
                 >
-                  并到上一章
-                </button>
-              )}
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section aria-label="正文">
-        <h2>正文</h2>
-        {text && (
-          <Pager
-            skip={text.skip}
-            total={text.page.total}
-            go={(to) => see(to)}
-          />
-        )}
-        <div class="ai7-import-text">
-          {text?.page.paragraphs.map((paragraph, index) => {
-            const nth = text.skip + index;
-            return (
-              <div
-                key={nth}
-                id={`import-p${nth}`}
-                data-opens={paragraph.opens || undefined}
-              >
-                <small>{nth + 1}</small>
-                <p data-level={paragraph.level || undefined}>
-                  {paragraph.text}
-                </p>
-                <span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      adjust({
-                        kind: paragraph.opens ? "join" : "open",
-                        paragraph: nth,
-                      })
-                    }
-                  >
-                    {paragraph.opens ? "不从这里分章" : "从这里分章"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      adjust({
-                        kind: "level",
-                        paragraph: nth,
-                        level: paragraph.level ? 0 : 1,
-                      })
-                    }
-                  >
-                    {paragraph.level ? "取消标题" : "设为标题"}
-                  </button>
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
+                  <small>{nth + 1}</small>
+                  <p data-level={paragraph.level || undefined}>
+                    {paragraph.text}
+                  </p>
+                  <span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        adjust({
+                          kind: paragraph.opens ? "join" : "open",
+                          paragraph: nth,
+                        })
+                      }
+                    >
+                      {paragraph.opens ? "不从这里分章" : "从这里分章"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        adjust({
+                          kind: "level",
+                          paragraph: nth,
+                          level: paragraph.level ? 0 : 1,
+                        })
+                      }
+                    >
+                      {paragraph.level ? "取消标题" : "设为标题"}
+                    </button>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </fieldset>
       <div class="ai7-import-end">
         <button
           type="button"

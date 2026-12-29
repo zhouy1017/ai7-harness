@@ -106,6 +106,7 @@ export class Operations {
   restarted(): void {
     this.judged.set(false);
     this.#owed.clear();
+    clearTimeout(this.#soon);
     this.all.set(
       this.all.value.filter(
         ({ operation: { kind, status } }) =>

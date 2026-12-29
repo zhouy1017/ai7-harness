@@ -412,6 +412,17 @@ for (const old of ["unavailable", "restore_only"] as const) {
         .toBe("ready");
       await expect(broken).toBeHidden();
       await expect(restore).toHaveCount(0);
+      await expect(page.getByText("选一份备份包")).toHaveCount(0);
+      // 还没答，又断了一次。
+      const judged = () =>
+        page.evaluate(() => window.app.operations.judged.value);
+      await page.evaluate(() => window.fake.disconnect());
+      for (let nth = 0; nth < 5; nth += 1) {
+        expect(await judged()).toBe(false);
+        await expect(broken).toBeHidden();
+        await expect(restore).toHaveCount(0);
+        await page.waitForTimeout(40);
+      }
       await page.evaluate(() => {
         window.fake.release("library.books");
         window.fake.release("system.status");

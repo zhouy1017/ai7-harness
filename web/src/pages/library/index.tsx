@@ -36,7 +36,10 @@ export function LibraryPage() {
   const back = (): void => go({ at: "list" });
 
   // 书库打不开时，这一页的事一件都做不成，按钮不摆出来。填着的在 `desk` 里，打得开了还在。
-  if (useStore(app.operations.system)?.data === "unavailable") {
+  // 换过服务、还没说准的不算：手里的是上一个服务说的。
+  const judged = useStore(app.operations.judged);
+  const shut = useStore(app.operations.system)?.data === "unavailable";
+  if (judged && shut) {
     return (
       <div class="ai7-sheet ai7-library">
         <WhyShut cannot="书库现在打不开，导入、新建、恢复和合并都做不了。" />
