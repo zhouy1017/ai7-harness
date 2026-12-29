@@ -1,7 +1,7 @@
 //! 测试自己的 Word 读法：不用产品的导入器，直接从 XML 里数字。
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read as _},
 };
 
@@ -545,8 +545,8 @@ pub struct Dressed {
     /// 段落给的粗体、斜体，和字自己带着的：直接写的，文字样式和段落不一样的。
     pub ground: [bool; 2],
     pub carried: [Option<bool>; 2],
-    /// 表格只在几行几列里藏字，字上又没有写明的：藏不藏说不准。记着段落样式算藏还是不藏。
-    pub loose: Option<bool>,
+    /// 表格只在几行几列里藏字，字上又没有写明的：藏不藏说不准。记着段落样式算藏还是不藏，整张表又藏不藏。
+    pub loose: Option<[bool; 2]>,
 }
 
 /// 看着一样就是一样，不管是谁带来的。
@@ -764,7 +764,13 @@ pub fn dressed(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
     for name in ["document", "footnotes", "endnotes"] {
         let part = parts.get(&format!("word/{name}.xml"));
         for one in part.iter().flat_map(|part| parse(part).kids) {
-            dress(&one, view, &sheet, &Around::default(), &mut out);
+            dress(
+                &one,
+                view,
+                (&sheet, &Around::default()),
+                &mut Vec::new(),
+                &mut out,
+            );
         }
     }
     out.retain(|one| !one.is_empty());
@@ -779,10 +785,36 @@ pub fn framed(docx: &[u8], view: View) -> Vec<Vec<Vec<Dressed>>> {
     let boxes = body.every("w:txbxContent").into_iter();
     let boxes = boxes.map(|one| {
         let mut out = Vec::new();
-        dress(one, view, &sheet, &Around::default(), &mut out);
+        dress(
+            one,
+            view,
+            (&sheet, &Around::default()),
+            &mut Vec::new(),
+            &mut out,
+        );
         out
     });
     boxes.collect()
+}
+
+/// 每条批注里的字，样子也写上，照文件里的先后。
+pub fn whispers(docx: &[u8]) -> Vec<Vec<Dressed>> {
+    let parts = unzip(docx);
+    let sheet = sheet(&parts);
+    let part = parts.get("word/comments.xml").map(|part| parse(part));
+    let all = part.iter().flat_map(|part| part.every("w:comment"));
+    let all = all.map(|one| {
+        let mut out = Vec::new();
+        dress(
+            one,
+            View::Stay,
+            (&sheet, &Around::default()),
+            &mut Vec::new(),
+            &mut out,
+        );
+        out.concat()
+    });
+    all.collect()
 }
 
 fn sheet(parts: &BTreeMap<String, Vec<u8>>) -> Sheet {
@@ -809,106 +841,427 @@ impl Sheet {
             italic: look.on[2],
             ground: [ground.on[1], ground.on[2]],
             carried: [1, 2].map(carried),
-            loose: (around.unsure && !own(0)).then_some(ground.on[0]),
+            loose: (around.unsure && !own(0)).then_some([ground.on[0], around.hides]),
         }
     }
 }
 
-/// 段落标记删掉了的一段里的一个字。
+/// 单独退回一处、接受另一处时会变样的一个字：段落标记删掉了的一段里的，和移走的。
 pub struct Merged {
+    /// 在正文（注文另外接着数）的第几个段落里。
+    pub nth: usize,
     /// 它自己也删掉了，而且和段落标记不是同一个人连着一起删的：可以单独退回来。
     pub cut: bool,
+    /// 移走的：退回来放在自己那一段里、放在接受段落标记以后并到的各段里，会不会露。
+    pub away: Option<[Shows; 2]>,
     /// 在自己那一段里，和接受以后会并到的各段里：连着几个标记都删掉了的，只接受前面几处也算。
     pub own: Dressed,
     pub later: Vec<Dressed>,
 }
 
-/// 作者或者编辑删掉的段落标记，前面那些字接受以后各会变成什么样子。连着标记一起删掉的字不算。
-pub fn merged(docx: &[u8]) -> Vec<Merged> {
-    type Letter<'a> = (char, Option<&'a Node>, Option<&'a Node>);
-    /// 字、直接写的格式、删它的那一处。
-    fn letters<'a>(
-        element: &'a Node,
-        direct: Option<&'a Node>,
-        cut: Option<&'a Node>,
-        out: &mut Vec<Letter<'a>>,
-    ) {
+/// 露不露。从小到大。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Shows {
+    No,
+    Maybe,
+    Yes,
+}
+
+/// 正文里照先后的一段。
+struct Row<'a> {
+    node: &'a Node,
+    ground: Look,
+    around: Around,
+    /// 后面紧挨着的也是一段，或者在格子里、后面紧跟着套在里面的表：并进它的第一格。
+    next: bool,
+    letters: Vec<Letter<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct Letter<'a> {
+    letter: char,
+    direct: Option<&'a Node>,
+    /// 删它的、移走它的那一处。
+    cut: Option<&'a Node>,
+    /// 移它来的那一处。
+    came: Option<&'a Node>,
+}
+
+fn rows<'a>(element: &'a Node, sheet: &Sheet, around: &Around, out: &mut Vec<Row<'a>>) {
+    let inside = element.name == "w:tc";
+    fn letters<'a>(element: &'a Node, now: Letter<'a>, out: &mut Vec<Letter<'a>>) {
         for one in &element.kids {
+            let mut push = |letter| out.push(Letter { letter, ..now });
             match one.name.as_str() {
                 "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:instrText"
                 | "w:delInstrText" => {}
-                "w:t" | "w:delText" => out.extend(one.text.chars().map(|one| (one, direct, cut))),
-                "w:tab" => out.push((' ', direct, cut)),
-                "w:br" | "w:cr" if one.attr("w:type").is_none() => out.push(('\n', direct, cut)),
-                "w:del" | "w:moveFrom" => letters(one, direct, Some(one), out),
+                "w:t" | "w:delText" => one.text.chars().for_each(push),
+                "w:tab" => push(' '),
+                "w:br" | "w:cr" if one.attr("w:type").is_none() => push('\n'),
+                "w:del" | "w:moveFrom" => {
+                    let now = Letter {
+                        cut: Some(one),
+                        ..now
+                    };
+                    letters(one, now, out);
+                }
+                "w:moveTo" => {
+                    let now = Letter {
+                        came: Some(one),
+                        ..now
+                    };
+                    letters(one, now, out);
+                }
                 // 图、注号、文本框不是字，隔在中间的，前后就不是连着的一处。
                 "w:footnoteReference"
                 | "w:endnoteReference"
                 | "w:drawing"
                 | "w:pict"
-                | "w:object" => out.push(('\u{fffc}', direct, cut)),
-                "w:r" => letters(one, one.child("w:rPr"), cut, out),
-                _ => letters(one, direct, cut, out),
+                | "w:object" => push('\u{fffc}'),
+                "w:r" => {
+                    let direct = one.child("w:rPr");
+                    letters(one, Letter { direct, ..now }, out);
+                }
+                _ => letters(one, now, out),
             }
         }
     }
-    fn walk(element: &Node, sheet: &Sheet, around: &Around, out: &mut Vec<Merged>) {
-        let mut all = Vec::new();
-        blocks(element, &mut all);
-        // 前面几段的字，等着看并到后面去的样子。
-        let mut waiting: Vec<(Letter<'_>, Merged)> = Vec::new();
-        for (nth, one) in all.iter().enumerate() {
-            if one.name == "w:tbl" {
-                cells(one, sheet, around, &mut |cell, around| {
-                    walk(cell, sheet, around, out);
-                });
-                continue;
-            }
-            let properties = one.child("w:pPr");
-            let ground = sheet.paragraph(properties, around);
-            for (letter, merged) in &mut waiting {
-                let now = sheet.letter(&ground, letter.0, letter.1, around);
-                merged.later.push(now);
-            }
-            let mark = properties.and_then(|one| one.child("w:rPr"));
-            let mark = mark.and_then(|mark| {
-                let mut all = mark.kids.iter();
-                all.find(|one| gone(&one.name, View::Accept))
+    let mut all = Vec::new();
+    blocks(element, &mut all);
+    for (nth, one) in all.iter().copied().enumerate() {
+        if one.name == "w:tbl" {
+            cells(one, sheet, around, &mut |cell, around| {
+                rows(cell, sheet, around, out);
             });
-            let next = all.get(nth + 1).is_some_and(|one| one.name == "w:p");
-            let Some(mark) = mark.filter(|_| next) else {
-                out.extend(waiting.drain(..).map(|one| one.1));
-                continue;
-            };
-            let who =
-                |one: &Node| ["w:author", "w:date"].map(|key| one.attr(key).map(String::from));
-            let mut mine = Vec::new();
-            letters(one, None, None, &mut mine);
-            let along = |one: &&Letter<'_>| one.2.is_some_and(|cut| who(cut) == who(mark));
-            let along = mine.iter().rev().take_while(along).count();
-            mine.truncate(mine.len() - along);
-            waiting.extend(mine.into_iter().map(|letter| {
-                let own = sheet.letter(&ground, letter.0, letter.1, around);
-                let (cut, later) = (letter.2.is_some(), Vec::new());
-                (letter, Merged { cut, own, later })
-            }));
+            continue;
         }
-        out.extend(waiting.into_iter().map(|one| one.1));
+        let mut mine = Vec::new();
+        let none = Letter {
+            letter: ' ',
+            direct: None,
+            cut: None,
+            came: None,
+        };
+        letters(one, none, &mut mine);
+        out.push(Row {
+            node: one,
+            ground: sheet.paragraph(one.child("w:pPr"), around),
+            around: around.clone(),
+            next: all
+                .get(nth + 1)
+                .is_some_and(|one| one.name == "w:p" || inside && one.name == "w:tbl"),
+            letters: mine,
+        });
     }
+}
+
+/// 每一处移动在叫什么的范围里：按元素在内存里的地方记。
+fn names<'a>(
+    element: &'a Node,
+    open: &mut BTreeMap<(bool, &'a str), &'a str>,
+    out: &mut BTreeMap<*const Node, &'a str>,
+) {
+    for one in &element.kids {
+        let from = one.name.starts_with("w:moveFrom");
+        let key = (from, one.attr("w:id").unwrap_or_default());
+        if one.name.starts_with("w:move") && one.name.ends_with("RangeStart") {
+            open.insert(key, one.attr("w:name").unwrap());
+        } else if one.name.starts_with("w:move") && one.name.ends_with("RangeEnd") {
+            open.remove(&key);
+        } else if matches!(&*one.name, "w:moveFrom" | "w:moveTo") {
+            let mut mine = open
+                .iter()
+                .filter(|open| open.0.0 == from)
+                .map(|one| *one.1);
+            if let Some(name) = mine.next_back() {
+                out.insert(one, name);
+            }
+        }
+        names(one, open, out);
+    }
+}
+
+/// 作者或者编辑删掉的段落标记，前面那些字接受以后各会变成什么样子；移走的字，退回来以后露不露。连着标记
+/// 一起删掉的字不算。真 Word 里量过：退回移动，放回来的是移到那边的那一份，格式也照那边。
+pub fn merged(docx: &[u8]) -> Vec<Merged> {
     let parts = unzip(docx);
     let sheet = sheet(&parts);
     let mut out = Vec::new();
     for name in ["document", "footnotes", "endnotes"] {
-        let part = parts.get(&format!("word/{name}.xml"));
-        for one in part.iter().flat_map(|part| parse(part).kids) {
-            walk(&one, &sheet, &Around::default(), &mut out);
+        let Some(part) = parts.get(&format!("word/{name}.xml")) else {
+            continue;
+        };
+        let part = parse(part);
+        let mut all = Vec::new();
+        rows(&part, &sheet, &Around::default(), &mut all);
+        let mut named = BTreeMap::new();
+        names(&part, &mut BTreeMap::new(), &mut named);
+        let name = |one: Option<&Node>| named.get(&std::ptr::from_ref(one?)).copied();
+        let whole = |cut: &dyn Fn(&Letter<'_>) -> bool| {
+            let each = all.iter().enumerate();
+            let each = each.flat_map(|(nth, row)| row.letters.iter().map(move |one| (nth, *one)));
+            each.filter(|one| cut(&one.1)).collect::<Vec<_>>()
+        };
+        let moved = |one: &Letter<'_>| one.cut.is_some_and(|cut| cut.name == "w:moveFrom");
+        let (went, came) = (whole(&moved), whole(&|one| one.came.is_some()));
+        let look = |one: &Letter<'_>, row: usize| {
+            let row = &all[row];
+            sheet.letter(&row.ground, one.letter, one.direct, &row.around)
+        };
+        let mut gone = went.iter().enumerate();
+        for (nth, row) in all.iter().enumerate() {
+            let mark = row.node.child("w:pPr").and_then(|one| one.child("w:rPr"));
+            let mark = mark.and_then(|mark| {
+                let mut all = mark.kids.iter();
+                all.find(|one| self::gone(&one.name, View::Accept))
+            });
+            let mark = mark.filter(|_| row.next);
+            let who = |one: &Node| {
+                let who = ["w:author", "w:date"].map(|key| one.attr(key).map(String::from));
+                (one.name.clone(), who)
+            };
+            let along = |one: &&Letter<'_>| {
+                let mine = one.cut.zip(mark);
+                mine.is_some_and(|(cut, mark)| who(cut) == who(mark))
+            };
+            let along = row.letters.iter().rev().take_while(along).count();
+            let along = row.letters.len() - along;
+            // 接受以后会并到的各段。
+            let mut later = Vec::new();
+            let mut at = nth;
+            while mark.is_some() && all[at].next {
+                at += 1;
+                later.push(at);
+                let next = all[at]
+                    .node
+                    .child("w:pPr")
+                    .and_then(|one| one.child("w:rPr"));
+                let mut next = next.iter().flat_map(|mark| &mark.kids);
+                if !next.any(|one| self::gone(&one.name, View::Accept)) {
+                    break;
+                }
+            }
+            for (place, one) in row.letters.iter().enumerate() {
+                let own = look(one, nth);
+                let turn = |from: &Dressed, now: &Dressed| match () {
+                    _ if from.sight == '见' => Shows::No,
+                    _ if now.sight == '见' => Shows::Yes,
+                    _ if now.loose.is_some() && now.loose != from.loose => Shows::Maybe,
+                    _ => Shows::No,
+                };
+                let away = moved(one).then(|| {
+                    let (at, _) = gone.next().unwrap();
+                    let name = name(one.cut);
+                    let mine = |all: &[(usize, Letter<'_>)], came: bool| {
+                        let name = |one: &Letter<'_>| self::name_of(&named, one, came) == name;
+                        let all = all.iter().enumerate().filter(|one| name(&one.1.1));
+                        all.map(|one| one.0).collect::<Vec<_>>()
+                    };
+                    let (from, to) = (mine(&went, false), mine(&came, true));
+                    let word = |all: &[(usize, Letter<'_>)], these: &[usize]| {
+                        let all = these.iter().map(|&at| all[at].1.letter);
+                        all.collect::<String>()
+                    };
+                    let paired = name.is_some() && word(&went, &from) == word(&came, &to);
+                    // 放回来的可能是哪几个。
+                    let back: Vec<(usize, Letter<'_>)> = match paired {
+                        true => {
+                            let nth = from.iter().position(|one| *one == at).unwrap();
+                            vec![came[to[nth]]]
+                        }
+                        false => {
+                            let all = to.iter().filter(|_| name.is_some());
+                            all.map(|&at| came[at]).chain([(nth, *one)]).collect()
+                        }
+                    };
+                    let shows = |places: &[usize]| {
+                        let each = back.iter().flat_map(|(at, one)| {
+                            let from = look(one, *at);
+                            let places = places.iter();
+                            places.map(move |&place| turn(&from, &look(one, place)))
+                        });
+                        let most = each.max().unwrap_or(Shows::No);
+                        match own.sight == '见' {
+                            true => Shows::No,
+                            false if paired && place < along => most,
+                            false => most.min(Shows::Maybe),
+                        }
+                    };
+                    let own = shows(&[nth]);
+                    let later = match own == Shows::No && place < along {
+                        true => shows(&later),
+                        false => Shows::No,
+                    };
+                    [own, later]
+                });
+                if away.is_none() && (mark.is_none() || place >= along) {
+                    continue;
+                }
+                out.push(Merged {
+                    nth,
+                    cut: one.cut.is_some(),
+                    later: match away {
+                        Some(_) => Vec::new(),
+                        None => later.iter().map(|&at| look(one, at)).collect(),
+                    },
+                    away,
+                    own,
+                });
+            }
         }
     }
     out
 }
 
+fn name_of<'a>(
+    named: &BTreeMap<*const Node, &'a str>,
+    one: &Letter<'_>,
+    came: bool,
+) -> Option<&'a str> {
+    let one = if came { one.came } else { one.cut };
+    named.get(&std::ptr::from_ref(one?)).copied()
+}
+
+/// 找得到另一头的移动，移来的那几处：转成标记的，那一份不写，也不成建议。
+fn paired(part: &Node) -> BTreeSet<*const Node> {
+    let mut named = BTreeMap::new();
+    names(part, &mut BTreeMap::new(), &mut named);
+    let name = |one: &Node| named.get(&std::ptr::from_ref(one)).copied();
+    let from = part.every("w:moveFrom").into_iter().filter_map(name);
+    let from: BTreeSet<&str> = from.collect();
+    let to = part.every("w:moveTo").into_iter();
+    let to = to.filter(|one| name(one).is_some_and(|one| from.contains(one)));
+    to.map(std::ptr::from_ref).collect()
+}
+
+/// 全部接受以后的字，一段一行，[`paired`] 的不读。
+pub fn settled(docx: &[u8]) -> String {
+    fn pruned(element: &Node, away: &BTreeSet<*const Node>) -> Node {
+        let kids = element.kids.iter();
+        let kids = kids.filter(|one| !away.contains(&std::ptr::from_ref(*one)));
+        Node {
+            name: element.name.clone(),
+            attrs: element.attrs.clone(),
+            text: element.text.clone(),
+            kids: kids.map(|one| pruned(one, away)).collect(),
+        }
+    }
+    let parts = unzip(docx);
+    let mut out = String::new();
+    for name in ["document", "footnotes", "endnotes"] {
+        let Some(part) = parts.get(&format!("word/{name}.xml")) else {
+            continue;
+        };
+        let part = parse(part);
+        for line in paragraphs(&pruned(&part, &paired(&part)), View::Accept) {
+            out += &line;
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 算不准的表格里，直接写着隐藏的字各有几个，删掉的也算。换行和注音的上一行不算。`view`：修订先照这样处置过；没有的，
+/// 是转成标记的稿子：两头配得上的移动，移来的那一份不写。
+/// 字从一张表并进套着的另一张、两张一张算得准一张算不准的，单看文件说不清是谁动的，不给数。
+pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<BTreeMap<char, usize>> {
+    type Count = BTreeMap<char, usize>;
+    type Skip<'a> = &'a dyn Fn(&Node) -> bool;
+    fn letters(element: &Node, hidden: bool, skip: Skip<'_>, out: &mut Count) {
+        for one in &element.kids {
+            match one.name.as_str() {
+                "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:tbl"
+                | "w:instrText" | "w:delInstrText" => {}
+                _ if skip(one) => {}
+                "w:t" | "w:delText" if hidden => {
+                    one.text
+                        .chars()
+                        .for_each(|one| *out.entry(one).or_default() += 1);
+                }
+                "w:tab" if hidden => *out.entry(' ').or_default() += 1,
+                "w:r" => {
+                    let look = one.child("w:rPr").and_then(|one| one.child("w:vanish"));
+                    letters(one, look.is_some_and(switched), skip, out);
+                }
+                _ => letters(one, hidden, skip, out),
+            }
+        }
+    }
+    // `waiting`：并到这里的头一段来的字。
+    fn walk(
+        element: &Node,
+        (view, skip): (Option<View>, Skip<'_>),
+        (sheet, around): (&Sheet, &Around),
+        (waiting, out): (&mut Count, &mut Count),
+        crossed: &mut bool,
+    ) {
+        let mut all = Vec::new();
+        blocks(element, &mut all);
+        let mut joined = false;
+        let mut all = all.into_iter().peekable();
+        while let Some(one) = all.next() {
+            if one.name == "w:tbl" {
+                let (unsure, joined) = (around.unsure, std::mem::take(&mut joined));
+                cells(one, sheet, around, &mut |cell, around| {
+                    *crossed |= joined && around.unsure != unsure;
+                    walk(cell, (view, skip), (sheet, around), (waiting, out), crossed);
+                });
+                continue;
+            }
+            letters(one, false, skip, waiting);
+            let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
+            let mut mark = mark.iter().flat_map(|mark| &mark.kids);
+            let gone = view.is_some_and(|view| mark.any(|one| gone(&one.name, view)));
+            joined = gone;
+            let next = all.peek().map(|next| &*next.name);
+            let inside = element.name == "w:tc" && next == Some("w:tbl");
+            if gone && (inside || next == Some("w:p")) {
+                continue;
+            }
+            for (letter, count) in std::mem::take(waiting) {
+                if around.unsure {
+                    *out.entry(letter).or_default() += count;
+                }
+            }
+        }
+    }
+    // 转成标记的，作者敲的回车都收掉。
+    let (only, view) = (view, view.or(marked.then_some(View::Reject)));
+    let parts = unzip(docx);
+    let sheet = sheet(&parts);
+    let (mut out, mut crossed) = (BTreeMap::new(), false);
+    for name in ["document", "footnotes", "endnotes"] {
+        let Some(part) = parts.get(&format!("word/{name}.xml")) else {
+            continue;
+        };
+        let part = parse(part);
+        let paired = paired(&part);
+        let skip = |one: &Node| {
+            only.is_some_and(|view| gone(&one.name, view))
+                || marked && paired.contains(&std::ptr::from_ref(one))
+        };
+        for one in &part.kids {
+            let mut waiting = BTreeMap::new();
+            let around = (&sheet, &Around::default());
+            walk(
+                one,
+                (view, &skip),
+                around,
+                (&mut waiting, &mut out),
+                &mut crossed,
+            );
+        }
+    }
+    (!crossed).then_some(out)
+}
+
 /// 这张表的每一格，和格子里的字照什么算。
-fn cells(table: &Node, sheet: &Sheet, around: &Around, each: &mut dyn FnMut(&Node, &Around)) {
+fn cells<'a>(
+    table: &'a Node,
+    sheet: &Sheet,
+    around: &Around,
+    each: &mut dyn FnMut(&'a Node, &Around),
+) {
     let id = table.child("w:tblPr");
     let id = id.and_then(|one| one.child("w:tblStyle"));
     let (hides, unsure) = sheet.table(id.and_then(|one| one.attr("w:val")));
@@ -933,7 +1286,14 @@ fn cells(table: &Node, sheet: &Sheet, around: &Around, each: &mut dyn FnMut(&Nod
     }
 }
 
-fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut Vec<Vec<Dressed>>) {
+/// `waiting`：前面一段的段落标记没有了，并到这里的头一段来的字。
+fn dress<'a>(
+    element: &'a Node,
+    view: View,
+    (sheet, around): (&Sheet, &Around),
+    waiting: &mut Vec<(char, Option<&'a Node>)>,
+    out: &mut Vec<Vec<Dressed>>,
+) {
     fn letters<'a>(
         element: &'a Node,
         view: View,
@@ -953,18 +1313,19 @@ fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut V
             }
         }
     }
-    let mut waiting = Vec::new();
+    // 格子里紧跟着套在里面的表，并进它的第一格。真 Word 里量过。
+    let inside = element.name == "w:tc";
     let mut all = Vec::new();
     blocks(element, &mut all);
     let mut all = all.into_iter().peekable();
     while let Some(one) = all.next() {
         if one.name == "w:tbl" {
             cells(one, sheet, around, &mut |cell, around| {
-                dress(cell, view, sheet, around, out);
+                dress(cell, view, (sheet, around), waiting, out);
             });
             continue;
         }
-        letters(one, view, None, &mut waiting);
+        letters(one, view, None, waiting);
         let properties = one.child("w:pPr");
         let mark = properties.and_then(|one| one.child("w:rPr"));
         // 一格、一条注、整份的最后一段，标记没有了字也还在：后面没有段可并。
@@ -974,7 +1335,8 @@ fn dress(element: &Node, view: View, sheet: &Sheet, around: &Around, out: &mut V
         };
         let gone = mark.is_some_and(|mark| mark.kids.iter().any(|one| gone(&one.name, marks)));
         let gone = gone && !matches!(view, View::Apart | View::Stay);
-        if gone && all.peek().is_some_and(|next| next.name == "w:p") {
+        let next = all.peek().map(|next| &*next.name);
+        if gone && (next == Some("w:p") || inside && next == Some("w:tbl")) {
             continue;
         }
         let ground = sheet.paragraph(properties, around);

@@ -37,6 +37,8 @@ use crate::{
 pub(super) struct Original<'a> {
     pub doc: &'a Document,
     pub base: &'a Manuscript,
+    /// 见 [`Sight::said`](crate::import::Sight::said)。
+    pub said: &'a [Vec<bool>],
     /// 每个原件段落在部件里的样子，和段落外面有没有套着插入、删除的修订。
     pub elements: &'a [(&'a El, (bool, bool))],
     /// 每个注号和图是不是作者删掉的。
@@ -107,6 +109,8 @@ pub(super) struct Book<'a> {
     pub request: &'a Request<'a>,
     pub doc: &'a Document,
     pub base: &'a Manuscript,
+    /// 原件每条批注里的每个字藏不藏。
+    pub said: &'a [Vec<bool>],
     pub view: View,
     /// 作者的修订是转成建议带进来的。
     pub marked: bool,
@@ -186,7 +190,9 @@ fn units_of(base: &[Laid], count: usize) -> Vec<Unit> {
 
 impl<'a> Book<'a> {
     pub(super) fn new(request: &'a Request<'a>, original: Original<'a>) -> Result<Self, Failed> {
-        let Original { doc, base, .. } = original;
+        let Original {
+            doc, base, said, ..
+        } = original;
         let laids = &base.paragraphs;
         let options = request.options;
         let marked = request.choice == RevisionChoice::AsMarks;
@@ -247,6 +253,7 @@ impl<'a> Book<'a> {
             originals,
             doc,
             base,
+            said,
             view: if marked { View::Original } else { View::Clean },
             marked,
             track: options.show_edits,
@@ -1814,7 +1821,16 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                             | Role::RangeEnd
                     )
                 };
-                let line = (next..until).take_while(|&tok| !matches!(self.kind(tok), Kind::End(_)));
+                // 批注从这里起、后面才圈着字的，不能为了收尾把它的起点也带到新字前面去。
+                let shut = |comment: u32| {
+                    let mut all = (next..until).map(|tok| self.role(tok));
+                    all.any(|one| matches!(one, Role::CommentEnd(one) if one == comment))
+                };
+                let stops = |&tok: &u32| match self.role(tok) {
+                    Role::CommentStart(comment) => !shut(comment),
+                    _ => matches!(self.kind(tok), Kind::End(_)),
+                };
+                let line = (next..until).take_while(|tok| !stops(tok));
                 closing = line.filter(ends).last();
             }
             let apart = matches!(item.what, What::Break(_) | What::Moved(_));

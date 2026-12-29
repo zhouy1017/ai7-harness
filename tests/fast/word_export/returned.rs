@@ -692,6 +692,8 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
         let said = (one.who.clone(), one.body.clone());
         let unseen = unchanged && words.is_empty() && told(&one.body);
         let told = !one.done && one.replies.is_empty() && (unseen || still.contains(&said));
+        // 原件里圈着的就没有这几个字，是导入时扩出来的。
+        let widened = mine.iter().any(|one| !within(&sure, one));
         let mut lone: Vec<String> = match loose {
             true => vec![inserted.clone()],
             false => Vec::new(),
@@ -707,6 +709,7 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
             empty: !placed || sure.is_empty() || point,
             placed,
             sure,
+            widened,
             spare,
             lone,
         };
@@ -767,13 +770,20 @@ struct Circle {
     placed: bool,
     /// 建议没有碰到的字，都要圈着。
     sure: String,
+    /// 那几个字里有导入时扩出来的，不圈着也对。
+    widened: bool,
     /// 多出来的只能是这里面的。
     spare: String,
-    /// 只圈着其中一段里的几个字也对。
+    /// 多半是换上的、插进来的一整串：圈着其中的几个也对，可是上面该圈着的一个也不能少。
     lone: Vec<String>,
 }
 
 impl Circle {
+    /// 该圈着的字都圈着，或者本来就可以不圈。
+    fn free(&self, covered: &str) -> bool {
+        self.empty || self.widened || within(&self.sure, covered)
+    }
+
     fn fits(&self, covered: &str) -> bool {
         let letters = || {
             let more = || without(covered, &self.sure);
@@ -783,7 +793,7 @@ impl Circle {
             true => self.words.is_empty() || self.empty && (self.near || !self.lone.is_empty()),
             false => {
                 covered == self.words
-                    || self.lone.iter().any(|one| one.contains(covered))
+                    || self.lone.iter().any(|one| one.contains(covered)) && self.free(covered)
                     || self.near && letters()
             }
         }
@@ -911,4 +921,37 @@ fn a_comment_that_lost_its_words_is_caught() {
     parts.insert(BODY.into(), moved.into_bytes());
     built.bytes = zipped(&parts);
     assert!(carried(&book, &built).is_err());
+}
+
+/// 圈着的字后面紧接着作者插的字：改成只圈着插的那几个，原来的字一个也没圈着，不算带出去了。
+/// 原件里就只圈着插的字的，照旧算对。
+#[test]
+fn a_comment_that_slid_onto_an_insertion_is_caught() {
+    let (start, end) = (
+        "<w:commentRangeStart w:id=\"0\"/>",
+        "<w:commentRangeEnd w:id=\"0\"/>",
+    );
+    let reference = "<w:r><w:commentReference w:id=\"0\"/></w:r>";
+    let who = "w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"";
+    let new = format!("<w:ins w:id=\"70\" {who}>{}</w:ins>", run("丁"));
+    let said = para(&run("对吗？"));
+    let said = format!("<w:comment w:id=\"0\" w:author=\"甲\">{said}</w:comment>");
+    let whole = |inner: &str| {
+        let body = para(&(run("前面") + inner + &run("后面。")));
+        docx(&body, &[("comments", &said)])
+    };
+    let slid = format!("{}{start}{new}{end}{reference}", run("甲乙"));
+    let right = format!("{start}{}{end}{reference}{new}", run("甲乙"));
+    let built = |book: &Book| book.build(SHOWN).unwrap();
+
+    let book = Book::open(whole(&right), AsMarks);
+    let mut wrong = built(&book);
+    carried(&book, &wrong).unwrap();
+    // 一处没动的稿子照抄原件，换上一份只有批注挪了的。
+    wrong.bytes = whole(&slid);
+    let why = carried(&book, &wrong).unwrap_err();
+    assert!(why.contains("圈着“丁”"), "{why}");
+
+    let book = Book::open(whole(&slid), AsMarks);
+    carried(&book, &built(&book)).unwrap();
 }

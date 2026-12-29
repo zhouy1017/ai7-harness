@@ -22,7 +22,7 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, plain},
     reader::{View, dressed},
-    veils::{ALL, EDITS, STYLES, VEILS, check, dress, keeps_style, play_all},
+    veils::{ALL, EDITS, Kind, STYLES, VEILS, check, dress, keeps_style, play_all},
 };
 
 /// 收进来，改一通，现稿和存下的这一版各导一遍，每一种选项都核。
@@ -618,10 +618,10 @@ fn one_letter_moved_by_hand_keeps_its_bold() {
 #[test]
 fn hidden_words_stay_hidden_however_the_book_was_edited() {
     // 弄坏了会红的几个。四百个种子的在扩展里。
-    play_all([4, 71, 358, 614, 868], false);
+    play_all([4, 71, 358, 614, 868], Kind::Alike);
 }
 
 #[test]
 fn bold_and_italic_follow_their_words_however_the_book_was_edited() {
-    play_all([78, 91, 799], true);
+    play_all([78, 91, 799], Kind::Unique);
 }

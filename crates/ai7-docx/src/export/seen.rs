@@ -131,6 +131,8 @@ pub(super) struct Seen<'a> {
     table: Option<&'a str>,
     /// 表格里的段落，按它在内存里的地方记。
     cells: HashMap<*const El, Cell>,
+    /// 移动的每一头在叫什么的范围里。两头叫一样的是一处。
+    moves: HashMap<*const El, &'a str>,
 }
 
 /// 一段里大家共用的。
@@ -161,9 +163,10 @@ impl Backdrop {
 }
 
 impl Setting {
-    /// 在算不准的表格里，段落样式又不一样：字上没有写明的，两处藏不藏可能不一样。
+    /// 在算不准的表格里，从那边来的字原来不在这样的表格里，或者段落样式不一样：字上没有写明的，两处藏不藏
+    /// 可能不一样。
     pub(super) fn parts(&self, other: &Self) -> bool {
-        self.table.doubtful && self.hidden != other.hidden
+        self.table.doubtful && self != other
     }
 }
 
@@ -252,8 +255,37 @@ impl<'a> Seen<'a> {
         out.defaults = Layer::look(usual);
         for part in parts {
             out.gather(part, &Cell::default(), false);
+            out.name(part, &mut [None; 2]);
         }
         out
+    }
+
+    /// `open`：移走的、移来的各在哪个范围里，它的号和名字。
+    fn name(&mut self, element: &'a El, open: &mut [Option<(&'a str, &'a str)>; 2]) {
+        for one in &element.kids {
+            let id = || one.attr("w:id").unwrap_or_default();
+            let nth = usize::from(one.name.starts_with("w:moveTo"));
+            match one.name.as_str() {
+                "w:moveFromRangeStart" | "w:moveToRangeStart" => {
+                    open[nth] = one.attr("w:name").map(|name| (id(), name));
+                }
+                "w:moveFromRangeEnd" | "w:moveToRangeEnd" => {
+                    open[nth].take_if(|one| one.0 == id());
+                }
+                "w:moveFrom" | "w:moveTo" => {
+                    if let Some((_, name)) = open[nth] {
+                        self.moves.insert(one, name);
+                    }
+                    self.name(one, open);
+                }
+                _ => self.name(one, open),
+            }
+        }
+    }
+
+    /// 移动的这一头叫什么。不在范围里的没有，找不到另一头。
+    pub(super) fn moved(&self, element: &El) -> Option<&'a str> {
+        self.moves.get(&std::ptr::from_ref(element)).copied()
     }
 
     fn gather(&mut self, element: &'a El, around: &Cell, within: bool) {

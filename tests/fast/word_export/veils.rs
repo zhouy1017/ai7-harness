@@ -3,6 +3,7 @@
 //! 藏不藏照稿面上的标记算，粗体、斜体照这个字原来的样子算；文件用 [`reader::dressed`] 自己的读法读。
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeSet, HashMap, HashSet},
     sync::Mutex,
 };
@@ -28,7 +29,7 @@ use super::{
     dice::{Dice, rounds},
     library::{Desk, stock},
     make::{docx, para},
-    reader::{self, Dressed, View, dressed, framed, merged},
+    reader::{self, Dressed, Shows, View, dressed, forced, framed, merged},
 };
 
 pub const EDITS: ExportOptions = ExportOptions {
@@ -144,11 +145,7 @@ pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
     if !marks.windows(2).any(|two| meet(&two[0], &two[1])) {
         return;
     }
-    let mut original = String::new();
-    for line in dressed(&book.original, View::Accept) {
-        original.extend(line.iter().map(|one| one.letter));
-        original.push('\n');
-    }
+    let original = reader::settled(&book.original);
     // 照刚收进来的时候排：夹在中间的后来处置了、挪走了，两头就接不上。
     let fresh = Book::open(book.original.clone(), book.choice);
     let mut turns = Vec::new();
@@ -246,68 +243,143 @@ fn show(all: &[Vec<(char, char)>]) -> String {
     out
 }
 
-/// 作者删掉的段落标记，接受以后会让几个字变样：原样照抄的一份里另外说的。
+/// 作者删掉的段落标记、移走的字，处置以后会让几个字变样：原样照抄的一份里另外说的。
 fn warned(one: &Lost) -> bool {
-    one.body.contains("接受这处修订以后")
+    one.body.contains("接受这处修订以后") || one.body.contains("退回这处移动以后")
 }
 
-/// 这样的提醒里，一共说了几个字会怎么样。
-fn counted(built: &Built, how: &str) -> usize {
-    let mut count = 0;
-    for one in built.lost.iter().filter(|one| warned(one)) {
-        for part in one
-            .body
-            .split(['，', '。'])
-            .filter(|one| one.ends_with(how))
-        {
-            let digits = part.chars().filter(char::is_ascii_digit);
-            count += digits.collect::<String>().parse::<usize>().unwrap();
+/// 一句提醒里说了几个字会怎么样，照 [`Turn`] 的先后。
+fn counted(one: &Lost) -> Turn {
+    // 说的是哪一处，和那一处的几种说法。
+    const ALL: [(&str, &[&str]); 4] = [
+        (
+            "段落标记：接受这处修订以后，",
+            &[
+                "个字会露出来",
+                "个字会看不见",
+                "个字会换一种样子藏着",
+                "个字可能会露出来",
+            ],
+        ),
+        (
+            "先退回那处删除，再接受这处修订以后，",
+            &["个字就会露出来", "个字说不定会露出来"],
+        ),
+        (
+            "先退回那处移动，再接受这处修订以后，",
+            &["个字就会露出来", "个字说不定会露出来"],
+        ),
+        (
+            "：退回这处移动以后，",
+            &["个字就会露出来", "个字说不定会露出来"],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (place, hows) in ALL {
+        let said = one.body.split_once(place).map_or("", |one| one.1);
+        let said = said.split_once('。').map_or("", |one| one.0);
+        for how in hows {
+            let mut parts = said.split('，').filter(|one| one.ends_with(how));
+            let digits = parts.next().map(|one| {
+                let digits = one.chars().filter(char::is_ascii_digit);
+                digits.collect::<String>().parse::<usize>().unwrap()
+            });
+            assert!(parts.next().is_none(), "一样的话说了两遍：{}", one.body);
+            out.push(digits.unwrap_or_default());
         }
     }
-    count
+    out.try_into().unwrap()
 }
 
-/// 提醒里的几种说法，见 [`turned`]。
-const TURNS: [&str; 6] = [
-    "个字会露出来",
-    "个字会看不见",
-    "个字会换一种样子藏着",
-    "个字就会露出来",
-    "个字可能会露出来",
-    "个字说不定会露出来",
-];
+/// 说了几个字的粗体、斜体会变。
+fn restyled(built: &Built) -> usize {
+    let all = built
+        .lost
+        .iter()
+        .flat_map(|one| one.body.split(['，', '。']));
+    let all = all.filter(|one| one.ends_with("个字的粗体、斜体会变"));
+    let digits = all.map(|one| one.chars().filter(char::is_ascii_digit).collect::<String>());
+    digits.map(|one| one.parse::<usize>().unwrap()).sum()
+}
 
-/// 段落标记删掉了的，前面几个字会变样：藏着的露出来、看得见的看不见、换一种藏法，只接受前面几处才变的也算；
-/// 另外删掉的、单独退回来才露的；在算不准的表格里、说不定会露的，没删的和另外删掉的分开数。
-pub fn turned(docx: &[u8]) -> [usize; 6] {
-    let mut out = [0; 6];
+/// 一处里几个字各会怎么样。段落标记接受以后：藏着的露出来、看得见的看不见、换一种藏法、算不准的可能露；
+/// 另外删掉的退回来以后再接受：露、说不定露；移走的退回来以后再接受，和退回来就：也各是这两样。
+type Turn = [usize; 10];
+
+/// 段落标记删掉了的，前面几个字会变样，只接受前面几处才变的也算；另外删掉的、移走的，单独退回来才露的分开数。
+/// 一处一处的，照先后：在第几段、是不是单说移动的那一句。
+pub fn turned(docx: &[u8]) -> Vec<(usize, bool, Turn)> {
+    let mut out: Vec<(usize, bool, Turn)> = Vec::new();
+    let mut last = 0;
+    let mut mine: Turn = [0; 10];
+    let mut close = |nth: usize, mine: &mut Turn| {
+        let mut own = [0; 10];
+        own[8..].copy_from_slice(&mine[8..]);
+        mine[8..].fill(0);
+        for (alone, one) in [(false, *mine), (true, own)] {
+            if one != [0; 10] {
+                out.push((nth, alone, one));
+            }
+        }
+        *mine = [0; 10];
+    };
     // 换行没有样子，图和注号也不是字。
     let all = merged(docx).into_iter();
     for one in all.filter(|one| !['\n', '\u{fffc}'].contains(&one.own.letter)) {
+        if one.nth != last {
+            close(last, &mut mine);
+            last = one.nth;
+        }
         let own = one.own.sight;
         let any = |test: &dyn Fn(char) -> bool| {
             let mut later = one.later.iter().map(|one| one.sight);
             later.any(|now| now != own && test(now))
         };
         let shows = own != '见' && any(&|now| now == '见');
-        let doubt =
-            one.own.loose.is_some() && one.later.iter().any(|two| two.loose != one.own.loose);
+        let mut later = one.later.iter().map(|two| two.loose);
+        let doubt = own != '见' && later.any(|two| two.is_some() && two != one.own.loose);
+        let away = |nth: usize, how: Shows| one.away.is_some_and(|away| away[nth] == how);
         let all = match one.cut {
-            true => [false, false, false, shows, false, doubt && !shows],
+            true => [
+                false,
+                false,
+                false,
+                false,
+                shows,
+                doubt && !shows,
+                away(1, Shows::Yes),
+                away(1, Shows::Maybe),
+                away(0, Shows::Yes),
+                away(0, Shows::Maybe),
+            ],
             false => [
                 shows,
                 own == '见' && any(&|_| true),
                 own != '见' && any(&|now| now != '见'),
-                false,
                 doubt,
+                false,
+                false,
+                false,
+                false,
+                false,
                 false,
             ],
         };
         all.iter()
-            .zip(&mut out)
+            .zip(&mut mine)
             .for_each(|one| *one.1 += usize::from(*one.0));
     }
+    close(last, &mut mine);
     out
+}
+
+/// 算不准的表格里动过的字，一共列了几个。
+fn listed(built: &Built) -> usize {
+    let all = built.lost.iter().filter_map(|one| {
+        let (_, rest) = one.body.split_once("这里动过的 ")?;
+        rest.split_once(" 个字")?.0.parse::<usize>().ok()
+    });
+    all.sum()
 }
 
 /// 导一份，逐字核藏不藏；记修订的，全部拒绝以后每个字和原件里一模一样，格式也算。
@@ -351,12 +423,81 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
         }
     }
     // 改过文件的，怎么接受、先退回哪一处都不变样；照抄的，几个字会怎么变要一个不差地说出来。
+    // 一处一处对，合起来一样多不算。只有粗体、斜体会变的那几处这里不数。
     let turned = turned(&built.bytes);
-    for (count, how) in turned.into_iter().zip(TURNS) {
-        let said = counted(&built, how);
-        if said != count {
-            return Err(format!("{count} {how}，说了 {said} 个"));
+    let told = built.lost.iter().filter(|one| warned(one));
+    let told = told.map(|one| (one, one.body.contains("：退回这处移动以后"), counted(one)));
+    let told: Vec<_> = told.filter(|one| one.2 != [0; 10]).collect();
+    let same = turned.len() == told.len()
+        && turned.iter().zip(&told).all(|(one, two)| {
+            let named = |at: usize| two.0.body.starts_with(&format!("原件第 {} 段", at + 1));
+            // 说是第几段的，就得是那一段。
+            let place = !two.0.body.starts_with("原件第") || named(one.0);
+            (one.1, one.2) == (two.1, two.2) && place
+        });
+    if !same {
+        let told: Vec<_> = told.iter().map(|one| &*one.0.body).collect();
+        return Err(format!("会变样的 {turned:?}，说的是 {told:?}"));
+    }
+    // 算不准的表格里动过、写成了藏着的，实际写了几个就列几个。
+    // 不留作者的修订的，和处置过的原件比。
+    let whole = match book.choice {
+        IntoText => options.show_edits,
+        AsMarks => options.suggestions,
+    };
+    let view = match book.choice {
+        IntoText => View::Accept,
+        AsMarks => View::Reject,
+    };
+    let was = forced(
+        &book.original,
+        (!whole).then_some(view),
+        book.choice == AsMarks,
+    );
+    let now = forced(&built.bytes, None, false);
+    let said = listed(&built);
+    let added = was.zip(now).map(|(was, now)| {
+        let added = now.iter().map(|(letter, count)| {
+            let was = was.get(letter).copied().unwrap_or_default();
+            count.saturating_sub(was)
+        });
+        added.sum::<usize>()
+    });
+    // 格子里换上了新字的，新字照的可能是旁边直接写着隐藏的，那几个不用列：列的只会少。
+    let cells = |book: &Book| -> Vec<String> {
+        let all = book.paragraphs.iter().filter(|one| one.cell.is_some());
+        all.map(|one| one.text.clone()).collect()
+    };
+    let replaced = options.suggestions
+        && book.marks.iter().any(|mark| {
+            let mut all = book.paragraphs.iter().filter(|one| one.cell.is_some());
+            mark.kind == MarkKind::Suggestion && all.any(|one| one.id == mark.paragraph)
+        });
+    let replaced =
+        || replaced || cells(book) != cells(&Book::open(book.original.clone(), book.choice));
+    // 作者插的字编辑处置过，不再是建议，里面直接写着隐藏的跟着没了，会抵掉补写的：最多抵掉那几个。
+    let kept = book.marks.iter().filter(|one| one.state == MarkState::Open);
+    let kept: Vec<_> = kept.filter_map(|one| one.imported).collect();
+    let dropped = |book: &Book| -> usize {
+        let all = book.marks.iter().filter(|one| {
+            let gone = |one| kept.iter().all(|kept| kept.which != one);
+            one.kind == MarkKind::Suggestion && one.imported.is_some_and(|one| gone(one.which))
+        });
+        let words = all.filter_map(|one| one.replacement.as_deref());
+        words.map(|one| one.chars().count()).sum()
+    };
+    let wrong = |added: &usize| match (*added).cmp(&said) {
+        Ordering::Equal => false,
+        Ordering::Greater => !replaced(),
+        Ordering::Less => {
+            let first = Book::open(book.original.clone(), book.choice);
+            said > added + dropped(&first)
         }
+    };
+    if let Some(added) = added.filter(wrong) {
+        return Err(format!(
+            "算不准的表格里补写了 {added} 个字的隐藏，列了 {said} 个"
+        ));
     }
     if let Some(wanted) = wanted(book, options, &built).map(flat)
         && found != wanted
@@ -413,7 +554,7 @@ fn styled(original: &[u8]) -> HashMap<char, [Option<bool>; 2]> {
 /// 搬了地方的字，自己带着的粗体、斜体照旧，别的照落到的那一段的样式。原样照抄的，变了几个字要说。
 pub fn keeps_style(book: &Book, built: &Built) -> Result<(), String> {
     let styled = styled(&book.original);
-    let mut spare = counted(built, "的粗体、斜体会变");
+    let mut spare = restyled(built);
     let found = dressed(&built.bytes, View::Accept);
     let found = found.iter().flatten();
     // 从旧版返回以后稿子里会有两份一样的，多出来的一份是新写的，不认得原来是什么样。
@@ -524,8 +665,22 @@ const SHAPES: [&str; 7] = [
     "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>",
 ];
 
+/// 随机拼哪一种稿子。
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// 只有几个不同的字，认错的机会多。
+    Alike,
+    /// 字各不相同，粗体、斜体也核。
+    Unique,
+    /// 另外有移动，批注里有藏着的字，套着的表前面紧挨着一段。
+    Moved,
+}
+
 /// 拼一份稿子时手里拿着的。
 struct Maker<'d> {
+    moved: bool,
+    /// 还没有放下的：移动的另一头。
+    ends: Vec<String>,
     dice: &'d mut Dice,
     letters: Letters,
     id: usize,
@@ -572,6 +727,9 @@ impl Maker<'_> {
                 out += &format!("<w:commentRangeStart w:id=\"{id}\"/>");
                 open = Some(id);
             }
+            if self.moved && !inner && self.dice.under(3) == 0 {
+                out += &self.shift();
+            }
             let words = self.words();
             out += &match self.dice.under(10) {
                 0 if !inner => format!("<w:ins {}>{words}</w:ins>", self.who()),
@@ -616,10 +774,44 @@ impl Maker<'_> {
         para(&format!("<w:pPr>{shape}{mark}</w:pPr>{out}"))
     }
 
+    /// 移动的一头，或者先前那一处的另一头：字一样，格式不一定一样。有的找不到另一头。
+    fn shift(&mut self) -> String {
+        if !self.ends.is_empty() && self.dice.under(2) == 0 {
+            return self.ends.remove(0);
+        }
+        let count = 1 + self.dice.under(3);
+        let letters = self.letters.take(self.dice, count);
+        let (id, who) = (self.id(), self.who());
+        let mut ends = ["From", "To"].map(|end| {
+            let look = LOOKS[self.dice.under(LOOKS.len())];
+            let (range, own) = (self.id(), self.id());
+            let who = &who[who.find("w:author").unwrap()..];
+            format!(
+                "<w:move{end}RangeStart w:id=\"{range}\" w:name=\"move{id}\" {who}/>\
+                 <w:move{end} w:id=\"{own}\" {who}>{}</w:move{end}>\
+                 <w:move{end}RangeEnd w:id=\"{range}\"/>",
+                dress(look, &letters)
+            )
+        });
+        if self.dice.under(2) == 0 {
+            ends.reverse();
+        }
+        let [now, later] = ends;
+        if self.dice.under(6) > 0 {
+            self.ends.push(later);
+        }
+        now
+    }
+
     fn close(&mut self, id: usize) -> String {
+        let secret = self.moved && self.dice.under(2) == 0;
+        let said = match secret {
+            true => dress("", "作者问") + &dress("<w:vanish/>", "密") + &dress("", "的。"),
+            false => dress("", "作者问的。"),
+        };
         self.comments += &format!(
             "<w:comment w:id=\"{id}\" w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\">{}</w:comment>",
-            para(&dress("", "作者问的。"))
+            para(&said)
         );
         format!("<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>")
     }
@@ -646,9 +838,10 @@ impl Maker<'_> {
                 for _ in 0..1 + self.dice.under(2) {
                     out += &self.line(inner);
                 }
-                // 表格后面总要有一段。前面那段的段落标记删掉了也并不过去，所以隔一段。
+                // 表格后面总要有一段。
                 if !inner && self.dice.under(6) == 0 {
-                    out += &(para("") + &self.table(true) + &para(""));
+                    let before = if self.moved { String::new() } else { para("") };
+                    out += &(before + &self.table(true) + &para(""));
                 }
                 out += "</w:tc>";
             }
@@ -659,8 +852,11 @@ impl Maker<'_> {
 }
 
 /// 随机拼一份，有的带一张表。
-fn original(dice: &mut Dice, unique: bool) -> Vec<u8> {
+fn original(dice: &mut Dice, kind: Kind) -> Vec<u8> {
+    let unique = kind == Kind::Unique;
     let mut maker = Maker {
+        moved: kind == Kind::Moved,
+        ends: Vec::new(),
         dice,
         letters: Letters { unique, next: 0 },
         id: 0,
@@ -675,7 +871,7 @@ fn original(dice: &mut Dice, unique: bool) -> Vec<u8> {
         };
     }
     // Word 要求末尾有一段。
-    body += &para("");
+    body += &para(&std::mem::take(&mut maker.ends).concat());
     // 没写样式的段落、表格用哪一个：多半没有默认的，有的写着，开关几种写法都有。
     let usual = ["1", "true", "on", "0"][maker.dice.under(4)];
     let kind = ["", "", "", "Unseen", "Ghost"][maker.dice.under(5)];
@@ -831,17 +1027,31 @@ fn edit(desk: &Desk, dice: &mut Dice, unique: bool) {
     }
 }
 
+/// 作者批注里藏着的那个字：写出去的批注里还藏着，说明里不露。
+fn secrets(built: &Built) -> Result<(), String> {
+    let all = reader::whispers(&built.bytes).concat();
+    let shows = all
+        .iter()
+        .any(|one| one.letter == '密' && one.sight == '见');
+    let told = built.lost.iter().any(|one| one.body.contains('密'));
+    match shows || told {
+        true => Err("批注里藏着的字露出来了".into()),
+        false => Ok(()),
+    }
+}
+
 /// 哪几局里有分不清文本框、没有导的。
 static UNCLEAR: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 
 /// 一局：拼一份，改一通，中间存几版，恢复、返回、撤销，再把现稿和存着的每一版都导一遍。
 ///
 /// `unique`：稿子里每个字各不相同，连粗体、斜体一起核。
-pub fn play(seed: u64, unique: bool) -> Result<(), String> {
+pub fn play(seed: u64, kind: Kind) -> Result<(), String> {
+    let unique = kind == Kind::Unique;
     let mut dice = Dice::new(seed);
     let dice = &mut dice;
     let choice = [IntoText, AsMarks][dice.under(2)];
-    let book = Book::open(original(dice, unique), choice);
+    let book = Book::open(original(dice, kind), choice);
     let library = stock(&book);
     let desk = library.desk();
     let mut versions: Vec<VersionId> = vec![library.received];
@@ -857,9 +1067,17 @@ pub fn play(seed: u64, unique: bool) -> Result<(), String> {
     }
     let mut done = Ok(());
     for version in versions.into_iter().map(Some).chain([None]) {
-        let now = desk.book(&book, version);
+        let mut now = desk.book(&book, version);
+        // 作者的批注，有的改写几个字。
+        for mark in &mut now.marks {
+            let said = mark.body.as_mut();
+            if let Some(said) = said.filter(|said| said.contains('密') && dice.under(2) == 0) {
+                *said += "？";
+            }
+        }
         for options in ALL {
             let one = check(&now, options);
+            let one = one.and_then(|built| secrets(&built).map(|()| built));
             let one = one.and_then(|built| match unique {
                 true => keeps_style(&now, &built),
                 false => Ok(()),
@@ -878,9 +1096,9 @@ pub fn play(seed: u64, unique: bool) -> Result<(), String> {
 }
 
 /// 几个种子各玩一局。
-pub fn play_all(seeds: impl IntoIterator<Item = u64>, unique: bool) {
+pub fn play_all(seeds: impl IntoIterator<Item = u64>, kind: Kind) {
     let seeds: Vec<u64> = seeds.into_iter().collect();
-    rounds(seeds.iter().copied(), |seed| play(seed, unique));
+    rounds(seeds.iter().copied(), |seed| play(seed, kind));
     let unclear = UNCLEAR.lock().unwrap();
     let count = seeds.iter().filter(|one| unclear.contains(one)).count();
     assert!(count * 50 <= seeds.len(), "分不清、不导的太多：{unclear:?}");

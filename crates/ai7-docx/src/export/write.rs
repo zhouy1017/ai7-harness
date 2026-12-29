@@ -3,7 +3,7 @@
 //! 外壳照一个栈开合：前后两片外壳一样就接着写，不一样就合上再开。整个没动的 `w:r` 抄原来的字节。
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write as _,
     ops::Range,
     rc::Rc,
@@ -14,7 +14,7 @@ use super::{
     check::Elements,
     compose::{Book, Place, Region},
     copies::Copies,
-    dress::{Gone, Grounds, dressed, inside, layered},
+    dress::{Gone, Grounds, dressed, inside, layered, spelled},
     flatten::{How, move_range, whole},
     leaves::{End, Kind, Leaf, Leaves, NONE, Role, Shell, is_deletion, is_insertion, mark_deleter},
     marks::Marks,
@@ -179,6 +179,10 @@ pub(super) struct Writer<'w, 'a, 'x> {
     joins: HashMap<usize, Rc<Vec<Ground>>>,
     /// 在算不准的表格里动过、写成了藏着的字：原件的哪一段（新写的照它挨着的），几个。
     pub doubts: BTreeMap<usize, usize>,
+    /// 原件的这几段里移来的字，藏着的要写明白：退回移动，放回原处的是这一份。
+    pub sent: BTreeSet<usize>,
+    /// 放回来可能落在什么样的段里：原件的和现在的，每一样各一个。
+    anywhere: Option<Rc<Vec<Ground>>>,
 }
 
 impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
@@ -215,6 +219,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             homes,
             joins: HashMap::new(),
             doubts: BTreeMap::new(),
+            sent: BTreeSet::new(),
+            anywhere: None,
         };
         if book.marked && book.strip.is_none() {
             out.know();
@@ -406,6 +412,18 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         })
     }
 
+    /// 字要不要用删掉的写法：删掉的要，移走的还在 `w:moveFrom` 里的照普通的写（ISO/IEC 29500-1 §17.13.5.22）。
+    fn struck(&self, links: &[Link]) -> bool {
+        links.iter().any(|one| match one {
+            Link::Wrap(at) => {
+                let wrap = &self.leaves.wraps[*at as usize];
+                let moved = wrap.el.name == "w:moveFrom" && self.renamed(wrap.el).is_none();
+                wrap.kind == Shell::Revision { insertion: false } && !moved
+            }
+            Link::Mine { add, .. } => !add,
+        })
+    }
+
     /// 这次的改动叠在上面的几层：加的在外，删的在里。
     fn layers(&self, item: &Item, links: &mut Vec<Link>) {
         let mine = |add, signer, mark| Link::Mine { add, signer, mark };
@@ -549,24 +567,57 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         tok: u32,
         run: u32,
         (copy, gone): (bool, Gone),
+        homes: Option<&[Ground]>,
     ) -> Option<Fix> {
         let look = self.leaves.look(run);
         let own = self.leaves.toks[tok as usize].paragraph;
         let grounds = line.grounds.as_mut()?;
-        grounds.kept(self.sight, look, (own, !copy), gone)
+        grounds.kept(self.sight, look, (own, !copy), gone, homes)
     }
 
-    /// 算不准的表格里，这个格式的字动过、写成了藏着的，记下来说给编辑听。
+    /// 移来的字，藏着的要在哪里都藏着。不用管的没有。
+    fn anywhere(&mut self, leaf: &Leaf<'_>, own: u32, copy: bool) -> Option<Rc<Vec<Ground>>> {
+        let moved = |leaf| {
+            self.leaves
+                .within(leaf, |name| name == "w:moveTo")
+                .is_some()
+        };
+        if copy || !self.sent.contains(&(own as usize)) || !moved(leaf) {
+            return None;
+        }
+        if self.anywhere.is_none() {
+            let mut all: Vec<Ground> = Vec::new();
+            for paragraph in 0..self.book.doc.paragraphs.len() {
+                let mark = Mark::Own {
+                    paragraph,
+                    deleted: false,
+                    bare: false,
+                };
+                let now = self.homes.get(&paragraph).copied();
+                let now = self.landing(mark, paragraph, now);
+                for one in [self.sight.ground(paragraph, None, true), now] {
+                    if !all.contains(&one) {
+                        all.push(one);
+                    }
+                }
+            }
+            self.anywhere = Some(Rc::new(all));
+        }
+        self.anywhere.clone()
+    }
+
+    /// 算不准的表格里，这个格式的字动过、写成了藏着的，记下来说给编辑听。`kept`：原件里的字，是不是不管
+    /// 动没动都另写了；新写的没有。
     fn doubt(
         &mut self,
         line: &Line,
         look: Option<&El>,
-        (own, moved): (u32, bool),
+        (own, kept): (u32, Option<bool>),
         fix: Option<&Fix>,
         count: usize,
     ) {
         let written = look.is_some_and(|look| look.child("w:vanish").is_some());
-        let doubtful = |all: &Grounds| all.doubtful(self.sight, moved.then_some(own));
+        let doubtful = |all: &Grounds| all.doubtful(self.sight, kept.map(|sure| (own, sure)));
         let hidden = fix.is_some_and(|fix| fix.vanish == Some(true));
         if hidden && !written && line.grounds.as_ref().is_some_and(doubtful) {
             *self.doubts.entry(own as usize).or_default() += count;
@@ -911,7 +962,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                         run: None,
                         look,
                         like: look.is_none().then_some(like),
-                        deleted: self.deletes(&links),
+                        deleted: self.struck(&links),
                         fix: None,
                     };
                     let look = self.properties_of(&pen);
@@ -921,7 +972,13 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
                     };
                     let grounds = line.grounds.as_mut();
                     pen.fix = grounds.and_then(|all| all.fresh(self.sight, look, own, item.veil));
-                    self.doubt(line, look, (own, false), pen.fix.as_ref(), 1);
+                    self.doubt(
+                        line,
+                        look,
+                        (own, None),
+                        pen.fix.as_ref(),
+                        usize::from(*one != '\n'),
+                    );
                     self.take_pen(line, source, pen);
                     let written = match one {
                         '\r' => Err('\r'),
@@ -1026,7 +1083,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let mut inner = links.clone();
             self.layers(item, &mut inner);
             let how = How {
-                deleted: Some(self.deletes(&inner)),
+                deleted: Some(self.struck(&inner)),
                 ..self.how
             };
             let xml = whole(source.part, leaf.el, how)?;
@@ -1063,24 +1120,43 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             true if nth >= line.along => Gone::Along,
             true => Gone::Alone,
         };
-        let fix = self.carried(line, tok, leaf.run, (copy, gone));
-        if gone == Gone::No {
-            let toks = if leaf.text {
-                tok..tok + 1
-            } else {
-                leaf.toks.clone()
-            };
-            for one in toks {
-                let letter = matches!(self.leaves.toks[one as usize].kind, Kind::Char(_));
-                let look = self.leaves.run(one).and_then(|run| self.leaves.look(run));
-                let moved = (self.leaves.toks[one as usize].paragraph, true);
-                self.doubt(line, look, moved, fix.as_ref(), usize::from(letter));
-            }
-        }
+        let homes = self.anywhere(leaf, one.paragraph, copy);
+        let homes = homes.as_ref().map(|all| &all[..]);
+        let fix = self.carried(line, tok, leaf.run, (copy, gone), homes);
         // 注音这类外壳里面的字另有格式，段落变了就一截截看。
         let own = one.paragraph;
         let grounds = line.grounds.as_ref();
-        let odd = layered(run.el) && grounds.is_some_and(|all| !all.still(self.sight, own));
+        let odd = layered(run.el)
+            && grounds.is_some_and(|all| homes.is_some() || !all.still(self.sight, own));
+        // 实际补写了几个字就数几个：里层的照里层的格式和补写，删掉的也算。
+        let outer = self.leaves.look(leaf.run);
+        if leaf.text {
+            // 删掉的，一截是一个记号。
+            let text = leaf.el.text[one.from as usize..one.to as usize].chars();
+            let count = text.filter(|one| *one != '\n').count();
+            self.doubt(
+                line,
+                outer,
+                (own, Some(homes.is_some())),
+                fix.as_ref(),
+                count,
+            );
+        } else {
+            for (inner, count) in spelled(leaf.el) {
+                let look = inner.map_or(outer, |run| run.child("w:rPr"));
+                let written = match inner.filter(|_| odd).and(line.grounds.as_mut()) {
+                    Some(grounds) => grounds.kept(self.sight, look, (own, !copy), gone, homes),
+                    None => fix.clone().filter(|_| inner.is_none()),
+                };
+                self.doubt(
+                    line,
+                    look,
+                    (own, Some(homes.is_some())),
+                    written.as_ref(),
+                    count,
+                );
+            }
+        }
         let whole_run = tok == run.toks.start && fix.is_none() && !odd;
         if whole_run && self.untouched(items, nth, run.toks.clone()) {
             self.sync(line, source, &links)?;
@@ -1106,7 +1182,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         if comment.is_none() {
             self.layers(item, &mut links);
         }
-        let deleted = self.deletes(&links);
+        let deleted = self.struck(&links);
         self.sync(line, source, &links)?;
         let pen = Pen {
             run: Some(leaf.run),
@@ -1128,7 +1204,8 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             };
             let mut xml = whole(source.part, leaf.el, how)?;
             if odd && let Some(grounds) = &mut line.grounds {
-                let fix = |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy), gone);
+                let fix =
+                    |look: Option<&El>| grounds.kept(self.sight, look, (own, !copy), gone, homes);
                 xml = inside(source.part, leaf.el, xml, prefix, fix)?;
             }
             let xml = self.numbered(source.part, (at, leaf.el), copy, xml)?;
@@ -1353,7 +1430,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         };
         let signer = |at: u32| {
             let one = &self.marks.signers[at as usize];
-            [&*one.name, &*one.date]
+            (false, [&*one.name, &*one.date])
         };
         let own = mark_deleter(self.elements[paragraph].0)
             .filter(|_| self.keeps_mark(paragraph, bare, current).1);
@@ -1370,7 +1447,10 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             if self.leaves.toks[tok as usize].kind == Kind::Hidden {
                 return true;
             }
-            let mine = self.leaves.deleter(leaf).or_else(|| match item.sg {
+            // 移动写成一删一插的，移走的就是删掉的。
+            let mine = self.leaves.deleter(leaf);
+            let mine = mine.map(|(moved, who)| (moved && !self.book.marked, who));
+            let mine = mine.or_else(|| match item.sg {
                 Some(sg) if !sg.add => Some(signer(sg.signer)),
                 _ => (item.ed == Ed::Deleted).then(|| signer(0)),
             });

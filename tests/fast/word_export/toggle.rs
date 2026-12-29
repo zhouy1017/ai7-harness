@@ -5,7 +5,14 @@ use ai7_docx::import::{
     HiddenWhy,
     RevisionChoice::{AsMarks, IntoText},
 };
-use ai7_protocol::ops::manuscript::{Anchored, EditChange, Half, TextChange};
+use ai7_protocol::{
+    ids::MarkId,
+    ops::{
+        manuscript::{Anchored, EditChange, Half, TextChange},
+        marks::{MarkKind, NewMark},
+    },
+    position::Position,
+};
 
 use super::{
     Book,
@@ -172,6 +179,78 @@ fn words_keep_their_sight_whatever_styles_they_move_between() {
                     check(&now, options).unwrap_or_else(|why| {
                         panic!("{default} {torn} {choice:?} {options:?}\n{why}")
                     });
+                }
+                desk.close();
+            }
+        }
+    }
+}
+
+/// 靠表格样式藏着的格子里，同一格提几条建议：换掉中间一个字、换掉旁边写明不藏的字、换掉另一段的头
+/// 一个字，几条一起带出去，藏的还藏着，不藏的还看得见。
+#[test]
+fn suggestions_in_one_cell_hidden_by_its_table_keep_their_sight() {
+    let hide = "<w:rPr><w:vanish/></w:rPr>";
+    let shapes = [
+        (hide.to_string(), true),
+        // 只有头一行藏的，算不准，也当藏着。
+        (
+            format!("<w:tblStylePr w:type=\"firstRow\">{hide}</w:tblStylePr>"),
+            false,
+        ),
+    ];
+    for (shape, sure) in shapes {
+        let styles = format!(
+            "<w:style w:type=\"table\" w:styleId=\"Ghost\"><w:name w:val=\"鬼\"/>{shape}</w:style>\
+             <w:style w:type=\"table\" w:styleId=\"Child\"><w:name w:val=\"子\"/><w:basedOn w:val=\"Ghost\"/></w:style>"
+        );
+        for id in ["Ghost", "Child"] {
+            let inner = dress("", "格里的字") + &dress("<w:vanish w:val=\"0\"/>", "明写的");
+            let table = format!(
+                "<w:tbl><w:tblPr><w:tblStyle w:val=\"{id}\"/></w:tblPr><w:tblGrid><w:gridCol/></w:tblGrid>\
+                 <w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>",
+                para(&inner),
+                para(&dress("", "又一段"))
+            );
+            let body = para(&dress("", "头一段。")) + &table + &para(&dress("", "末一段。"));
+            for choice in [IntoText, AsMarks] {
+                let book = Book::open(docx(&body, &[("styles", &styles)]), choice);
+                assert_eq!(hidden(&book), "格里的字又一段");
+                let library = stock(&book);
+                let desk = library.desk();
+                // 格子里的字现在不能直接改，只能提建议。
+                let now = desk.paragraphs();
+                for (at, start, end) in [(1, 2, 3), (1, 5, 6), (2, 0, 1)] {
+                    let new = NewMark {
+                        id: MarkId::random(),
+                        kind: MarkKind::Suggestion,
+                        position: Position {
+                            paragraph: now[at].id,
+                            start,
+                            end,
+                        },
+                        replacement: Some("换过".into()),
+                        body: None,
+                    };
+                    desk.add(vec![new], None);
+                }
+                let now = desk.book(&book, None);
+                for options in ALL {
+                    let built =
+                        check(&now, options).unwrap_or_else(|why| panic!("{options:?}\n{why}"));
+                    let out = dressed(&built.bytes, View::Accept).concat();
+                    let seen = out.iter().filter(|one| one.sight == '见');
+                    let seen: String = seen.map(|one| one.letter).collect();
+                    let new = if options.suggestions {
+                        "明换过的"
+                    } else {
+                        "明写的"
+                    };
+                    // 头一行算不准的那种，读法当藏着算，要的也是藏着。
+                    assert!(seen.contains(new), "{sure} {options:?} {seen}");
+                    assert!(!seen.contains('格') && !seen.contains('又'), "{seen}");
+                    let count = seen.matches("换过").count();
+                    assert_eq!(count, usize::from(options.suggestions), "{seen}");
                 }
                 desk.close();
             }

@@ -190,7 +190,7 @@ fn whole_fields(root: &Element) -> HashSet<usize> {
     whole
 }
 
-/// 一条批注或者注文里的字，几段用换行连着。
+/// 页眉页脚里的字，几段用换行连着。
 fn words(element: &Element, out: &mut String) {
     for one in element.elements() {
         match one.name.as_str() {
@@ -210,6 +210,107 @@ fn words(element: &Element, out: &mut String) {
                 }
             }
             _ => words(one, out),
+        }
+    }
+}
+
+/// 一条批注里的字，和 [`words`] 数的一样，另记着每个字藏不藏。
+struct Said<'s> {
+    styles: &'s Styles,
+    text: String,
+    veils: Vec<bool>,
+}
+
+/// 批注里的字在哪样的段、哪样的表格里。
+#[derive(Clone, Default)]
+struct Among {
+    paragraph: Resolved,
+    around: Option<String>,
+    shade: Shade,
+}
+
+impl Said<'_> {
+    fn push(&mut self, letter: char, veil: Option<HiddenWhy>) {
+        // 拆开写的字母合成一个，藏不藏照字母。
+        let last = self.text.chars().next_back();
+        if let Some(both) = last.and_then(|last| combine::composed(last, letter)) {
+            self.text.pop();
+            self.text.push(both);
+            return;
+        }
+        self.text.push(letter);
+        // 空白和底色一样不一样都看不出来。
+        let blank = letter.is_whitespace() && veil == Some(HiddenWhy::SameColour);
+        self.veils.push(veil.is_some() && !blank);
+    }
+
+    fn read(&mut self, element: &Element, among: &Among, veil: Option<HiddenWhy>) {
+        for one in element.elements() {
+            match one.name.as_str() {
+                "w:t" | "w:delText" | "m:t" => {
+                    for letter in one.text().chars() {
+                        self.push(letter, veil);
+                    }
+                }
+                "w:tab" => self.push(' ', veil),
+                "w:br" | "w:cr" => self.push('\n', None),
+                "w:p" => {
+                    if !self.text.is_empty() {
+                        self.push('\n', None);
+                    }
+                    let properties = one.child("w:pPr");
+                    let style = properties.and_then(|one| one.child("w:pStyle"));
+                    let paragraph = self.styles.paragraph(style.and_then(Element::val));
+                    let fill = Props::read(properties).fill;
+                    let fill = fill.or_else(|| paragraph.props.fill.clone());
+                    let among = Among {
+                        around: fill.or_else(|| among.around.clone()),
+                        paragraph,
+                        shade: among.shade,
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:tbl" => {
+                    let style = one.child("w:tblPr");
+                    let style = style.and_then(|one| one.child("w:tblStyle"));
+                    let shade = self.styles.shade(style.and_then(Element::val));
+                    let among = Among {
+                        shade,
+                        ..among.clone()
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:tc" => {
+                    let fill = one.child("w:tcPr").and_then(|one| one.child("w:shd"));
+                    let fill = fill.and_then(|one| one.attr("w:fill"));
+                    let fill = fill.filter(|one| *one != "auto");
+                    let among = Among {
+                        around: fill.map(str::to_ascii_uppercase),
+                        ..among.clone()
+                    };
+                    self.read(one, &among, veil);
+                }
+                "w:r" => {
+                    let rpr = one.child("w:rPr");
+                    let style = rpr.and_then(|one| one.child("w:rStyle"));
+                    let ground = &among.paragraph;
+                    let look = self.styles.word(
+                        &ground.look,
+                        (ground.veiled, among.shade),
+                        style.and_then(Element::val),
+                        &Look::read(rpr),
+                    );
+                    let veil = hidden(&look, among.around.as_deref(), "字");
+                    self.read(one, among, veil);
+                }
+                "w:pPr" | "w:rPr" => {}
+                "mc:AlternateContent" => {
+                    if let Some(one) = branch(one) {
+                        self.read(one, among, veil);
+                    }
+                }
+                _ => self.read(one, among, veil),
+            }
         }
     }
 }
@@ -1149,7 +1250,8 @@ fn comments(
     package: &mut Package<'_>,
     rels: &[Rel],
     read: &mut HashSet<String>,
-) -> Result<Vec<Comment>, ImportRefused> {
+    styles: &Styles,
+) -> Result<(Vec<Comment>, Vec<Vec<bool>>), ImportRefused> {
     let mut part = |package: &mut Package<'_>, kind: &str| {
         let Some(rel) = rels.iter().find(|one| one.kind == kind && !one.external) else {
             return Ok(None);
@@ -1158,7 +1260,7 @@ fn comments(
         package.xml(&rel.target)
     };
     let Some(root) = part(package, "comments")? else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let extended = part(package, "commentsExtended")?;
     let ids = part(package, "commentsIds")?;
@@ -1178,6 +1280,7 @@ fn comments(
         .collect();
 
     let mut all = Vec::new();
+    let mut veils = Vec::new();
     let mut by_paragraph = HashMap::new();
     let mut parents = Vec::new();
     for one in root.elements().filter(|one| one.name == "w:comment") {
@@ -1187,8 +1290,13 @@ fn comments(
             .last()
             .and_then(|last| last.attr("w14:paraId"))
             .map(str::to_string);
-        let mut text = String::new();
-        words(one, &mut text);
+        let mut said = Said {
+            styles,
+            text: String::new(),
+            veils: Vec::new(),
+        };
+        said.read(one, &Among::default(), None);
+        veils.push(said.veils);
         let thread = para_id.as_deref().and_then(|id| threads.get(id));
         parents.push(thread.and_then(|thread| thread.0));
         for paragraph in &paragraphs {
@@ -1206,7 +1314,7 @@ fn comments(
             parent: None,
             author: one.attr("w:author").map(str::to_string),
             at: one.attr("w:date").map(str::to_string),
-            text: combine::compose(&text).0,
+            text: said.text,
             resolved: thread.is_some_and(|thread| thread.1),
         });
     }
@@ -1216,7 +1324,7 @@ fn comments(
             .copied()
             .filter(|&parent| parent != at);
     }
-    Ok(all)
+    Ok((all, veils))
 }
 
 /// 同一个人紧挨着的几个修订标记算一处：一删一插是一处替换，连同段落标记的算整段。
@@ -1359,7 +1467,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
     let numbering = Numbering::read(related(&mut package, "numbering")?.as_ref())?;
     let footnotes = related(&mut package, "footnotes")?;
     let endnotes = related(&mut package, "endnotes")?;
-    let comments = comments(&mut package, &rels, &mut used)?;
+    let (comments, said) = comments(&mut package, &rels, &mut used, &styles)?;
 
     let mut reader = Reader {
         document: Document {
@@ -1471,6 +1579,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Loaded, ImportRefused> {
         sight: Sight {
             styles: reader.styles,
             spots: reader.spots,
+            said,
         },
     })
 }

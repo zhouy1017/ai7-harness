@@ -226,12 +226,18 @@ fn every_sample_edited_at_random() {
 
 #[test]
 fn hidden_words_stay_hidden_in_four_hundred_books() {
-    veils::play_all(0..400, false);
+    veils::play_all(0..400, veils::Kind::Alike);
 }
 
 #[test]
 fn bold_and_italic_follow_their_words_in_four_hundred_books() {
-    veils::play_all(0..400, true);
+    veils::play_all(0..400, veils::Kind::Unique);
+}
+
+/// 带着移动的稿子，批注里也有藏着的字。
+#[test]
+fn moved_words_stay_hidden_in_four_hundred_books() {
+    veils::play_all(0..400, veils::Kind::Moved);
 }
 
 /// 导出、收回来、再导出，走三遍。

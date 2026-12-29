@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     io::{Cursor, Read as _, Write as _},
+    iter::repeat,
 };
 
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -386,13 +387,32 @@ fn comment_xml(comment: &Comment) -> Result<String, Failed> {
          </w:r><w:r>",
         attribute(&comment.date).map_err(unchecked)?
     );
+    let mut veils = comment.veils.iter().copied().chain(repeat(false));
+    let mut veiled = false;
     for (nth, line) in comment.text.split('\n').enumerate() {
         if nth > 0 {
+            veils.next();
             out.push_str("<w:br/>");
         }
-        out.push_str("<w:t xml:space=\"preserve\">");
-        escape(line, &mut out).map_err(unchecked)?;
-        out.push_str("</w:t>");
+        let letters: Vec<(char, bool)> = line.chars().zip(veils.by_ref()).collect();
+        let mut parts: Vec<_> = letters.chunk_by(|one, two| one.1 == two.1).collect();
+        if parts.is_empty() {
+            parts.push(&[]);
+        }
+        for part in parts {
+            // 藏着的字另起一个 run。
+            if let Some(&(_, veil)) = part.first().filter(|one| one.1 != veiled) {
+                veiled = veil;
+                out.push_str("</w:r><w:r>");
+                if veiled {
+                    out.push_str("<w:rPr><w:vanish/></w:rPr>");
+                }
+            }
+            let words: String = part.iter().map(|one| one.0).collect();
+            out.push_str("<w:t xml:space=\"preserve\">");
+            escape(&words, &mut out).map_err(unchecked)?;
+            out.push_str("</w:t>");
+        }
     }
     out.push_str("</w:r></w:p></w:comment>");
     Ok(out)

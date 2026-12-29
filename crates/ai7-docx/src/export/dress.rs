@@ -9,7 +9,7 @@ use super::{
     write::unchecked,
     xml::{El, Part, Patches, attribute},
 };
-use crate::import::{Fix, Ground, Sight, Stress, Want};
+use crate::import::{Fix, Ground, HiddenWhy, Sight, Stress, Want};
 
 /// 一行字落在哪里：文件里现在这一段，和接受修订以后会并到的那几段。连着几个段落标记都删掉了的，
 /// 只接受前面几处也能并过去，中间的每一段都算。
@@ -72,9 +72,16 @@ impl Grounds {
         self.all().any(Ground::shaded) && self.moved(sight, own)
     }
 
-    /// 这里的表格算不准，原件第 `own` 段的字又动过。新写的没有 `own`。
-    pub(super) fn doubtful(&self, sight: &Sight, own: Option<u32>) -> bool {
-        self.all().any(Ground::doubtful) && own.is_none_or(|own| self.moved(sight, own))
+    /// 原来就算不准的，原件第 `own` 段的字又动过；`sure` 是不管动没动都另写了的。新写的没有 `own`，看这里的
+    /// 表格。
+    pub(super) fn doubtful(&self, sight: &Sight, own: Option<(u32, bool)>) -> bool {
+        match own {
+            Some((own, sure)) => {
+                let origin = sight.ground(own as usize, None, true);
+                origin.doubtful() && (sure || self.moved(sight, own))
+            }
+            None => self.all().any(Ground::doubtful),
+        }
     }
 
     /// 原件第 `own` 段的字写在这里，不用问就知道看着一样。
@@ -86,7 +93,41 @@ impl Grounds {
 
     /// 原件里的字，样子和原来一样。`own`：它原来那一段；还在原处的，拒绝以后也要对。`gone`：记成删掉的，
     /// 全部接受以后就没有了，不看那时候的样子；能单独退回来的，只管藏着的到后一段去也藏着。
+    /// `homes`：移来的字，退回移动以后会放到什么样的段里。
     pub(super) fn kept(
+        &mut self,
+        sight: &Sight,
+        look: Option<&El>,
+        own: (u32, bool),
+        gone: Gone,
+        homes: Option<&[Ground]>,
+    ) -> Option<Fix> {
+        let fix = self.stay(sight, look, own, gone);
+        let Some(homes) = homes else { return fix };
+        // 移来的：退回移动，这一份放回原处去，原处和它后面是什么样的段都要藏着。
+        let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
+        let origin = sight.ground(own.0 as usize, None, true);
+        let veil = sight.sees(&origin, &find);
+        if veil.is_none() {
+            return fix;
+        }
+        let far: Vec<&Ground> = homes.iter().chain(&self.later).chain([&origin]).collect();
+        let want = Want {
+            veil,
+            stress: Stress::default(),
+            plainly: veil == Some(HiddenWhy::Hidden),
+        };
+        // 粗体、斜体不跟着到别处去。
+        let (bold, italic) = fix.map_or((None, None), |one| (one.bold, one.italic));
+        let fix = Fix {
+            bold,
+            italic,
+            ..sight.fix(&self.here, &far, &find, want).unwrap_or_default()
+        };
+        (fix != Fix::default()).then_some(fix)
+    }
+
+    fn stay(
         &mut self,
         sight: &Sight,
         look: Option<&El>,
@@ -193,6 +234,32 @@ fn inner(element: &El) -> Vec<&El> {
 /// 这个 run 里面还套着 run。
 pub(super) fn layered(run: &El) -> bool {
     !inner(run).is_empty()
+}
+
+/// 一片里面有几截字，各照哪个 run 的格式、几个字，换行不算。自己不带 run 的照外面的，给空的。注音的上一行、
+/// 文本框里的不算。
+pub(super) fn spelled(element: &El) -> Vec<(Option<&El>, usize)> {
+    fn gather<'e>(element: &'e El, run: Option<&'e El>, found: &mut Vec<(Option<&'e El>, usize)>) {
+        match element.name.as_str() {
+            "w:t" | "w:delText" => {
+                let count = element.text.chars().filter(|one| *one != '\n').count();
+                found.push((run, count));
+            }
+            "w:tab" => found.push((run, 1)),
+            "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" => {}
+            _ => {
+                let run = if element.name == "w:r" {
+                    Some(element)
+                } else {
+                    run
+                };
+                element.kids.iter().for_each(|one| gather(one, run, found));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    gather(element, None, &mut found);
+    found
 }
 
 /// 注音里面的字另有自己的格式，只在外面写明白不够。`xml` 是 `element` 照抄出来的样子。

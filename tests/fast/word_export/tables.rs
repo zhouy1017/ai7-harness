@@ -2,7 +2,7 @@
 //! 只写在头一行、头一列这类条件里的算不准，一律当藏着，动过的直接写成藏着，另外列出来。
 
 use ai7_docx::{
-    export::{BlockedWhy, Built, Failed},
+    export::{BlockedWhy, Built, ExportOptions, Failed},
     import::RevisionChoice::{AsMarks, IntoText},
 };
 use ai7_protocol::{
@@ -333,6 +333,98 @@ fn words_joined_in_a_hidden_table_look_as_before() {
     }
 }
 
+/// 套表：外层一段的段落标记删掉了，后面紧跟里面那张表。接受以后字并进里面那张表的第一格，照那张表算
+/// 藏不藏，和真 Word 一样。原来藏着的不许因此露出来。
+#[test]
+fn words_before_a_table_inside_a_table_join_its_first_cell() {
+    for (outer, inner, own, joined, said) in [
+        ("Ghost", "Cleared", "藏", "见", "原来藏着的 2 个字会露出来"),
+        (
+            "Cleared",
+            "Ghost",
+            "见",
+            "藏",
+            "原来看得见的 2 个字会看不见",
+        ),
+    ] {
+        let within = table(inner, &[&plain("里头"), &plain("下行")]);
+        let cell = torn(1, "", &dress("", "并过")) + &within + &plain("外尾");
+        let out = plain("起。") + &table(outer, &[&cell]) + &plain("末。");
+        let file = docx(&out, &[("styles", &styles())]);
+        let lines = ["起。", "并过里头", "下行", "外尾", "末。"];
+        assert_eq!(reader::laid(&file, View::Accept), lines);
+        for choice in [IntoText, AsMarks] {
+            let book = Book::open(file.clone(), choice);
+            // 转成标记收的，段落标记先不当删掉。
+            let all = book.paragraphs.iter().map(|one| &*one.text);
+            let all: Vec<_> = all.collect();
+            match choice {
+                IntoText => assert_eq!(all, lines),
+                AsMarks => assert_eq!(all, ["起。", "并过", "里头", "下行", "外尾", "末。"]),
+            }
+            let all = all_ways(&book, |desk| {
+                let one = desk.paragraphs()[0].id;
+                desk.edit(vec![text(one, 1, "新")]).unwrap();
+            });
+            // 别处改过的：并过去的照原来的样子，里面那张表的也不变。
+            for built in &all {
+                for view in [View::Accept, View::Reject] {
+                    assert_eq!(sights(&built.bytes, view, "并过"), own.repeat(2));
+                    assert_eq!(sights(&built.bytes, view, "里头下行"), joined.repeat(4));
+                }
+                assert!(built.lost.is_empty(), "{:?}", built.lost);
+            }
+            if choice == AsMarks {
+                continue;
+            }
+            // 一处也没改的照抄，接受以后会变样的要说。
+            let built = check(&book, EDITS).unwrap();
+            assert_eq!(
+                body(&built),
+                String::from_utf8(reader::unzip(&file)["word/document.xml"].clone()).unwrap()
+            );
+            assert_eq!(sights(&built.bytes, View::Accept, "并过"), joined.repeat(2));
+            let all: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+            assert_eq!(all.len(), 1, "{all:?}");
+            assert!(all[0].contains(said), "{all:?}");
+        }
+    }
+}
+
+/// 外面那张表算得准、里面那张算不准：并进去以后藏不藏就说不准了，照抄的要提醒；反过来，原来就说不准的
+/// 并进算得准的，补写了隐藏的要列出来。
+#[test]
+fn words_joining_an_inner_table_that_cannot_be_told_are_told_of() {
+    for (outer, inner, told, listed) in [
+        ("Ghost", "Head", Some("可能会露出来"), false),
+        ("Head", "Cleared", Some("会露出来"), true),
+        ("Head", "Ghost", None, true),
+    ] {
+        let within = table(inner, &[&plain("里头")]);
+        let cell = torn(1, "", &dress("", "并过")) + &within + &plain("外尾");
+        let out = plain("起。") + &table(outer, &[&cell]) + &plain("末。");
+        let book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
+        let built = check(&book, EDITS).unwrap();
+        let all: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+        assert_eq!(all.len(), usize::from(told.is_some()), "{all:?}");
+        if let Some(how) = told {
+            let how = format!("原来藏着的 2 个字{how}");
+            assert!(all[0].contains(&how), "{all:?}");
+        }
+        // 收掉修订的净稿：并进去了，藏着的写明藏着。
+        let built = check(&book, ExportOptions::CLEAN).unwrap();
+        assert!(look(&built, "并过").contains("<w:vanish/>"));
+        let all: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+        assert_eq!(all.len(), usize::from(listed), "{all:?}");
+        if listed {
+            assert!(
+                all[0].contains("这里动过的 2 个字原来藏不藏说不准"),
+                "{all:?}"
+            );
+        }
+    }
+}
+
 /// 要藏的字这次并了段、新写的，落在带隐藏的表格里就直接写上隐藏，算出来本来就藏的也写；没动的不写。
 /// 要显示的，算出来就显示的不多写。
 #[test]
@@ -444,6 +536,56 @@ fn words_joined_where_a_table_cannot_be_told_are_hidden_and_listed() {
                 "{said:?}"
             );
         }
+    }
+}
+
+/// 列出来的几个字，照实际补写的算：注音外面写着不藏、底下的字没写的，照底下的；别人另外删掉的也算。
+#[test]
+fn every_word_hidden_where_a_table_cannot_be_told_is_counted() {
+    let ruby = |outer: &str| {
+        let look = match outer {
+            "" => String::new(),
+            look => format!("<w:rPr>{look}</w:rPr>"),
+        };
+        format!(
+            "<w:r>{look}<w:ruby><w:rt><w:r><w:t>yin</w:t></w:r></w:rt>\
+             <w:rubyBase><w:r><w:t>音注</w:t></w:r></w:rubyBase></w:ruby></w:r>"
+        )
+    };
+    let who = "w:author=\"乙\" w:date=\"2026-01-02T00:00:00Z\"";
+    let gone = |inner: String| {
+        let inner = inner
+            .replace("w:t>", "w:delText>")
+            .replace("<w:t ", "<w:delText ");
+        format!("<w:del w:id=\"7\" {who}>{inner}</w:del>")
+    };
+    let cases = [
+        // 注音：外面写了不藏，底下的两个字什么也没写。
+        (ruby(DIRECT), 2),
+        (ruby(""), 2),
+        (ruby("<w:vanish/>"), 2),
+        // 乙另外删掉的，旁边一个直接写了不藏。
+        (gone(dress("", "暗号三")) + &dress(DIRECT, "明"), 3),
+        // 乙删掉的里面有写明了的，不用补。
+        (
+            gone(dress("", "暗号") + &dress("<w:vanish/>", "死藏")) + &dress(DIRECT, "明"),
+            2,
+        ),
+        (gone(dress("", "暗号")) + &dress("", "又两个"), 5),
+    ];
+    for (inner, count) in cases {
+        let cell = torn(1, "", &inner) + &styled(UNSEEN, &dress("", "密语"));
+        let out = plain("头一段。") + &table("Head", &[&plain("首"), &cell]) + &plain("末段。");
+        let file = docx(&out, &[("styles", &styles())]);
+        let book = Book::open(file, IntoText);
+        let all = all_ways(&book, |desk| {
+            let one = desk.paragraphs()[0].id;
+            desk.edit(vec![text(one, 1, "新")]).unwrap();
+        });
+        let said: Vec<_> = all[1].lost.iter().map(|one| &*one.body).collect();
+        assert_eq!(said.len(), 1, "{inner} {said:?}");
+        let wanted = format!("这里动过的 {count} 个字");
+        assert!(said[0].contains(&wanted), "{inner} {said:?}");
     }
 }
 

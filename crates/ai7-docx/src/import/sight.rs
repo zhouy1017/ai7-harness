@@ -29,6 +29,8 @@ pub(crate) struct Sight {
     pub(super) styles: Styles,
     /// 和 [`Document::paragraphs`](crate::model::Document::paragraphs) 一一对应。
     pub(super) spots: Vec<Spot>,
+    /// 每条批注里的每个字藏不藏，和 [`Document::comments`](crate::model::Document::comments) 一一对应。
+    pub(super) said: Vec<Vec<bool>>,
 }
 
 /// 一段里大家共用的：段落样式给字的格式，和段落的底色。
@@ -250,6 +252,11 @@ impl Sight {
             fix.vanish = Some(true);
         }
         (fix != Fix::default()).then_some(fix)
+    }
+
+    /// 每条批注里的每个字藏不藏。
+    pub(crate) fn said(&self) -> &[Vec<bool>] {
+        &self.said
     }
 
     /// 原件的这一段用的段落样式。

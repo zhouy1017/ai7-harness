@@ -1,6 +1,7 @@
 //! Word 导出的验收。核对用 [`reader`] 自己的读法，不用产品的导入器自证。
 
 mod again;
+mod away;
 mod book;
 mod boxes;
 pub mod dice;
@@ -19,6 +20,7 @@ pub mod reader;
 mod refusals;
 pub mod returned;
 mod round_trip;
+mod said;
 mod stuck;
 mod tables;
 mod thrice;
