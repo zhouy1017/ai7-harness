@@ -7,6 +7,7 @@ import { ShownContext, useApp, useShown } from "../../shell/context";
 import { useStore } from "../../shell/store";
 import { useBooks } from "./books";
 import { BriefPart } from "./brief";
+import { knowledgeDesk } from "./desk";
 import "./knowledge.css";
 import { Rules } from "./rules";
 
@@ -16,7 +17,9 @@ export function Page() {
   useStore(app.route);
   const { books, read, all, reading } = useBooks();
   // 摆哪本书，定下来就记住书号，书目怎么重排都不换。页面收着的时候编辑打开过哪本，换成哪本。
-  const [pick, setPick] = useState(() => app.openBooks.at(-1));
+  const desk = knowledgeDesk(app);
+  const pick = useStore(desk.pick);
+  const setPick = (book: BookId) => desk.pick.set(book);
   const current = app.current?.book.value.id;
   if (!shown && current && current !== pick) setPick(current);
   // 看过的书都留着：换回去时，没存的字还在。连摘要一起记，书目分页接着读的途中也摆得出来。
@@ -62,7 +65,7 @@ export function Page() {
           >
             <div hidden={one.id !== book?.id}>
               <BriefPart book={one} />
-              <Rules manuscript={one.manuscript} />
+              <Rules book={one} />
             </div>
           </ShownContext.Provider>
         );
