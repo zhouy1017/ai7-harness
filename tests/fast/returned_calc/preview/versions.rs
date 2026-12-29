@@ -1205,3 +1205,127 @@ fn an_unchecked_result_must_not_duplicate_its_chapter_when_reads_are_missing() {
         }
     });
 }
+
+/// 旧窗首尾两段在新稿里都没了，中间还在的段照样算这项结果读过的地方。
+#[test]
+fn a_result_still_overlaps_what_survives_inside_its_deleted_endpoints() {
+    let text: Vec<String> = (0..12)
+        .map(|i| {
+            (0..116)
+                .map(|j| char::from_u32(0x4e00 + i * 116 + j).unwrap())
+                .collect()
+        })
+        .collect();
+    // 旧稿三章各四段。依次是窗口首尾、删去的段、应当冲突的章。
+    for (window, removed, overlaps) in [
+        ((4, 6), vec![4, 6], vec![1]),
+        ((2, 5), vec![2, 5], vec![0, 1]),
+        ((2, 9), vec![2, 9], vec![0, 1, 2]),
+        ((3, 5), vec![3, 5], vec![1]),
+        ((4, 6), vec![4, 5, 6], vec![]),
+        ((5, 5), vec![5], vec![]),
+    ] {
+        let old: Vec<_> = text.iter().map(String::as_str).collect();
+        let mut case = Case::new(&old);
+        case.old_chapters = (0..3)
+            .map(|c| chapter(c + 1, c as usize * 4..(c as usize + 1) * 4))
+            .collect();
+        let kept: Vec<_> = (0..12).filter(|i| !removed.contains(i)).collect();
+        let mut at = 0;
+        case.new_chapters = (0..3)
+            .map(|c| {
+                let n = kept.iter().filter(|&&i| i / 4 == c as usize).count();
+                at += n;
+                chapter(c + 1, at - n..at)
+            })
+            .collect();
+        let file = document(
+            &kept.iter().map(|&i| vec![t(&text[i])]).collect::<Vec<_>>(),
+            vec![],
+        );
+        let ids: Vec<_> = (0..3).map(|_| ChapterId::random()).collect();
+        let (book, manuscript) = (BookId::random(), ManuscriptId::random());
+        let (old_grant, new_grant) = (grant(book), grant(book));
+        with_book(&case, &file, |was, draft| {
+            let p = preview(&case, was, draft);
+            assert!(p.questions().is_empty(), "{window:?} {removed:?}");
+            let layout = |which: &[usize]| -> Vec<Chapter<'_>> {
+                (0..3)
+                    .map(|c| Chapter {
+                        id: ids[c],
+                        level: 1,
+                        paragraphs: which
+                            .iter()
+                            .filter(|&&i| i / 4 == c)
+                            .map(|&i| Paragraph {
+                                id: was[i].id,
+                                text: was[i].text,
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            };
+            let previous = layout(&(0..12).collect::<Vec<_>>());
+            let current = layout(&kept);
+            let side = |grant, chapters| Edition {
+                book,
+                manuscript,
+                grant,
+                chapters,
+            };
+            let mut key = keys(&old_grant, ids[1], previous[1].paragraphs[1]);
+            let whole = Target::Manuscript { manuscript };
+            key.order.target = whole;
+            key.keys.result.target = whole;
+            key.keys.send.target = whole;
+            // 旧记录缺输入表，结论也没写段和章，只剩当时的窗口可查。
+            key.keys.read.clear();
+            key.inputs.clear();
+            let mut span = key.window[0];
+            span.from.paragraph = was[window.0].id;
+            span.from.offset = 0;
+            span.to.paragraph = was[window.1].id;
+            span.to.offset = 116;
+            key.window = vec![span];
+            key.order.spans = vec![span];
+            key.keys.send.spans = vec![span];
+            let result = ResultRef::Artifact {
+                artifact: "whole".into(),
+            };
+            let conclusion = Conclusion::new(7, ConclusionKind::Finding);
+            let products = [Product {
+                result: result.clone(),
+                digest: text_digest("旧产物"),
+                conclusion: &conclusion,
+                previous: Some(key),
+                current: None,
+            }];
+            let lexicon = Lexicon::new(Vec::<String>::new());
+            let largest = Default::default();
+            let plan = p
+                .prepare_version(VersionInput {
+                    previous: side(&old_grant, &previous),
+                    current: side(&new_grant, &current),
+                    baselines: Baselines::all(&previous),
+                    lexicon: &lexicon,
+                    harmless: &[],
+                    largest_returns: &largest,
+                    facts: (&[], &[]),
+                    products: &products,
+                })
+                .unwrap();
+            let receipt = plan.expected();
+            let saved = plan.recorded(receipt).unwrap();
+            let one = Scope::Result(result);
+            assert!(saved.request(receipt, std::slice::from_ref(&one)).is_ok());
+            for (c, &id) in ids.iter().enumerate() {
+                let both = saved.request(receipt, &[Scope::Chapter(id), one.clone()]);
+                assert_eq!(
+                    matches!(both, Err(ReviewError::InvalidScope)),
+                    overlaps.contains(&c),
+                    "{window:?} {removed:?} 第 {c} 章"
+                );
+            }
+        });
+    }
+}

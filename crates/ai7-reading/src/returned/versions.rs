@@ -195,12 +195,14 @@ impl Transfer<'_> {
                 destinations.insert(self.preview.input.old[i].id, &link.new);
             }
         }
-        // 待更新的旧记录可能恰好少了输入表。窗口跨章时，中间各章也与这项重叠。
+        // 待更新的旧记录可能恰好少了输入表。窗口里的每一段都算读过，首尾两段删了也不例外。
         let mut ranges = HashMap::new();
+        let mut order = HashMap::new();
         let mut next_chapters = vec![HashSet::new(); self.input.previous.chapters.len()];
         for (i, c) in self.input.previous.chapters.iter().enumerate() {
             for para in &c.paragraphs {
                 ranges.insert(para.id, i);
+                order.insert(para.id, order.len());
                 if let Some(js) = destinations.get(&para.id) {
                     next_chapters[i]
                         .extend(js.iter().filter_map(|&j| owners[j].map(|n| current[n].id)));
@@ -256,14 +258,25 @@ impl Transfer<'_> {
                         }
                     };
                     if let (Some(start), Some(end)) = (chapter(&a), chapter(&b))
-                        && start < end
+                        && start <= end
                     {
                         if prior {
-                            for ch in &next_chapters[start + 1..end] {
+                            // 中间整章按章取。首尾两章只取窗口盖到的段。
+                            for ch in next_chapters.iter().take(end).skip(start + 1) {
                                 parts.extend(ch.iter().copied());
                             }
+                            let covered = order[&a]..=order[&b];
+                            for c in [start, end] {
+                                paragraphs.extend(
+                                    self.input.previous.chapters[c]
+                                        .paragraphs
+                                        .iter()
+                                        .map(|p| p.id)
+                                        .filter(|id| covered.contains(&order[id])),
+                                );
+                            }
                         } else {
-                            parts.extend(current[start + 1..end].iter().map(|c| c.id));
+                            parts.extend(current[start..=end].iter().map(|c| c.id));
                         }
                     }
                 }
