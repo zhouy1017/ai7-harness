@@ -527,6 +527,31 @@ for (const [what, name] of [
   });
 }
 
+test("人名填回原来的，再交没交成：不说“没有改成周安，还是周安”", async ({
+  page,
+}) => {
+  await openStrict(page);
+  await unsureOnce(page, "library.rename_person");
+  await startName(page, "甲");
+  await rename(page);
+  await check(page);
+  await expect(page.getByText("名字没有改成“甲”，还是周安")).toBeVisible();
+  await newName(page).fill("周安");
+  await page.evaluate(() =>
+    window.fake.on("library.rename_person", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "nothing_written" },
+      });
+    }),
+  );
+  await rename(page);
+  await expect(page.getByText("这次没有交成，名字还是周安")).toBeVisible();
+  await expect(page.getByText("没有改成")).toHaveCount(0);
+  await expect(newName(page)).toHaveValue("周安");
+  await asksAbout(page, "周安的新名字还没有存好");
+});
+
 test("查结果时没读成：还算没定，提示留着，再查才有着落", async ({ page }) => {
   await openStrict(page);
   await title(page).fill("甲");

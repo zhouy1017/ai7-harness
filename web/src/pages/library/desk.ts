@@ -843,11 +843,17 @@ export class BookForm extends Form {
     return renamed;
   }
 
-  /** 交出去的 `name` 没有改成。 */
+  /** 交出去的 `name` 没有改成。填的是原来的名字，交它是为了把前面说不准的那次定下来。 */
   #notRenamed(turn: number, name: string): void {
     const { value } = this.renaming;
     if (value?.turn !== turn) return;
     const { typed, from } = value;
+    if (name === from.value.name) {
+      this.nameSaid.set(
+        `这次没有交成，名字还是${name}。要定下来，就再点一次“改名”。`,
+      );
+      return;
+    }
     const again = sameName(typed, from.value)
       ? ""
       : "填的新名字还在，可以再点“改名”。";
