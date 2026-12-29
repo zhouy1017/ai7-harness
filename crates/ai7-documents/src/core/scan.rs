@@ -52,7 +52,8 @@ pub fn commit_window(
     let found: bool = write
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM run_steps s JOIN tasks t ON t.id = s.task
-         WHERE s.id = ?1 AND s.task = ?2 AND s.state = 'running' AND t.state = 'running')",
+         JOIN work_orders o ON o.task=s.task AND o.key=s.order_key
+         WHERE o.state='running' AND s.id = ?1 AND s.task = ?2 AND s.state = 'running' AND t.state = 'running')",
             params![batch.step, batch.task.to_string()],
             |row| row.get(0),
         )

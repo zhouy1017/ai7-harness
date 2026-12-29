@@ -219,12 +219,38 @@ pub fn calculate(
             .map(|one| RiskAnswer {
                 key: one.key,
                 level: one.level,
-                note: one.note,
+                note: {
+                    let note = source.fill(&one.note);
+                    if note.dropped == 0 && note.unverified.is_empty() {
+                        note.text
+                    } else {
+                        String::new()
+                    }
+                },
             })
             .collect(),
         conclusion: reply.conclusion,
     };
     calc::score(method, &answer, previous)
+}
+
+/// 任何被当成评语交出的文字都得过同一道覆盖检查。
+pub(super) fn complete(score: &Scored, read_through: bool) -> bool {
+    let sheet = &score.sheet;
+    let ok =
+        |text: &str| !text.trim().is_empty() && calc::absence_claims(text, read_through).is_empty();
+    sheet.total.is_some()
+        && sheet.conclusion.is_some()
+        && sheet
+            .items
+            .iter()
+            .all(|item| ok(&item.comment) && item.evidence.iter().all(|one| ok(&one.says)))
+        && sheet.risks.iter().all(|risk| ok(&risk.note))
+        && !(sheet.conclusion == Some(Conclusion::Recommend)
+            && sheet
+                .risks
+                .iter()
+                .any(|one| one.level == RiskLevel::High && !one.reviewed))
 }
 
 /// 模板可以换。模型只看本次评估项、风险说明和三种评分材料，拿不到起草请求。

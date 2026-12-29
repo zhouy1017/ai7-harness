@@ -133,16 +133,17 @@ pub fn publish(
             return Ok(Published::ScoreNeeded);
         };
         let sheet = &score.sheet;
-        if sheet.total.is_none()
-            || sheet.conclusion.is_none()
-            || sheet.items.iter().any(|i| i.comment.trim().is_empty())
-        {
+        if !super::scoring::complete(score, prepared.read_through) {
             return Ok(Published::ScoreNeeded);
         }
         if sheet.conclusion != Some(ai7_protocol::ops::documents::Conclusion::Recommend)
-            && super::writing::passages(&prepared.draft)
-                .iter()
-                .any(|one| one.text.replace("不推荐出版", "").contains("推荐出版"))
+            && super::writing::passages(&prepared.draft).iter().any(|one| {
+                one.text
+                    .split_whitespace()
+                    .collect::<String>()
+                    .replace("不推荐出版", "")
+                    .contains("推荐出版")
+            })
         {
             return Ok(Published::RewriteNeeded);
         }

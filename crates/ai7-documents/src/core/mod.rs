@@ -3,12 +3,13 @@
 mod publication;
 mod revision;
 mod scan;
-pub use revision::{Refresh, Revision, refresh, revise, rewrite_comments};
 mod scores;
 mod scoring;
 mod versions;
 mod writing;
 
+pub use publication::{Delivery, Published, Rating, publish, publish_itemized};
+pub use revision::{Refresh, Revision, refresh, revise, rewrite_comments};
 pub use scan::{commit_window, dispose_finding, group_findings, itemized_report, register_volumes};
 pub use scores::{read_score, record_score};
 pub use scoring::{
@@ -27,4 +28,3 @@ pub use writing::{
 
 #[cfg(test)]
 mod tests;
-pub use publication::{Delivery, Published, Rating, publish, publish_itemized};

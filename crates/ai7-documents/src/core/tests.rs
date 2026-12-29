@@ -351,6 +351,7 @@ fn merge_two_orders_replay_and_renumber() {
                 }
             );
             assert_eq!(versions(w, d)?.len(), (n + 1) as usize);
+            assert!(version_for_task(w, d, t).is_err());
             let title:String=w.query_row("SELECT title FROM document_versions WHERE document=?1 ORDER BY at DESC,seq DESC LIMIT 1",[d.to_string()],|r|r.get(0)).map_err(ai7_store::unreadable)?;
             assert_eq!(title, "第二稿");
             Ok(())
@@ -868,6 +869,13 @@ fn document_window_full_step_and_checkpoint() {
         })?;
         super::dispose_finding(w, manuscript, ids[0], &Disposal::Withdrawn { reason: None })?;
         assert_eq!(count(w, "SELECT count(*) FROM finding_fates"), 1);
+        assert_eq!(
+            count(
+                w,
+                "SELECT count(*) FROM partition_versions WHERE area='documents'"
+            ),
+            1
+        );
         Ok(())
     });
 }
@@ -1033,4 +1041,49 @@ fn document_writing_filters_channels_and_rejects_forged_quotes() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn document_new_piece_is_independent_and_scoring_has_no_writing_inputs() {
+    scenario(|w, b, d, t| {
+        initial(w, b, d, t)?;
+        let other = DocumentId::random();
+        let second = TaskId::random();
+        let key = order(w, other, second, "one", 0, "running")?;
+        let started = begin(w, b, second, &key, other, new_goal(), 30)?;
+        finish(w, &started, &draft("另一篇"), None, 31)?;
+        assert_eq!(latest(w, d)?.unwrap().1.title, "初稿");
+        assert_eq!(versions(w, d)?.len(), 1);
+        assert_eq!(latest(w, other)?.unwrap().1.title, "另一篇");
+        Ok(())
+    });
+    let sample = [shown("甲。")];
+    let method = Method::builtin();
+    let request = super::score_request(
+        super::SCORE_INSTRUCTIONS,
+        &method,
+        super::ScoreInput {
+            notes: &["笔记"],
+            synopsis: "梗概",
+            samples: &sample,
+        },
+    );
+    let keys: std::collections::BTreeSet<_> = request["material"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["notes", "synopsis", "samples"].into());
+    assert!(
+        request["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("高风险未经人工复核")
+    );
+    let mut response = grade(&method, &sample[0], false);
+    response.items[0].comment = "全书没有某个问题。".into();
+    let score = super::calculate(&method, response, &sample, &Default::default(), None);
+    assert!(!super::scoring::complete(&score, false));
+    assert!(super::scoring::complete(&score, true));
 }

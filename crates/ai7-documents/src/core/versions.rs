@@ -759,18 +759,25 @@ pub fn versions(
     Ok(list)
 }
 
-/// 回执不使用当时的版本号。合并两台电脑的版本以后，用任务号重认。
+/// 只有一次写入时用任务号重认。多单同篇须由 result_version 带上开写依据。
 pub fn version_for_task(
     book: &Connection,
     document: DocumentId,
     task: TaskId,
 ) -> Result<Option<ListedVersion>, ServiceError> {
-    Ok(versions(book, document)?.into_iter().find(|one| {
+    let mut found = versions(book, document)?.into_iter().filter(|one| {
         one.version
             .made
             .as_ref()
             .is_some_and(|made| made.task == task)
-    }))
+    });
+    let first = found.next();
+    if found.next().is_some() {
+        return Err(ai7_manuscript::record::refused(
+            "这次任务给同一篇写了多版，请按工单的开写依据查找",
+        ));
+    }
+    Ok(first)
 }
 
 /// 工单回执使用开写时冻结的来源 ID，合并后现查版号。

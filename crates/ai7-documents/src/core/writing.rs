@@ -62,28 +62,35 @@ pub fn writing_material(input: WritingInput<'_>) -> Value {
                 .then(|| json!({"id": id, "text": text})),
         })
         .collect();
-    let previous: Vec<_> = input
-        .old
-        .into_iter()
-        .filter(|_| input.channel == Channel::Internal)
-        .flat_map(|old| &old.sheet.items)
-        .flat_map(|item| {
-            item.evidence.iter().map(|one| {
-            // 重写时引用旧依据只给段号和旧说法。新的原话仍由程序回稿件取。
-            let places: Vec<_> = one.seen.iter().map(|found| found.at.paragraph).collect();
-            json!({"item": item.key, "number": one.number, "says": one.says, "paragraphs": places})
-        })
-        })
-        .collect();
+    // 只有内部起草能看到旧依据的说法。给作者用编号核对来历，不能带出内部评语。
+    let report = matches!(input.channel, Channel::Internal | Channel::Author);
+    let numbered = |score: Option<&Scored>| {
+        score
+            .into_iter()
+            .filter(|_| report)
+            .flat_map(|s| &s.sheet.items)
+            .flat_map(|item| {
+                item.evidence.iter().map(|one| {
+                    let mut value = json!({"item":item.key,"number":one.number});
+                    if input.channel == Channel::Internal {
+                        value["says"] = json!(one.says);
+                        let places: Vec<_> = one.seen.iter().map(|q| q.at.paragraph).collect();
+                        value["paragraphs"] = json!(places);
+                    }
+                    value
+                })
+            })
+            .collect::<Vec<_>>()
+    };
     json!({
         "directions": input.directions,
         "channel": input.channel,
         "read_through": input.read_through,
         "materials": materials,
-        "previous_evidence": previous,
-        "current_evidence":input.current.into_iter().flat_map(|s|&s.sheet.items).flat_map(|item|item.evidence.iter().map(|one|json!({"item":item.key,"number":one.number}))).collect::<Vec<_>>(),
-        "conclusion":input.current.and_then(|s|s.sheet.conclusion),
-        "findings": input.findings,
+        "previous_evidence": numbered(input.old),
+        "current_evidence":numbered(input.current),
+        "conclusion":input.current.filter(|_|report).and_then(|s|s.sheet.conclusion),
+        "findings":if report {input.findings}else{&[]},
     })
 }
 
@@ -107,6 +114,7 @@ pub struct PreparedDraft {
     /// 这几节退回重写，不能把部分稿当成完整稿交付。
     pub(super) retry: Vec<String>,
     pub(super) retry_title: bool,
+    pub(super) read_through: bool,
 }
 
 impl PreparedDraft {
@@ -186,6 +194,7 @@ pub fn prepare_draft(reply: DraftReply, paragraphs: &[Shown], read_through: bool
         },
         retry,
         retry_title,
+        read_through,
     }
 }
 

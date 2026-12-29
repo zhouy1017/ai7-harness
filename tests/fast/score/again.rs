@@ -890,3 +890,33 @@ fn a_score_above_the_new_full_marks_waits_for_the_editor() {
         assert_eq!(again.sheet.total, Some(90 + 100 + 100 + 60));
     }
 }
+
+#[test]
+fn a_missing_previous_high_risk_is_explained() {
+    let mut with_risk = e4();
+    with_risk.risks[0].level = RiskLevel::High;
+    let old = fresh(&with_risk);
+    let next = rewrite(&e4(), &old);
+    assert!(next.notes.iter().any(|one| matches!(one,Note::PriorHighRisk{key,name} if key==&old.sheet.risks[0].key && name==&old.sheet.risks[0].name)));
+}
+
+#[test]
+fn withdrawal_also_clears_the_same_unlisted_deduction() {
+    let mut twins = cited(&[2]);
+    let mut twin = twins[1].clone();
+    twin.number = 3;
+    twins.push(twin);
+    let old = overrule(
+        &fresh(&answer(Grade::Good, Fine::Mid, twins)),
+        &[2, 3],
+        true,
+    );
+    let single = answer(Grade::Good, Fine::Mid, cited(&[2]));
+    let next = rewrite(&single, &old);
+    let exact = ai7_documents::calc::Cited::of(&evidence(2, false));
+    assert!(next.states[0].rejected.contains(&exact));
+    let withdrawn = overrule(&next, &[2], false);
+    assert!(!withdrawn.states[0].rejected.contains(&exact));
+    let absent = rewrite(&answer(Grade::Good, Fine::Mid, cited(&[])), &withdrawn);
+    assert!(!of(&rewrite(&single, &absent), FIRST).evidence[1].overruled);
+}
