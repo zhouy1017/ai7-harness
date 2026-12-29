@@ -488,12 +488,13 @@ test("断开以后、接上以前交的，假服务和真的壳一样当场退�
       const body = new TextEncoder().encode(
         JSON.stringify({
           type: "request",
-          id: "late",
+          id: "00000000-0000-4000-8000-000000000001",
           timeout_ms: 1000,
           call: { mode: "read", known: null, op: { name: "system.status" } },
         }),
       );
       const frame = new Uint8Array(4 + body.length);
+      new DataView(frame.buffer).setUint32(0, body.length);
       frame.set(body, 4);
       try {
         await fake.send(frame);

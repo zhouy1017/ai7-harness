@@ -177,7 +177,8 @@ export function Rail({ session }: { session: Session }) {
       {scope === "all" &&
         (batching ? (
           <Batch
-            key={batching}
+            // 换了来源就是另一批，照旧来源列的那份不能再按。
+            key={`${batching} ${filter.origins[0] ?? ""}`}
             model={model}
             verb={batching}
             onDone={() => setBatching(undefined)}

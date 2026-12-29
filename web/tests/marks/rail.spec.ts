@@ -927,7 +927,7 @@ for (const verb of ["接受", "拒绝"]) {
     await press(page, `批量${verb}建议`).click();
     const preview = rail(page).getByRole("region", { name: "批量处理" });
     await expect(preview).toContainText(
-      "还有 2 条读不出来，也不在里面，这次不会动它们。",
+      "还有 2 条读不出来，不在里面，这次不处置。",
     );
     await expect(preview.getByRole("listitem")).toHaveCount(1);
   });
@@ -993,6 +993,49 @@ test("批量预览列好了切走再回来：重读回来以前，旧的那份�
   await page.evaluate(() => window.marksService.release("marks.page"));
   await expect(press(page, "接受这 1 条")).toBeVisible();
 });
+
+for (const verb of ["接受", "拒绝"]) {
+  for (const listed of [true, false]) {
+    test(`批量${verb}，旧来源的${listed ? "列好了" : "还在路上"}就换来源：旧的不能按，只处置新来源的`, async ({
+      page,
+    }) => {
+      const author = { from: "author", name: "作者甲" } as const;
+      await open(page, [
+        {
+          ...suggestion(1),
+          source: { from: "model", name: "样例模型", tier: "high" },
+        },
+        { ...suggestion(2), source: author },
+        { ...suggestion(3), source: author },
+      ]);
+      const from = rail(page).getByRole("combobox", { name: "来源" });
+      const hold = () =>
+        page.evaluate(() =>
+          window.marksService.hold("marks.page", { answered: true }),
+        );
+      await press(page, "全书").click();
+      await from.selectOption("model");
+      await expect(cards(page)).toHaveCount(1);
+      if (!listed) await hold();
+      await press(page, `批量${verb}建议`).click();
+      await expect.poll(() => previews(page)).toBe(1);
+      if (listed) {
+        await expect(press(page, `${verb}这 1 条`)).toBeVisible();
+        await hold();
+      }
+      await from.selectOption("author");
+      const preview = rail(page).getByRole("region", { name: "批量处理" });
+      await expect(preview).toContainText("正在读");
+      await expect(press(page, `${verb}这 1 条`)).toHaveCount(0);
+      await page.evaluate(() => window.marksService.release("marks.page"));
+      await press(page, `${verb}这 2 条`).click();
+      const states = () =>
+        page.evaluate(() => window.marksService.marks.map((one) => one.state));
+      const done = verb === "接受" ? "accepted" : "rejected";
+      await expect.poll(states).toEqual(["open", done, done]);
+    });
+  }
+}
 
 /** 批量预览要过几次清单。 */
 const previews = (page: Page) =>

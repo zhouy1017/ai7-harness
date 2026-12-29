@@ -167,7 +167,7 @@ export function Batch({
             {found.unseen > 0 &&
               `其中 ${found.unseen} 条换上去的字里有原件里看不见的，要单独看。`}
             {found.lost > 0 &&
-              `还有 ${found.lost} 条读不出来，也不在里面，这次不会动它们。`}
+              `还有 ${found.lost} 条读不出来，不在里面，这次不处置。`}
           </p>
           <Lines model={model} marks={found.take} />
           <button
