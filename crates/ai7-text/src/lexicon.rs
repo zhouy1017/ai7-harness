@@ -548,6 +548,26 @@ fn ambiguous(word: &str) -> bool {
     AMBIGUOUS_ALONE.contains(&word) || EXEMPT.find_iter(word).any(within)
 }
 
+/// 把当句号用的“.”“．”换成“。”，长度按 UTF-16 不变，只用来分句。
+///
+/// [`sentences`] 不在这两种点上断句。改稿时换了句号的写法，一边断开、一边连成一长句，前后就配错了。
+/// 后面紧跟数字、字母的是小数点或缩写，连着几个的是省略号，都不换。
+fn with_full_stops(text: &str) -> String {
+    let dot = |c: char| half_width(c) == '.';
+    let mut before = None;
+    let mut rest = text.chars().peekable();
+    let mut stopped = String::with_capacity(text.len());
+    while let Some(c) = rest.next() {
+        let runs_on = rest
+            .peek()
+            .is_some_and(|&next| dot(next) || half_width(next).is_ascii_alphanumeric());
+        let stop = dot(c) && !runs_on && !before.is_some_and(dot);
+        stopped.push(if stop { '。' } else { c });
+        before = Some(c);
+    }
+    stopped
+}
+
 /// 一段文字和它的分句。
 struct Sentences<'a> {
     text: &'a str,
@@ -556,7 +576,7 @@ struct Sentences<'a> {
 
 impl<'a> Sentences<'a> {
     fn new(text: &'a str) -> Self {
-        let ranges = sentences(text);
+        let ranges = sentences(&with_full_stops(text));
         Self { text, ranges }
     }
 
@@ -616,15 +636,18 @@ fn number_bytes(text: &str, words: &[(Range<usize>, bool)]) -> Vec<Range<usize>>
         while start > 0 && within(start - 1, ORDINALS) {
             start -= 1;
         }
-        // 开头的小数点，再是正负号。
+        // 开头的小数点后必须紧跟阿拉伯数字；汉字数字前的句点可能是上一句的句号。
         for table in [".．", "-－−+＋负負"] {
             let Some(sign) = start.checked_sub(1).filter(|&sign| within(sign, table)) else {
                 continue;
             };
+            let mark = half_width(chars[sign].1);
+            if mark == '.' && !arabic(chars[start].1) {
+                continue;
+            }
             let before = sign.checked_sub(1).map(|before| chars[before].1);
-            let joins = before.is_some_and(|c| {
-                half_width(c).is_ascii_alphanumeric() || half_width(c) == half_width(chars[sign].1)
-            });
+            let joins = before
+                .is_some_and(|c| half_width(c).is_ascii_alphanumeric() || half_width(c) == mark);
             // “胜负三比一”的“负”和前面的字是一个词。
             let inside_word = "负負".contains(chars[sign].1) && !starts_word(sign);
             if last_end != Some(sign) && !joins && !inside_word {

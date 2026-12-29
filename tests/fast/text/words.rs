@@ -1,5 +1,7 @@
 //! 分词、否定词、数字和“碰到关键词”。这份期望在两个平台上都要一字不差。
 
+use ai7_archive::{Baselines, Chapter, Level, Paragraph, assess_chapters};
+use ai7_protocol::ids::{ChapterId, ParagraphId};
 use ai7_text::{KeywordKind, Lexicon, TextRange, Version};
 
 use super::{json, list, string};
@@ -70,6 +72,115 @@ fn only_touched_keywords_count() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn sentence_stops_before_chinese_numbers_do_not_upgrade_a_chapter() {
+    let lexicon = Lexicon::new([""; 0]);
+    let chapter = ChapterId::random();
+    let paragraph = ParagraphId::random();
+    for (before, after) in [
+        ("钟响了", "一位客人来了。"),
+        ("客人告别了", "三年后重逢。"),
+        ("第一句结束", "第一章"),
+        ("说完了", "初三"),
+        ("结束", "一天"),
+    ] {
+        let versions = ['。', '.', '．'].map(|stop| format!("{before}{stop}{after}"));
+        let books = versions.each_ref().map(|text| {
+            [Chapter {
+                id: chapter,
+                level: 1,
+                paragraphs: vec![Paragraph {
+                    id: paragraph,
+                    text,
+                }],
+            }]
+        });
+        for old in &books {
+            for new in &books {
+                let result = assess_chapters(
+                    &Baselines::all(old),
+                    new,
+                    &lexicon,
+                    &[],
+                    &Default::default(),
+                );
+                assert_eq!(
+                    result.chapters[0].level,
+                    Level::Untouched,
+                    "{before} {after}"
+                );
+            }
+        }
+    }
+}
+
+/// 句号换了写法，否定词仍旧一句对一句地比：没改的不报，真改反的照报。
+#[test]
+fn sentence_stops_do_not_mix_up_negations() {
+    let lexicon = Lexicon::new([""; 0]);
+    let negations = |old: &str, new: &str| {
+        let touches = lexicon.touched(old, new).into_iter();
+        touches
+            .filter(|touch| touch.kind == KeywordKind::Negation)
+            .map(|touch| {
+                let text = match touch.version {
+                    Version::Old => old,
+                    Version::New => new,
+                };
+                (touch.version, touch.range.slice(text).unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    // 句子要多，中间夹着问号、叹号：那几处两边都断句，才配得错。
+    let old = concat!(
+        "他不肯去。她没有答话。我也不想问。天黑了。谁都没走。比率是3.14。门外是谁？",
+        "老人从不提起往事。孩子们在院里玩耍。没有人注意到那封信。快把灯点上！",
+        "她终于笑了。这件事不能再拖。明早六点动身。行李还没收拾。灯灭以后只听见钟声。"
+    );
+    let one = |version, word: &str| (version, word.to_owned());
+    for stop in [".", "．"] {
+        let stops = |text: &str| text.replace('。', stop);
+        for (from, to) in [(old.to_owned(), stops(old)), (stops(old), old.to_owned())] {
+            assert_eq!(negations(&from, &to), [], "{from} -> {to}");
+        }
+        // 同时改了不相干的字，也不牵连别的句子。
+        let reworded = stops(old).replace("天黑", "天亮");
+        assert_eq!(negations(old, &reworded), [], "{reworded}");
+        // 只报改反的那一句。
+        let reversed = stops(old).replace("我也不想", "我也想");
+        assert_eq!(negations(old, &reversed), [one(Version::Old, "不想")]);
+        let swapped = stops("甲去，乙不去。天黑了。");
+        assert_eq!(
+            negations("甲不去，乙去。天黑了。", &swapped),
+            [one(Version::Old, "不"), one(Version::New, "不")]
+        );
+    }
+    // 省略号不当句号。
+    assert_eq!(negations("他不……去。", "他不...去."), []);
+}
+
+#[test]
+fn decimal_points_signs_and_percent_marks_still_touch_numbers() {
+    let lexicon = Lexicon::new([""; 0]);
+    for (old, new) in [
+        ("比率是3.14。", "比率是314。"),
+        ("比率是 ．５。", "比率是 ５。"),
+        ("账上-.5元", "账上-5元"),
+        ("气温−１２.5度", "气温１２.5度"),
+        ("3．14", "314"),
+        ("比率是+3。", "比率是-3。"),
+        ("涨了3.14%", "涨了3.14"),
+    ] {
+        assert!(
+            lexicon
+                .touched(old, new)
+                .iter()
+                .any(|touch| touch.kind == KeywordKind::Number),
+            "{old} -> {new}"
+        );
+    }
 }
 
 #[test]
