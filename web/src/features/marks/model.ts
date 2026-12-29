@@ -966,7 +966,8 @@ export class Model {
   /**
    * 处置和改动，一次写。`seen` 是编辑看着点的那几条：轮到它时再读一次，和看到的不一样了就不做。
    * `places` 是点下去时选中的，轮到它时还认得准才做，`changes` 拿到的是那时的位置。`id` 是写好的字
-   * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。做成了返回 `true`。
+   * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。`sent` 拿到这一步
+   * 的号，以后单退这一步要用；做成以前可能重交，以最后一次给的为准。做成了返回 `true`。
    */
   async change(
     changes: (places: readonly HalfPlace[]) => MarkChange[],
@@ -975,7 +976,13 @@ export class Model {
       places = [],
       id,
       verb = "",
-    }: { places?: readonly HalfPlace[]; id?: string; verb?: string } = {},
+      sent,
+    }: {
+      places?: readonly HalfPlace[];
+      id?: string;
+      verb?: string;
+      sent?: (intent: string) => void;
+    } = {},
   ): Promise<boolean> {
     const what = verb ? seen.map((one) => `${verb} ${one.id}`) : [];
     return this.#write(
@@ -986,13 +993,15 @@ export class Model {
         }
         const now = places.length > 0 ? this.#placesToWrite(places) : places;
         if (!now) return undefined;
+        const intent = randomId<never>();
         const params = {
           manuscript: this.#manuscript,
           base,
           text,
-          intent: randomId<never>(),
+          intent,
           changes: changes(now),
         };
+        sent?.(intent);
         return { name: "marks.change", params };
       },
       {

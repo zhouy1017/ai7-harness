@@ -1790,7 +1790,7 @@
         "docs/0.9/research/09-data-word-and-platform.md#§3.4 Word 往返",
         "docs/0.9/research/11-gaps.md#§返稿里的批注和修订"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo run --locked -p ai7-docx --example word_wps -- self-test",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && cargo test --locked -p ai7-docx && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-229.md",
       "status": "in_progress"
     },
@@ -2088,7 +2088,7 @@
         "docs/0.9/verification.md#§性能验收",
         "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios tests/library && bash scripts/check_deps.sh",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: -- restore:: versions:: backup:: returned_calc:: word_export:: && cargo test --locked -p ai7-manuscript -p ai7-store && pnpm --dir web exec playwright test --project=chromium tests/scenarios tests/library && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-209.md",
       "status": "pending"
     },
@@ -3074,7 +3074,7 @@
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell tests/keepalive",
       "card_path": "tasks/cards/T-434.md",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "id": "T-435",
