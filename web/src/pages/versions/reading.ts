@@ -3,6 +3,7 @@ import type { Cursor } from "../../generated/Cursor";
 import type { Page } from "../../generated/Page";
 import type { ServiceError } from "../../generated/ServiceError";
 import type { Reading } from "../../shell/cache";
+import { useApp } from "../../shell/context";
 import { toFailure } from "../../transport/host";
 
 /** 读到底的一份清单。 */
@@ -38,6 +39,7 @@ export function useWhole<Item>(
   error: ServiceError | undefined;
   again: (() => void) | undefined;
 } {
+  const { cache } = useApp();
   const { value, version, error } = first;
   const [rest, setRest] = useState<{
     of?: unknown;
@@ -62,8 +64,9 @@ export function useWhole<Item>(
     const readOn = async () => {
       while (so.next) {
         const page = await read(so.next);
-        // 读到一半变了：头一页会跟着换，那时再从头来。
-        if (!current || page?.version !== version) return;
+        if (!current) return;
+        // 读到一半变了。通知不一定到，自己去核对头一页，它换了就从头来。
+        if (page?.version !== version) return cache.missed();
         so.items.push(...page!.value.items);
         so.unreadable += page!.value.unreadable.length;
         so.next = page!.value.next;

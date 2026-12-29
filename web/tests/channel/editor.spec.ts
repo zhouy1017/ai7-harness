@@ -215,7 +215,8 @@ test.describe("服务出毛病", () => {
     await toEnd(page);
     // 一下子放进去，慢机器上也只交一次。
     await page.keyboard.insertText("只此一次");
-    await expect.poll(() => shell.commits.length).toBe(2);
+    // 要等服务重新起来：几份测试同时跑时，光这一步就到过 5 秒。验的是只写一次，不是多快。
+    await expect.poll(() => shell.commits.length, { timeout: 20_000 }).toBe(2);
     await allSaved(page);
     const [first, second] = shell.commits;
     expect(second).toEqual(first);

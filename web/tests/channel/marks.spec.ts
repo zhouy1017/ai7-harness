@@ -619,7 +619,8 @@ test.describe("写下了，回音断在路上", () => {
           ? [one.call]
           : [],
       );
-    await expect.poll(() => sent().length).toBe(2);
+    // 要等服务重新起来：几份测试同时跑时，光这一步就到过 5 秒。验的是原样再交一遍，不是多快。
+    await expect.poll(() => sent().length, { timeout: 20_000 }).toBe(2);
     expect(sent()[1]).toEqual(sent()[0]);
   }
 
