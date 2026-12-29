@@ -1,6 +1,6 @@
 # AI7 0.9 设计文档
 
-当前进度与授权见[开发计划的返稿专项复盘点](plan.md#返稿专项复盘点)。代理接手先读[开发规则](../../AGENTS.md)和[共享交接](../../governance/MEMORY.md)。
+当前进度与授权见[开发计划的稿件收口阶段复盘点](plan.md#稿件收口阶段复盘点)。代理接手先读[开发规则](../../AGENTS.md)和[共享交接](../../governance/MEMORY.md)。
 
 这一组文档从零写起，是 0.9 的全部设计依据。它不受 0.8.x 及更早的文档约束：`docs/` 下其余目录里的 ADR、PRD、界面规范和开发计划是历史记录，与本目录冲突时以本目录为准（见 [ADR 0001](adr/0001-go-straight-to-09.md)、[ADR 0028](adr/0028-repository-layout-and-document-authority.md)）。
 
