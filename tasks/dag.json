@@ -2602,7 +2602,9 @@
         "assets/skills/report.editorial.md",
         "crates/ai7-documents/src/calc/**",
         "tests/fast/score/**",
-        "tests/fast/skills/mod.rs"
+        "tests/fast/skills/mod.rs",
+        "crates/ai7-documents/src/check/quotes.rs",
+        "crates/ai7-documents/src/check/mod.rs"
       ],
       "read_only_refs": [
         "docs/0.9/plan.md#R3-9",
