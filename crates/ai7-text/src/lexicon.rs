@@ -274,7 +274,7 @@ impl Lexicon {
                 }
             }
         }
-        match restyled_stops(old, new) {
+        match restyled_stops(old, new, &edits) {
             None => self.negation_touches(old, new, &mut touches),
             Some([old_as_new, new_as_old]) => {
                 self.negation_touches(old, &new_as_old, &mut touches);
@@ -560,11 +560,18 @@ fn ambiguous(word: &str) -> bool {
 ///
 /// [`sentences`] 在“。”上断、在点上不断，换了写法就一边断开、一边连成一长句，前后会配错。两稿写法一致了再比，结果就是
 /// 不换写法时本来的结果。两种写法各比一遍：编号“12.没有”照“。”断会碎成两句，长句照点连起来又可能分不清否定了谁。
-fn restyled_stops(old: &str, new: &str) -> Option<[String; 2]> {
+fn restyled_stops(old: &str, new: &str, edits: &[crate::diff::Edit]) -> Option<[String; 2]> {
     const FULL: u16 = '。' as u16;
-    let stops =
-        |text: &str| -> Vec<char> { text.chars().filter(|c| "。.．".contains(*c)).collect() };
-    if stops(old) == stops(new) {
+    let stop = |text: &str, range: TextRange| {
+        range
+            .slice(text)
+            .is_ok_and(|part| part.contains(['。', '.', '．']))
+    };
+    // 改动没碰到这几种标点，就没有换过写法，不必再比一遍。
+    if !edits
+        .iter()
+        .any(|edit| stop(old, edit.old) || stop(new, edit.new))
+    {
         return None;
     }
     // 三种写法的 UTF-16 长度一样，换过以后位置不变。

@@ -182,6 +182,13 @@ fn sentence_stops_do_not_mix_up_negations() {
         );
         assert_ne!(negations(old, &new), [], "{old} -> {new}");
         assert_ne!(negations(&new, old), [], "{new} -> {old}");
+        // 前面的点改成逗号、后面的句号改成点，两边标点的顺序碰巧一样，也算换过写法。
+        let (old, new) = (
+            format!("等等{stop}下雨了。不去"),
+            format!("等等，下雨了{stop}去。"),
+        );
+        assert_ne!(negations(&old, &new), [], "{old} -> {new}");
+        assert_ne!(negations(&new, &old), [], "{new} -> {old}");
         // 一处换过去、一处换回来，句号个数没变，也不算改了否定。
         let (old, new) = (
             format!("不去。三更天了{stop}回家吧。"),
