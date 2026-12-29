@@ -51,7 +51,8 @@ pub fn run(bench: &mut Bench) {
             let pinyin = measure(&app, &mut page, Kind::Pinyin)?;
             page.wait_saved()?;
             let rolling = roll(&app, &mut page)?;
-            let memory = desk::memory_mb(&family(app.pid()));
+            let memory = desk::memory_mb(&family(app.pid()))
+                .map_or("没读到".into(), |all| format!("{all} MB"));
             // 同一个窗口、同样多的字，放在浏览器自带的文本框里，拿来比。
             page.eval("ai7Measure.box()")?;
             pause(500);
@@ -60,7 +61,7 @@ pub fn run(bench: &mut Bench) {
             let plain = measure(&app, &mut page, Kind::Typing)?;
             let plain_pinyin = measure(&app, &mut page, Kind::Pinyin)?;
             seen.push(format!(
-                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；从页面开始算，三次分别是{}；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory} MB",
+                "{} 段 {} 字：头一次打开 {first} 毫秒、再打开 {again} 毫秒；从页面开始算，三次分别是{}；按键到画出 {typing}（文本框 {plain}）；组字 {pinyin}（文本框 {plain_pinyin}）；滚轮每帧 {rolling}；内存 {memory}",
                 paragraphs.len(),
                 paragraphs.iter().map(|one| one.chars().count()).sum::<usize>(),
                 fonts.join("、"),

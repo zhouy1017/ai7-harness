@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     app::{App, Portable, check_cursor},
-    bench::Bench,
+    bench::{Bench, UNVERIFIED},
     desk::{self, Done, characters, family, pause, wait, wheel},
     layout::MEASURE,
     library,
@@ -178,13 +178,29 @@ fn memory_steps(big: &'static str) -> [Step; 16] {
 const EVERY_S: u64 = 5;
 const TIMES: usize = 12;
 
-/// 放掉一本书，浏览器内核过一会儿才还内存。一次一次量，到比 `three` 少了为止，返回量到的每一次。
-fn settled(three: u64, mut read: impl FnMut() -> u64) -> Vec<u64> {
+/// 放掉一本书，浏览器内核过一会儿才还内存。一次一次量，到比 `three` 少了为止，返回每一次量到的。
+/// 读不到进程的那次是空的，不算数：当成 0 兆就成了“回落”。
+fn settled(three: u64, mut read: impl FnMut() -> Option<u64>) -> Vec<Option<u64>> {
     let mut all = Vec::new();
-    while all.len() < TIMES && all.last().is_none_or(|&last| !judge_memory(three, last)) {
-        all.push(read());
+    while all.len() < TIMES {
+        let one = read();
+        all.push(one);
+        if one.is_some_and(|one| judge_memory(three, one)) {
+            break;
+        }
     }
     all
+}
+
+/// 最后一次真量到的。
+fn last_read(all: &[Option<u64>]) -> Done<u64> {
+    let unread = || {
+        format!(
+            "{UNVERIFIED}量了 {} 次，一次也没有读到进程的内存",
+            all.len()
+        )
+    };
+    all.iter().rev().find_map(|one| *one).ok_or_else(unread)
 }
 
 /// 换到第四本时应当回落。
@@ -420,13 +436,14 @@ fn memory(bench: &Bench, big: &'static str) -> Done<String> {
             }
             Step::Measure => {
                 let (app, _) = running.as_ref().ok_or("软件没有开着")?;
-                last = memory_later(app);
+                // 读到一次就够，读不到的那次作废，再量。
+                last = last_read(&settled(u64::MAX, || memory_later(app)))?;
                 return Ok(Some(last));
             }
             Step::Settle => {
                 let (app, _) = running.as_ref().ok_or("软件没有开着")?;
                 waited = settled(last, || memory_later(app));
-                return Ok(waited.last().copied());
+                return last_read(&waited).map(Some);
             }
         }
         Ok(None)
@@ -435,8 +452,13 @@ fn memory(bench: &Bench, big: &'static str) -> Done<String> {
         return Err(format!("应当记下四个数，记下的是 {read:?}"));
     };
     let said = format!(
-        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB（每 {EVERY_S} 秒量一次，等了 {} 秒：{waited:?}）。预算怎么定要问 Owner",
-        waited.len() as u64 * EVERY_S
+        "整组进程：长稿刚打开 {opened} MB，打过字滚过 {worked} MB，再开两本换来换去 {three} MB，换到第四本 {four} MB（每 {EVERY_S} 秒量一次，等了 {} 秒：{}）。预算怎么定要问 Owner",
+        waited.len() as u64 * EVERY_S,
+        waited
+            .iter()
+            .map(|one| one.map_or("没读到".into(), |one| one.to_string()))
+            .collect::<Vec<_>>()
+            .join("、")
     );
     if judge_memory(three, four) {
         Ok(said)
@@ -445,7 +467,7 @@ fn memory(bench: &Bench, big: &'static str) -> Done<String> {
     }
 }
 
-fn memory_later(app: &App) -> u64 {
+fn memory_later(app: &App) -> Option<u64> {
     pause(EVERY_S * 1000);
     desk::memory_mb(&family(app.pid()))
 }
@@ -497,11 +519,33 @@ mod tests {
     #[test]
     fn memory_is_read_until_it_falls_or_a_minute_is_over() {
         let mut falls = [900, 850, 700, 600].into_iter();
-        assert_eq!(settled(800, || falls.next().unwrap()), [900, 850, 700]);
-        assert_eq!(settled(800, || 799), [799]);
-        let never = settled(800, || 800);
+        let read = settled(800, || falls.next());
+        assert_eq!(read, [Some(900), Some(850), Some(700)]);
+        assert_eq!(settled(800, || Some(799)), [Some(799)]);
+        let never = settled(800, || Some(800));
         assert_eq!(never.len() as u64 * EVERY_S, 60);
-        assert!(!judge_memory(800, never[TIMES - 1]));
+        assert!(!judge_memory(800, last_read(&never).unwrap()));
+    }
+
+    #[test]
+    fn memory_that_could_not_be_read_is_not_a_fall() {
+        // 夹在中间的作废，接着量。
+        let mut some = [Some(900), None, Some(700)].into_iter();
+        let read = settled(800, || some.next().unwrap());
+        assert_eq!(read, [Some(900), None, Some(700)]);
+        // 最后几次没读到的，照前面真量到的算，不算回落。
+        let mut lost = [900].into_iter();
+        let read = settled(800, || lost.next());
+        assert_eq!((read.len(), last_read(&read)), (TIMES, Ok(900)));
+        // 一次也没读到，是没能验证。
+        let why = last_read(&settled(800, || None)).unwrap_err();
+        assert!(why.starts_with(UNVERIFIED), "{why}");
+        // 读不到的进程不当成 0 兆。
+        assert_eq!(desk::memory_mb(&[]), None);
+        let mut own = family(std::process::id());
+        assert!(desk::memory_mb(&own).is_some_and(|all| all > 0));
+        own[0].pid = u32::MAX;
+        assert_eq!(desk::memory_mb(&own), None);
     }
 
     #[test]

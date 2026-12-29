@@ -49,7 +49,7 @@ def both(name, scale=1):
     return [f"{budgets.limit(platform, name) / scale:g}" for platform in ("windows", "mac")]
 
 
-CALM = "先量 10 秒，盘队列小于 3、处理器低于 90% 才开始；等满 30 分钟还忙，记“没能验证”"
+CALM = "先量 10 秒，盘队列小于 3、处理器低于 90% 才开始，Mac 上只看处理器；一共最多等 30 分钟，还忙或者量不出来，记“没能验证”"
 KEYS = "短段或长段 100 万字稿，在开头、中间、末尾各按 60 下，三轮，每轮取按下到画出的 95%，记下量到几下。" + CALM
 BUDGET = "每轮量到 60 下才算数，最差一轮不超过 Windows {} 毫秒、Mac {} 毫秒"
 LONG_BUDGET = BUDGET.format(*both("long.key_p95"))

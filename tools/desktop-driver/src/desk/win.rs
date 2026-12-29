@@ -822,7 +822,8 @@ pub fn take_children_along() {
 }
 
 /// 这些进程自己占的内存一共多少兆，和“任务管理器”里的“内存”一栏同一个口径。
-pub fn memory_mb(pids: &[Process]) -> u64 {
+/// 有一个读不到，加起来就少了，整次不算，返回空的。
+pub fn memory_mb(pids: &[Process]) -> Option<u64> {
     let of = |pid: u32| unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut counters = PROCESS_MEMORY_COUNTERS_EX2::default();
@@ -832,5 +833,7 @@ pub fn memory_mb(pids: &[Process]) -> u64 {
         let _ = CloseHandle(process);
         read.ok().map(|()| counters.PrivateWorkingSetSize as u64)
     };
-    pids.iter().filter_map(|one| of(one.pid)).sum::<u64>() / 1024 / 1024
+    let each: Option<Vec<_>> = pids.iter().map(|one| of(one.pid)).collect();
+    each.filter(|all| !all.is_empty())
+        .map(|all| all.iter().sum::<u64>() / 1024 / 1024)
 }

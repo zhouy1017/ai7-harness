@@ -12,6 +12,9 @@ use crate::{
 
 /// 一次驱动最多等这么久。几项合着算：一直忙的电脑，不用每一项都再等一遍。
 pub const PATIENCE: Duration = Duration::from_secs(30 * 60);
+/// 还忙着就歇这么久再量，量一次又要这么久。剩下的时间不够这一轮，就不再等。
+const REST: Duration = Duration::from_secs(20);
+const READING: Duration = Duration::from_secs(10);
 /// 盘上平均排着的不到这么多，处理器用着的不到这么多（百分之几），才算闲。
 const QUEUE: f64 = 3.0;
 const BUSY: f64 = 90.0;
@@ -19,7 +22,8 @@ const BUSY: f64 = 90.0;
 /// 10 秒里平均下来的。
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Load {
-    /// Mac 上系统不报这个数，没有。
+    /// 只有 Mac 没有：那边的系统不报这个数，说好了只看处理器（`read_mac`）。
+    /// Windows 上缺了就是没量出来，`read_windows` 当场报错，不会到这里。
     queue: Option<f64>,
     cpu: f64,
 }
@@ -30,17 +34,31 @@ impl Load {
     }
 
     fn said(self) -> String {
-        let queue = self
-            .queue
-            .map_or("量不到".into(), |queue| format!("{queue:.1}"));
-        format!("盘队列 {queue}、处理器 {:.0}%", self.cpu)
+        match self.queue {
+            Some(queue) => format!("盘队列 {queue:.1}、处理器 {:.0}%", self.cpu),
+            None => format!("处理器 {:.0}%（Mac 上只看处理器，不看盘）", self.cpu),
+        }
+    }
+
+    fn wanted(self) -> String {
+        match self.queue {
+            Some(_) => format!("盘队列小于 {QUEUE}、处理器低于 {BUSY}%"),
+            None => format!("处理器低于 {BUSY}%"),
+        }
     }
 }
 
-/// 等到闲下来，返回当时多忙。等满 `left` 还忙，或者量不出来，就是“没能验证”。用掉的从 `left` 里扣。
+/// 等到闲下来，返回当时多忙。`left` 用完了还忙，或者量不出来，就是“没能验证”。用掉的从 `left` 里扣。
 pub fn wait(left: &mut Duration) -> Done<String> {
     let begun = Instant::now();
-    let ended = until_calm(*left, measure, || begun.elapsed(), || pause(20_000));
+    let ended = until_calm(
+        *left,
+        measure,
+        || begun.elapsed(),
+        || {
+            pause(REST.as_millis() as u64);
+        },
+    );
     *left = left.saturating_sub(begun.elapsed());
     ended
 }
@@ -57,11 +75,12 @@ fn until_calm(
             return Ok(load.said());
         }
         let taken = taken();
-        if taken >= limit {
+        if taken + REST + READING > limit {
             return Err(format!(
-                "{UNVERIFIED}这台电脑一直忙，又等了 {} 分钟（一次驱动一共最多等 30 分钟），最后一次量到{}。要盘队列小于 {QUEUE}、处理器低于 {BUSY}% 才量时间",
+                "{UNVERIFIED}这台电脑一直忙，又等了 {} 分钟（一次驱动一共最多等 30 分钟），最后一次量到{}。要{}才量时间",
                 taken.as_secs() / 60,
-                load.said()
+                load.said(),
+                load.wanted()
             ));
         }
         rest();
@@ -70,20 +89,37 @@ fn until_calm(
 
 /// 隔 10 秒读两次系统记的累计数，相减。用原始的计数，名字不随系统的语言变。
 #[cfg(windows)]
-fn measure() -> Done<Load> {
-    const READ: &str = "$ErrorActionPreference = 'Stop'
-function Read-Load {
+const COUNTERS: &str = "function Read-Load {
   Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object Name -eq _Total
   Get-CimInstance Win32_PerfRawData_PerfOS_Processor | Where-Object Name -eq _Total
 }
 $a = Read-Load
 Start-Sleep 10
 $b = Read-Load
-$part = { param($nth, $name) ($b[$nth].$name - $a[$nth].$name) / ($b[$nth].Timestamp_Sys100NS - $a[$nth].Timestamp_Sys100NS) }
+";
+
+/// 少一个计数，PowerShell 会当成 0 来减，看上去就是闲着。所以缺了先报错。
+#[cfg(windows)]
+const COMPARED: &str = "$part = { param($nth, $name)
+  foreach ($one in $a[$nth], $b[$nth]) {
+    if ($null -eq $one.$name -or $null -eq $one.Timestamp_Sys100NS) { throw \"no counter: $name\" }
+  }
+  ($b[$nth].$name - $a[$nth].$name) / ($b[$nth].Timestamp_Sys100NS - $a[$nth].Timestamp_Sys100NS)
+}
 $all = (& $part 0 AvgDiskQueueLength), (100 * (1 - (& $part 1 PercentProcessorTime)))
 ($all | ForEach-Object { $_.ToString([Globalization.CultureInfo]::InvariantCulture) }) -join ' '";
+
+#[cfg(windows)]
+fn measure() -> Done<Load> {
+    counted(COUNTERS)
+}
+
+/// `counters` 把前后两次读到的放进 `$a`、`$b`，各是先盘、后处理器。
+#[cfg(windows)]
+fn counted(counters: &str) -> Done<Load> {
+    let script = format!("$ErrorActionPreference = 'Stop'\n{counters}{COMPARED}");
     let done = crate::desk::hidden(std::path::Path::new("powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", READ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(text)?;
     read_windows(&said(&done)?)
@@ -165,41 +201,56 @@ mod tests {
         assert!(mac(89.0).calm() && !mac(90.0).calm());
     }
 
-    /// 每量一次、歇一次算过了一分钟。返回说的话和量了几次。
-    fn waited(minutes: u64, loads: &[Load]) -> (Done<String>, usize) {
+    /// 用假钟走一遍：量一次、歇一次各过去该用的那么久。返回说的话、量了几次、一共过了多久。
+    fn waited(limit: Duration, loads: &[Load]) -> (Done<String>, usize, Duration) {
         let (nth, taken) = (Cell::new(0), Cell::new(Duration::ZERO));
         let ended = until_calm(
-            Duration::from_secs(60 * minutes),
+            limit,
             || {
                 let one = loads[nth.get().min(loads.len() - 1)];
                 nth.set(nth.get() + 1);
+                taken.set(taken.get() + READING);
                 Ok(one)
             },
             || taken.get(),
-            || taken.set(taken.get() + Duration::from_secs(60)),
+            || taken.set(taken.get() + REST),
         );
-        (ended, nth.get())
+        (ended, nth.get(), taken.get())
     }
 
     #[test]
     fn it_waits_until_the_machine_is_calm_and_then_says_how_calm() {
-        let (ended, times) = waited(30, &[load(9.0, 20.0), load(1.0, 95.0), load(0.2, 12.0)]);
+        let (ended, times, _) = waited(
+            PATIENCE,
+            &[load(9.0, 20.0), load(1.0, 95.0), load(0.2, 12.0)],
+        );
         assert_eq!(ended.unwrap(), "盘队列 0.2、处理器 12%");
         assert_eq!(times, 3);
     }
 
     #[test]
     fn a_machine_that_stays_busy_is_neither_a_pass_nor_a_failure() {
-        let (ended, times) = waited(30, &[load(5.0, 20.0)]);
+        let (ended, times, taken) = waited(PATIENCE, &[load(5.0, 20.0)]);
         let why = ended.unwrap_err();
         assert!(why.starts_with(UNVERIFIED), "{why}");
         assert!(
             why.contains("盘队列 5.0") && why.contains("30 分钟"),
             "{why}"
         );
-        assert_eq!(times, 31);
-        // 前面几项把 30 分钟等完了，后面的只看一眼。
-        assert_eq!(waited(0, &[load(5.0, 20.0)]).1, 1);
+        // 等到不够再来一轮为止，一共不超过 30 分钟。
+        assert!(
+            taken <= PATIENCE && taken + REST + READING > PATIENCE,
+            "{taken:?}"
+        );
+        assert_eq!(times, 60);
+        // 前面几项把 30 分钟等完了、只剩一点了，后面的都只看一眼，不再多等一轮。
+        for left in [0, 1, 39] {
+            let (ended, times, taken) = waited(Duration::from_secs(left), &[load(5.0, 20.0)]);
+            assert!(ended.is_err());
+            assert_eq!((times, taken), (1, READING), "剩 {left} 秒");
+        }
+        // 正好够一轮的，还等。
+        assert_eq!(waited(Duration::from_secs(40), &[load(5.0, 20.0)]).1, 2);
     }
 
     #[test]
@@ -222,7 +273,38 @@ mod tests {
                      Processes: 500 total\nCPU usage: 4.5% user, 5.5% sys, 90.0% idle\n";
         let mac = read_mac(twice).unwrap();
         assert_eq!((mac.queue, mac.cpu), (None, 10.0));
+        // Mac 上本来就不看盘，要说清楚，别叫人以为是没量到。
+        assert_eq!(mac.said(), "处理器 10%（Mac 上只看处理器，不看盘）");
+        let busy = waited(Duration::ZERO, &[Load { cpu: 95.0, ..mac }]);
+        assert!(!busy.0.unwrap_err().contains("盘队列"));
         assert!(read_mac("CPU usage: 50.0% user, 40.0% sys, 10.0% idle").is_err());
+    }
+
+    /// 计数缺了不能当成闲着。
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_counter_is_not_an_idle_disk() {
+        let fake = |disk: &str| {
+            format!(
+                "$a = [pscustomobject]@{{{disk}Timestamp_Sys100NS=0}}, [pscustomobject]@{{PercentProcessorTime=0;Timestamp_Sys100NS=0}}
+$b = [pscustomobject]@{{{disk}Timestamp_Sys100NS=100}}, [pscustomobject]@{{PercentProcessorTime=90;Timestamp_Sys100NS=100}}
+"
+            )
+        };
+        let found = counted(&fake("AvgDiskQueueLength=0;")).unwrap();
+        assert_eq!(found.queue, Some(0.0));
+        assert!((found.cpu - 10.0).abs() < 0.001, "{found:?}");
+        for missing in ["", "AvgDiskQueueLength=$null;"] {
+            let why = until_calm(
+                PATIENCE,
+                || counted(&fake(missing)),
+                || Duration::ZERO,
+                || {},
+            )
+            .unwrap_err();
+            assert!(why.starts_with(UNVERIFIED), "{why}");
+            assert!(why.contains("AvgDiskQueueLength"), "{why}");
+        }
     }
 
     /// 真的量一次这台电脑，只看读得出数来。
