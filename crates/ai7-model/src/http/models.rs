@@ -161,7 +161,11 @@ pub(super) async fn fetch(
         let page = page(&client, url, headers.clone()).await?;
         next = read_page(endpoint.format, &page, &mut models)?;
         if next.is_none() {
-            return Ok(models);
+            return if models.is_empty() {
+                Err(ListFailure::Unreadable)
+            } else {
+                Ok(models)
+            };
         }
     }
     Err(ListFailure::Unreadable)

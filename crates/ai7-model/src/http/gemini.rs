@@ -42,12 +42,22 @@ impl Reader {
         if candidate["index"].as_u64().is_some_and(|index| index != 0) {
             return Err(UnknownReason::Malformed);
         }
+        if !candidate.is_object()
+            || candidate
+                .get("content")
+                .is_some_and(|v| !v.is_null() && !v.is_object())
+        {
+            return Err(UnknownReason::Malformed);
+        }
         let parts = match &candidate["content"]["parts"] {
             Value::Null => &[][..],
             Value::Array(parts) => parts,
             _ => return Err(UnknownReason::Malformed),
         };
         for part in parts {
+            if !part.is_object() {
+                return Err(UnknownReason::Malformed);
+            }
             self.declined |= !part["functionCall"].is_null();
             let text = body_text(&part["text"])?;
             if part["thought"] == true {
@@ -80,6 +90,9 @@ impl Read for Reader {
             return Ok(false);
         }
         let chunk: Value = serde_json::from_str(data).map_err(|_| UnknownReason::Malformed)?;
+        if !chunk.is_object() || chunk.get("candidates").is_some_and(|v| !v.is_array()) {
+            return Err(UnknownReason::Malformed);
+        }
         if !chunk["error"].is_null() {
             return Err(UnknownReason::FailedMidway);
         }

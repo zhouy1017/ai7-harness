@@ -19,6 +19,54 @@ use crate::send::{
 
 mod providers;
 
+#[tokio::test]
+async fn malformed_envelopes_and_an_inconsistent_cutoff_are_unknown() {
+    let bad = responses("whole", "max_output_tokens")
+        .replace("\"text\":\"whole\"", "\"text\":\"different\"");
+    for (format, events) in [
+        (Format::Responses, bad),
+        (
+            Format::Gemini,
+            format!("data: []\n\n{}", gemini("x", "STOP")),
+        ),
+        (
+            Format::ChatCompletions,
+            format!(
+                "data: {{\"choices\":[{{\"delta\":42}}]}}\n\n{}",
+                chat("x", "stop")
+            ),
+        ),
+        (
+            Format::AnthropicMessages,
+            format!("data: null\n\n{}", anthropic("x", "end_turn")),
+        ),
+    ] {
+        assert_eq!(
+            why(&receive(format, stream(&events)).await),
+            UnknownReason::Malformed
+        );
+    }
+    let huge = error(429, "", &"x".repeat(ERROR_BODY_LIMIT + 1));
+    assert_eq!(
+        why(&receive(Format::ChatCompletions, huge).await),
+        UnknownReason::Malformed
+    );
+}
+
+#[test]
+fn opencode_reset_time_comes_from_the_refusal() {
+    let errors = &profile::find("opencode-go")
+        .unwrap()
+        .endpoint(Format::ChatCompletions)
+        .unwrap()
+        .errors;
+    let body=br#"{"error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded","resetsAt":"2026-09-01T00:00:00.000Z"}}"#;
+    assert_eq!(
+        refusal::classify(errors, 429, None, body, 1788220700),
+        window(Some(1788220800))
+    );
+}
+
 const KEY: &str = "sk-假的-不是真钥匙";
 const HEADER_KEY: &str = "sk-fake-for-test";
 const MANUSCRIPT: &str = "他把那封信压在镇纸底下，谁也没告诉。";
@@ -32,8 +80,15 @@ enum Then {
 }
 
 struct Server {
+    worker: tokio::task::JoinHandle<()>,
     address: String,
     requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
 }
 
 impl Server {
@@ -50,21 +105,29 @@ impl Server {
         let listener = TcpListener::from_std(listener).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
-        tokio::spawn(async move {
+        let worker = tokio::spawn(async move {
             let (mut replies, mut reply) = (replies.into_iter(), Vec::new());
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut stream).await;
                 seen.lock().unwrap().push(request);
                 reply = replies.next().unwrap_or(reply);
-                stream.write_all(&reply).await.unwrap();
+                if stream.write_all(&reply).await.is_err() {
+                    continue;
+                }
                 match then {
-                    Then::Close => stream.shutdown().await.unwrap(),
+                    Then::Close => {
+                        let _ = stream.shutdown().await;
+                    }
                     Then::Hang => std::future::pending().await,
                 }
             }
         });
-        Self { address, requests }
+        Self {
+            worker,
+            address,
+            requests,
+        }
     }
 
     fn requests(&self) -> Vec<String> {
@@ -117,7 +180,7 @@ fn error(status: u16, headers: &str, body: &str) -> String {
 fn request(format: Format, endpoint: &str) -> Request {
     Request {
         format,
-        endpoint: endpoint.to_owned(),
+        endpoint: ConfirmedAddress::confirm(endpoint.trim_end_matches("?alt=sse")).unwrap(),
         key: Secret(HEADER_KEY.into()),
         model: MODEL.into(),
         fixed: "找出错字。".into(),
@@ -138,7 +201,7 @@ async fn send(request: Request) -> Settled {
     let prepared = prepare(request).unwrap();
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    prepared.send(departure).await.settle().await.unwrap()
+    prepared.send_lab(departure).await.settle().await.unwrap()
 }
 
 async fn receive(format: Format, reply: impl Into<Vec<u8>>) -> Settled {
@@ -741,6 +804,18 @@ fn chat_refusals_follow_the_documented_codes() {
             body("slow_down", "rate_limit_error"),
             limited(None),
         ),
+        (
+            429,
+            None,
+            body("rate_limit_exceeded", "requests"),
+            other(429),
+        ),
+        (
+            429,
+            None,
+            body("billing_not_active", "x"),
+            Refusal::BalanceExhausted,
+        ),
         // 等得太久，不算短时限流。
         (
             429,
@@ -996,7 +1071,7 @@ async fn nothing_leaves_before_the_step_is_saved() {
             let prepared = prepare(request(Format::ChatCompletions, &server.address)).unwrap();
             let registered = register(&ledger, attempt("p1", 1)).await?;
             let departure = registered.depart().await.map_err(|(error, _)| error)?;
-            prepared.send(departure).await;
+            prepared.send_lab(departure).await;
             Ok(())
         }
         .await;
@@ -1024,7 +1099,7 @@ async fn cancelling_midway_leaves_it_maybe_sent() {
         }
     };
     tokio::select! {
-        _ = prepared.send(departure) => panic!("不该有结果"),
+        _ = prepared.send_lab(departure) => panic!("不该有结果"),
         () = arrived => {}
     }
     assert_eq!(ledger.stage(&key), Some(Stage::MaybeSent));
@@ -1070,7 +1145,10 @@ async fn requests_match_each_format() {
             }
             Format::Gemini => {
                 assert!(head.contains(&format!("x-goog-api-key: {HEADER_KEY}")));
-                assert!(head.starts_with("POST /v1?alt=sse "), "{head}");
+                assert!(
+                    head.starts_with("POST /v1/v1beta/models/m-1:streamGenerateContent?alt=sse "),
+                    "{head}"
+                );
                 assert_eq!(body["systemInstruction"]["parts"][0]["text"], "找出错字。");
                 assert_eq!(body["contents"][0]["parts"][0]["text"], MANUSCRIPT);
                 assert_eq!(body["generationConfig"]["maxOutputTokens"], 100);
@@ -1096,7 +1174,7 @@ fn unsafe_addresses_and_keys_are_stopped_before_sending() {
         // 账号写在地址里会变成另一个密钥头。
         "https://user:pw@example.com/v1",
     ] {
-        assert_eq!(refused(endpoint, HEADER_KEY), NotSendable::BadAddress);
+        assert_eq!(ConfirmedAddress::confirm(endpoint), Err(AddressError::Bad));
     }
     let broken = refused("https://example.com/v1", "sk\nx: y");
     assert_eq!(broken, NotSendable::BadKey);
@@ -1187,7 +1265,11 @@ fn only_openai_itself_gets_the_new_name_for_the_output_limit() {
         // 域名里带这几个字的别家不算。
         ("https://notopenai.com/v1/chat/completions", "max_tokens"),
     ] {
-        let prepared = prepare(request(Format::ChatCompletions, endpoint)).unwrap();
+        let prepared = prepare(request(
+            Format::ChatCompletions,
+            endpoint.strip_suffix("/chat/completions").unwrap(),
+        ))
+        .unwrap();
         let body: Value = serde_json::from_str(sent_body(&prepared)).unwrap();
         let sent: Vec<_> = ["max_tokens", "max_completion_tokens"]
             .into_iter()
@@ -1336,7 +1418,7 @@ async fn deliver(prepared: Prepared) -> (Settled, Noted) {
     let ledger = FakeLedger::new("p1");
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    let (arrived, noted) = prepared.send_noting(departure).await;
+    let (arrived, noted) = prepared.send_lab_noting(departure).await;
     (arrived.settle().await.unwrap(), noted)
 }
 
@@ -1488,5 +1570,40 @@ fn a_confirmed_address_is_used_only_while_it_stays_the_same() {
             Err(AddressError::Bad),
             "{model}"
         );
+    }
+}
+#[tokio::test]
+async fn gateway_without_numeric_retry_seconds_is_never_retried_blindly() {
+    let body = r#"{"error":{"code":"rate_limit_exceeded"}}"#;
+    for header in ["", "retry-after: Sun, 06 Nov 2095 08:49:37 GMT\r\n"] {
+        let settled = receive(Format::ChatCompletions, error(429, header, body)).await;
+        assert_eq!(settled.outcome, Outcome::Refused(other(429)));
+    }
+    let settled = receive(
+        Format::ChatCompletions,
+        error(429, "retry-after-ms: 1250\r\nretry-after: 40\r\n", body),
+    )
+    .await;
+    assert_eq!(settled.outcome, Outcome::Refused(limited(Some(2))));
+}
+
+#[tokio::test]
+async fn nullable_stream_parts_are_absent() {
+    for (format, events) in [
+        (
+            Format::ChatCompletions,
+            chat("ok", "stop").replace(r#""delta":{"content":""}"#, r#""delta":null"#),
+        ),
+        (
+            Format::Gemini,
+            gemini("ok", "STOP").replace(
+                r#""content":{"parts":[{"text":""}],"role":"model"}"#,
+                r#""content":null"#,
+            ),
+        ),
+    ] {
+        assert!(events.contains(":null,\"finish"));
+        let settled = receive(format, stream(&events)).await;
+        assert_eq!(settled.outcome, Outcome::Completed(answer("ok")));
     }
 }

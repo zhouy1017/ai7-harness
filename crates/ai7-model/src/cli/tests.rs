@@ -118,7 +118,7 @@ async fn run(request: Request) -> Settled {
     let prepared = prepare(request).unwrap();
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    prepared.run(departure).await.settle().await.unwrap()
+    prepared.run_lab(departure).await.settle().await.unwrap()
 }
 
 /// 登记、放行、跑完，连它自己做了什么一起交回。
@@ -126,7 +126,7 @@ async fn depart(prepared: Prepared) -> (Settled, Behaviour) {
     let ledger = FakeLedger::new("p1");
     let registered = register(&ledger, attempt("p1", 1)).await.unwrap();
     let departure = registered.depart().await.unwrap();
-    let (arrived, behaviour) = prepared.run_and_watch(departure).await;
+    let (arrived, behaviour) = prepared.run_lab_and_watch(departure).await;
     (arrived.settle().await.unwrap(), behaviour)
 }
 
@@ -453,7 +453,7 @@ async fn no_client_starts_before_the_step_is_saved() {
             let prepared = prepare(fake.request()).unwrap();
             let registered = register(&ledger, attempt("p1", 1)).await?;
             let departure = registered.depart().await.map_err(|(error, _)| error)?;
-            prepared.run(departure).await;
+            prepared.run_lab(departure).await;
             Ok(())
         }
         .await;
@@ -478,7 +478,7 @@ async fn cancelling_midway_leaves_it_maybe_sent() {
         }
     };
     tokio::select! {
-        _ = prepared.run(departure) => panic!("不该有结果"),
+        _ = prepared.run_lab(departure) => panic!("不该有结果"),
         () = started => {}
     }
     assert_eq!(ledger.stage(&key), Some(Stage::MaybeSent));

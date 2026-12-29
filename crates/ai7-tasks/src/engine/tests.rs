@@ -244,6 +244,8 @@ fn a_used_up_window_holds_the_lane_until_it_resets() {
         gate.acquire(&lane, reset - secs(1)).unwrap_err(),
         Blocked::Cooling { until: reset }
     );
+    assert_eq!(room(&gate, &lane, reset), 1);
+    once(&gate, &lane, &done(), reset);
     assert_eq!(room(&gate, &lane, reset), 2);
 }
 
@@ -270,6 +272,8 @@ fn what_only_the_editor_can_fix_stops_the_lane_at_once() {
             "{outcome:?}"
         );
         gate.resume(&lane);
+        assert_eq!(room(&gate, &lane, NOW), 1);
+        once(&gate, &lane, &done(), NOW);
         assert_eq!(room(&gate, &lane, NOW), 2);
     }
 }
@@ -349,7 +353,14 @@ fn an_overloaded_or_throttled_reply_lowers_the_limit() {
         let gate = Gate::new();
         let lane = direct("a");
         once(&gate, &lane, &status(code), NOW);
-        assert_eq!(room(&gate, &lane, NOW), 1, "{code}");
+        let at = if code == 429 {
+            let until = cooling(&gate, &lane, NOW).unwrap();
+            assert!((NOW + secs(2)..=NOW + secs(16)).contains(&until));
+            until
+        } else {
+            NOW
+        };
+        assert_eq!(room(&gate, &lane, at), 1, "{code}");
     }
     let gate = Gate::new();
     once(&gate, &direct("a"), &status(500), NOW);
@@ -405,4 +416,79 @@ fn a_client_login_runs_one_at_a_time_across_models() {
         once(&gate, &claude("one", "m"), &done(), NOW);
     }
     assert_eq!(room(&gate, &claude("one", "m"), NOW), 1);
+}
+#[test]
+fn unknown_429_cools_everyone_and_never_retries() {
+    let gate = Gate::new();
+    let lane = direct("a");
+    let a = gate.acquire(&lane, NOW).unwrap();
+    let b = gate.acquire(&lane, NOW).unwrap();
+    assert_eq!(
+        a.settle_noted(&attempt(1), &status(429), NOW, Some(90)),
+        Next::Never
+    );
+    assert_eq!(
+        b.settle_noted(&attempt(1), &status(429), NOW, Some(5)),
+        Next::Never
+    );
+    assert!(cooling(&gate, &lane, NOW).unwrap() >= NOW + secs(90));
+    gate.resume(&lane);
+    assert_eq!(cooling(&gate, &lane, NOW), None);
+    assert_eq!(room(&gate, &lane, NOW), 1);
+    once(&gate, &lane, &done(), NOW);
+    assert_eq!(room(&gate, &lane, NOW), 2);
+}
+
+#[test]
+fn a_wait_over_31_days_on_an_unknown_429_uses_default_backoff() {
+    let gate = Gate::new();
+    let lane = direct("a");
+    gate.acquire(&lane, NOW)
+        .unwrap()
+        .settle_noted(&attempt(1), &status(429), NOW, Some(u64::MAX));
+    let until = cooling(&gate, &lane, NOW).unwrap();
+    assert!((NOW + secs(2)..=NOW + secs(16)).contains(&until));
+}
+#[test]
+fn slow_timeouts_and_overloads_open_the_breaker() {
+    for reason in [
+        UnknownReason::TotalTimeout,
+        UnknownReason::SilenceTimeout,
+        UnknownReason::FirstByteTimeout,
+        UnknownReason::OtherRefusal { status: Some(503) },
+        UnknownReason::OtherRefusal { status: Some(529) },
+    ] {
+        let gate = Gate::new();
+        let lane = direct("a");
+        let gap = if matches!(reason, UnknownReason::OtherRefusal { .. }) {
+            10
+        } else {
+            610
+        };
+        for i in 0..3 {
+            once(&gate, &lane, &unknown(reason), NOW + secs(i * gap));
+        }
+        let at = NOW + secs(2 * gap);
+        assert_eq!(cooling(&gate, &lane, at), Some(at + secs(30)));
+        assert_eq!(cooling(&gate, &lane, at - secs(100)), Some(at - secs(70)));
+    }
+}
+
+#[test]
+fn a_reset_more_than_thirty_one_days_away_needs_the_editor() {
+    let lane = direct("a");
+    let gate = Gate::new();
+    let reset = NOW + secs(31 * 86400 + 1);
+    assert_eq!(
+        once(
+            &gate,
+            &lane,
+            &Outcome::Refused(Refusal::WindowExhausted {
+                resets_at: Some(reset.as_secs())
+            }),
+            NOW
+        ),
+        Next::WaitForEditor
+    );
+    assert_eq!(gate.acquire(&lane, reset).unwrap_err(), Blocked::Halted);
 }
