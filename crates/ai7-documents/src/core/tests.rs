@@ -2901,6 +2901,24 @@ fn fourth_author_no_numeric_scores() {
             )
         };
         for line in [
+            "写得十分生动。",
+            "处理得十分好。",
+            "把握得十分到位。",
+            "显得十分单薄。",
+            "给十分重要的提示。",
+            "写得万分动人。",
+        ] {
+            let doc = prepared(&[("a", line)]);
+            assert!(
+                !super::publication::author_scores(&doc, &[], &mut vec![]),
+                "{line}"
+            );
+        }
+        let score = prepared(&[("a", "这一项得十分。")]);
+        assert!(
+            matches!(run(w,&score)?,super::Published::RewriteNeeded(n) if n.iter().any(|n|n.sentence=="这一项得十分。" && n.reason.contains("得十分")))
+        );
+        for line in [
             "总分：81。",
             "得分八十分。",
             "评分为 89.5。",

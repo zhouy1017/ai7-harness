@@ -353,7 +353,7 @@ fn number(c: char) -> bool {
     digit(c) || "零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰".contains(c)
 }
 
-fn score_number(tail: &str) -> Option<(bool, &str)> {
+fn score_number(tail: &str) -> Option<(&str, &str)> {
     let tail = tail.trim_start_matches([
         ':', '：', '为', '是', '约', '达', '到', '在', '=', '给', '了', '有', '共', '“', '「', '‘',
         '"',
@@ -371,7 +371,7 @@ fn score_number(tail: &str) -> Option<(bool, &str)> {
         return None;
     }
     Some((
-        tail.starts_with(digit),
+        &tail[..tail.len() - rest.len()],
         rest.trim_start_matches(['”', '」', '’', '"']),
     ))
 }
@@ -382,45 +382,59 @@ fn at_end(rest: &str) -> bool {
 }
 
 fn has_score(line: &str, names: &[&str]) -> bool {
+    score_phrase(line, names).is_some()
+}
+
+fn score_phrase(line: &str, names: &[&str]) -> Option<String> {
     let compact = line.split_whitespace().collect::<String>();
-    let follows = |label: &str, accept: fn(bool, &str) -> bool| {
-        compact.match_indices(label).any(|(i, _)| {
-            score_number(&compact[i + label.len()..])
-                .is_some_and(|(arabic, rest)| accept(arabic, rest))
+    let follows = |label: &str, accept: fn(&str, &str) -> bool| {
+        compact.match_indices(label).find_map(|(i, _)| {
+            let (value, rest) = score_number(&compact[i + label.len()..])?;
+            if !accept(value, rest) {
+                return None;
+            }
+            let after = rest.strip_prefix('分').unwrap_or(rest);
+            Some(compact[i..compact.len() - after.len()].to_owned())
         })
     };
-    if ["总分", "得分", "评分", "打分", "分数"]
-        .iter()
-        .any(|label| {
-            follows(label, |arabic, rest| {
-                arabic || rest.starts_with('分') || at_end(rest)
-            })
-        })
-        || ["得", "给", "打", "扣"]
-            .iter()
-            .any(|verb| follows(verb, |_, rest| rest.starts_with('分')))
-    {
-        return true;
+    for label in ["总分", "得分", "评分", "打分", "分数"] {
+        if let Some(found) = follows(label, |value, rest| {
+            value.starts_with(digit) || rest.starts_with('分') || at_end(rest)
+        }) {
+            return Some(found);
+        }
+    }
+    for verb in ["得", "给", "打", "扣"] {
+        if let Some(found) = follows(verb, |value, rest| {
+            rest.strip_prefix('分')
+                .is_some_and(|after| !matches!(value, "十" | "万") || at_end(after))
+        }) {
+            return Some(found);
+        }
     }
     for (i, mark) in compact.match_indices(['/', '／']) {
         let denominator = &compact[i + mark.len()..];
         if compact[..i].ends_with(number)
-            && ["100", "10", "１００", "１０"].iter().any(|d| {
+            && let Some(after) = ["100", "10", "１００", "１０"].iter().find_map(|d| {
                 denominator
                     .strip_prefix(d)
-                    .is_some_and(|rest| !rest.starts_with(number))
+                    .filter(|rest| !rest.starts_with(number))
             })
         {
-            return true;
+            let before = compact[..i].trim_end_matches(number);
+            let before = before
+                .strip_suffix(['.', '．', '点'])
+                .filter(|s| s.ends_with(number))
+                .map_or(before, |s| s.trim_end_matches(number));
+            return Some(compact[before.len()..compact.len() - after.len()].to_owned());
         }
     }
     // 复合项也可能只写其中一个名称，例如“文学品质与作者声音”中的“文学品质”。
     names
         .iter()
         .flat_map(|name| std::iter::once(*name).chain(name.split(['与', '、'])))
-        .any(|name| {
-            !name.is_empty() && follows(name, |_, rest| rest.strip_prefix('分').is_some_and(at_end))
-        })
+        .filter(|name| !name.is_empty())
+        .find_map(|name| follows(name, |_, rest| rest.strip_prefix('分').is_some_and(at_end)))
 }
 
 pub(super) fn author_scores(
@@ -449,10 +463,14 @@ pub(super) fn author_scores(
                 let Ok(line) = sentence.slice(text) else {
                     continue;
                 };
-                if !has_score(sentence.slice(&own).unwrap_or(line), names) {
+                let Some(phrase) = score_phrase(sentence.slice(&own).unwrap_or(line), names) else {
                     continue;
-                }
-                notices.push(Notice::new(key, line, "给作者的稿件不写分数，请核对这一句"));
+                };
+                notices.push(Notice::new(
+                    key,
+                    line,
+                    &format!("给作者的稿件不写分数，“{phrase}”被当成了分数，请核对"),
+                ));
                 retry |= !editor;
             }
         };
