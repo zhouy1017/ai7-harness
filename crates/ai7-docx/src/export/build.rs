@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
     Built, ExportFailed, Failed, Lost, Request,
-    check::{self, Origins, Stream},
+    check::{self, Join, Origins, Stream},
     claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     import::{self, Preview},
-    model::{Document, PARSER, RevisionKind, View},
+    model::{Document, PARSER, Part, RevisionKind, View},
 };
 
 /// 一个原件段落在部件的树里哪儿。
@@ -172,9 +172,10 @@ fn build_with(
         true => read(View::Original, &|at| book.breaks(at), true)?,
         false => before,
     };
-    // 作者的修订整个收拾掉的，写出去就没有他删掉的段落标记、移走的字了。转成标记收的，移动的两头写出去是
+    // 作者的修订整个收拾掉的，写出去就没有他删掉的、新敲的段落标记和移走的字了。转成标记收的，移动的两头写出去是
     // 一删一插，各是各的。
-    let mut torn = doc.paragraphs.iter().map(|one| one.mark.deleted);
+    let marks = doc.paragraphs.iter().map(|one| one.mark);
+    let mut torn = marks.map(|one| one.deleted.or(one.inserted));
     let mut moves = doc.revisions.iter().map(|one| one.kind);
     let moves = !book.marked && moves.any(|one| one == RevisionKind::Move);
     let torn = book.strip.is_none() && (moves || torn.any(|one| one.is_some()));
@@ -204,13 +205,24 @@ fn build_with(
         book.renew(renewed);
         (marks, leaves, regions) = arrange(&book, original, &settled)?;
     }
+    if marks.strayed() {
+        claimed(&book, &leaves, &marks, &mut regions);
+        marks.trace(&book, &leaves, &regions);
+        // 建议换上的字也来认以后，认准了的不改；那时才认出来的，说不上是搬来的。
+        for item in regions.iter_mut().flat_map(|region| &mut region.items) {
+            if matches!(item.what, What::New(_)) && (item.chance || item.from.is_none()) {
+                (item.from, item.look, item.chance) = (None, None, true);
+            }
+        }
+    }
     marks.write(&book, &leaves, &mut regions)?;
-    let live = |paragraph: usize, revision: usize| {
-        let units = &book.units;
-        let unit = units.partition_point(|one| one.paragraphs.end <= paragraph);
-        marks.live.contains_key(&(unit, revision))
-    };
-    claim(&book, &leaves, &live, &mut regions);
+    claimed(&book, &leaves, &marks, &mut regions);
+    // 退回作者新敲的回车会露的：我们重写的几段都补上了；照抄的几段原件自己就这样，另外说一声。
+    let mut touched: HashSet<usize> = HashSet::new();
+    touched.extend(regions.iter().flat_map(|one| one.units.clone()));
+    let joins = accepted.iter().filter(|_| torn).flat_map(|one| &one.joins);
+    let joins = joins.filter(|one| !touched.contains(&unit_with(&book, one.paragraph)));
+    let joins: Vec<&Join> = joins.collect();
     let origins = accepted.as_ref().filter(|_| !book.marked);
     let origins = origins_of(&book, origins.unwrap_or(&before), &regions, &leaves);
     go_on(cancelled)?;
@@ -260,6 +272,7 @@ fn build_with(
     let look = (&*elements, preview.sight());
     let ids = (Ids::after(texts.parts.iter().flatten()), copies);
     let mut writer = Writer::new(&book, &leaves, &marks, &sources, look, how, ids);
+    writer.survey(&regions);
     writer.sent = sent;
     let mut notes = vec![String::new(); book.renewed.len()];
     let mut rewritten: HashMap<usize, String> = HashMap::new();
@@ -385,7 +398,15 @@ fn build_with(
         marks.lost.extend(loose.lost);
         told = accepted.as_ref();
     }
-    let digests = verify(&bytes, &book, &marks, (&before, &origins), (nested, told))?;
+    let taken = accepted.as_ref().map(|one| taken(&book, one, &joins));
+    marks.lost.extend(taken.into_iter().flatten());
+    let digests = verify(
+        &bytes,
+        &book,
+        &marks,
+        (&before, &origins),
+        (nested, (told, &joins)),
+    )?;
     go_on(cancelled)?;
 
     let mut ledger = std::mem::take(&mut marks.ledger);
@@ -431,6 +452,15 @@ fn arrange<'a, 'x>(
     Ok((marks, leaves, regions))
 }
 
+/// 新写的字是从哪里搬来的，认出来记上。
+fn claimed(book: &Book<'_>, leaves: &Leaves<'_>, marks: &Marks<'_>, regions: &mut [Region]) {
+    let live = |paragraph: usize, revision: usize| {
+        let unit = unit_with(book, paragraph);
+        marks.live.contains_key(&(unit, revision))
+    };
+    claim(book, leaves, &live, regions);
+}
+
 /// 现稿的每个字是原件的哪一个。`stream` 是原件照稿件的那种读法。
 fn origins_of<'s>(
     book: &Book<'_>,
@@ -455,6 +485,7 @@ fn origins_of<'s>(
         stream,
         letters: Vec::new(),
         stays: Vec::new(),
+        chance: Vec::new(),
         added: HashMap::new(),
     };
     for (one, laid) in paragraphs {
@@ -465,6 +496,7 @@ fn origins_of<'s>(
         let letters = (0..count).map(|at| from.map(|from| from + at)).collect();
         origins.letters.push(letters);
         origins.stays.push(vec![laid.is_some(); count]);
+        origins.chance.push(vec![false; count]);
     }
     for item in regions.iter().flat_map(|region| &region.items) {
         // 认出了是从哪里搬来的新字也算。
@@ -479,6 +511,7 @@ fn origins_of<'s>(
             // 切成两段的中间那个软回车不在哪一段里。
             if let Some(one) = origins.letters[current].get_mut(at) {
                 *one = Some(nth[tok as usize]);
+                origins.chance[current][at] = item.chance;
                 origins.stays[current][at] =
                     matches!(item.what, What::Orig(_)) && item.ed == Ed::Kept && item.sg.is_none();
             }
@@ -494,19 +527,30 @@ fn origins_of<'s>(
     origins
 }
 
+/// 原件的哪一段。脚注、尾注里的段落另外数，不说清楚会当成正文的。
+fn numbered(book: &Book<'_>, paragraph: usize) -> String {
+    let one = &book.doc.paragraphs[paragraph];
+    let part = match one.part {
+        Part::Body => "",
+        Part::Footnote => "脚注里",
+        Part::Endnote => "尾注里",
+    };
+    format!("原件{part}第 {} 段", one.number + 1)
+}
+
 /// 在算不准的表格里动过、写成了藏着的字，说给编辑听。不摘那几个字。
 fn doubtful(book: &Book<'_>, (paragraph, count): (usize, usize)) -> Lost {
     Lost {
         author: String::new(),
         body: format!(
-            "原件第 {} 段在表格里，表格的样式只让其中几行、几列的字藏着：这里动过的 {count} 个字原来藏不藏\
+            "{}在表格里，表格的样式只让其中几行、几列的字藏着：这里动过的 {count} 个字原来藏不藏\
              说不准，已经都写成藏着。交出去以前请对着原件看一眼。",
-            book.doc.paragraphs[paragraph].number + 1
+            numbered(book, paragraph)
         ),
     }
 }
 
-/// 作者自己删了段落标记、前后两段样式又不同：接受以后并到后面去，有的字就变了样子。
+/// 作者自己删了段落标记、前后两段样式又不同：接受以后并到后面去，有的字就变了样子。他新敲的回车，退回以后也是。
 struct Loose {
     /// 在原件的哪几段。
     paragraphs: Vec<usize>,
@@ -515,6 +559,50 @@ struct Loose {
     /// 退回移动会露的字在原件的哪几段；藏着的字从哪一段移到哪一段，见 [`Stream::sent`]。
     back: HashSet<usize>,
     sent: Vec<(usize, usize)>,
+    /// 段落标记也许会没有、又有藏着的字的几段。
+    held: BTreeSet<usize>,
+    /// 退回移动、再退回新敲的回车才露的字，两头各在哪一段：有一头重写了，另一头也要写明白。
+    ties: BTreeSet<(usize, usize)>,
+}
+
+/// 几个藏着的字会露出来，几个说不定会。
+fn shows(count: &[usize; 2]) -> String {
+    let all = count.iter().zip(["就会露出来", "说不定会露出来"]);
+    let all = all.filter(|one| *one.0 > 0);
+    let all = all.map(|(count, how)| format!("原来藏着的 {count} 个字{how}"));
+    all.collect::<Vec<_>>().join("，")
+}
+
+/// 说一处段落标记在哪里。`after` 是它后面看得见的头几个字。
+fn place(book: &Book<'_>, paragraph: usize, after: &str) -> String {
+    match after.is_empty() {
+        true => format!("{}末尾", numbered(book, paragraph)),
+        false => format!("“{after}”前面"),
+    }
+}
+
+/// 作者新敲的回车退回以后会露的，一处一处怎么说。`joins` 是照抄的那几段里的。
+fn taken(book: &Book<'_>, accepted: &Stream, joins: &[&Join]) -> Vec<Lost> {
+    let all = accepted.taken(joins.iter().copied()).into_iter();
+    let all = all.map(|one| {
+        let how = [
+            "退回这个回车以后，",
+            "连着前后别的段落标记一起处置以后，",
+            "前面还有另外删掉的字：先退回那处删除，再退回这个回车以后，",
+            "前面还有移走的字：退回那处移动，再退回这个回车以后，",
+        ];
+        let said = how.iter().zip(&one.counts).map(|(how, count)| (how, shows(count)));
+        let said = said.filter(|one| !one.1.is_empty());
+        let said: String = said.map(|(how, count)| format!("{how}{count}。")).collect();
+        let place = place(book, one.paragraph, &one.after);
+        Lost {
+            author: String::new(),
+            body: format!(
+                "{place}有一处作者新敲的回车：{said}这一处照原件没有改，交出去以前请在 Word 里核对。"
+            ),
+        }
+    });
+    all.collect()
 }
 
 impl Loose {
@@ -522,20 +610,13 @@ impl Loose {
     fn find(book: &Book<'_>, accepted: &Stream) -> Self {
         let turns = accepted.turns();
         let paragraphs = turns.iter().map(|one| one.paragraph).collect();
-        let shows = |count: &[usize; 2]| {
-            let all = count.iter().zip(["就会露出来", "说不定会露出来"]);
-            let all = all.filter(|one| *one.0 > 0);
-            let all = all.map(|(count, how)| format!("原来藏着的 {count} 个字{how}"));
-            all.collect::<Vec<_>>().join("，")
-        };
         let rest = "这一份照原件没有改，交出去以前请看一眼。";
         let lost = turns.into_iter().flat_map(|one| {
-            let number = book.doc.paragraphs[one.paragraph].number + 1;
+            let number = numbered(book, one.paragraph);
             // 不管段落标记，退回移动就露的。
             let back = shows(&one.back);
-            let back = (!back.is_empty()).then(|| {
-                format!("原件第 {number} 段有一处移走的字：退回这处移动以后，{back}。{rest}")
-            });
+            let back = (!back.is_empty())
+                .then(|| format!("{number}有一处移走的字：退回这处移动以后，{back}。{rest}"));
             let how = [
                 ("原来藏着的", "会露出来"),
                 ("原来看得见的", "会看不见"),
@@ -548,10 +629,7 @@ impl Loose {
                 .map(|(count, (which, how))| format!("{which} {count} 个字{how}"))
                 .map(|one| one.trim_start().to_string())
                 .collect();
-            let place = match one.after.is_empty() {
-                true => format!("原件第 {number} 段末尾"),
-                false => format!("“{}”前面", one.after),
-            };
+            let place = place(book, one.paragraph, &one.after);
             let mut said = String::new();
             if !turns.is_empty() {
                 said = format!("接受这处修订以后，{}。", turns.join("，"));
@@ -577,6 +655,8 @@ impl Loose {
             paragraphs,
             lost: lost.collect(),
             back: accepted.shifts.iter().map(|one| one.paragraph).collect(),
+            held: accepted.held.clone(),
+            ties: accepted.ties.clone(),
             sent: match book.marked {
                 true => Vec::new(),
                 false => accepted.sent.iter().copied().collect(),
@@ -604,11 +684,50 @@ impl Loose {
                 out.extend((!unit.laids.is_empty()).then_some(at));
             }
         }
+        // 后面改过的那一段也许换了层级，也许中间多了一段：前面靠段落样式藏着的字，段落标记没了并过去就露。那几段
+        // 也重写。
+        let fresh = regions.iter().filter_map(|one| match one.place {
+            Place::Before { paragraph, .. } => paragraph.checked_sub(1),
+            Place::After { paragraph, .. } => Some(paragraph),
+            _ => None,
+        });
+        let fresh: HashSet<usize> = fresh.collect();
+        // 转成标记收的，写文件时移动整个写成一删一插，没有不动的那一头。
+        let ties = self.ties.iter().filter(|_| book.marked);
+        out.extend(
+            ties.flat_map(|one| [one.0, one.1])
+                .map(|at| unit_with(book, at)),
+        );
+        // 上面定了要补写的几段，写出去和原件不一样了，挨着它们的也照改过的算。
+        out.iter().for_each(|&at| touched[at] = true);
+        let mut near = vec![false; paragraphs.len() + 1];
+        for (at, one) in paragraphs.iter().enumerate().rev() {
+            let next = paragraphs.get(at + 1).filter(|next| {
+                (one.part, &one.note, one.cell) == (next.part, &next.note, next.cell)
+            });
+            let changed = next.is_some() && (near[at + 1] || touched[unit_with(book, at + 1)]);
+            let open = one.mark.deleted.is_some() || one.mark.inserted.is_some();
+            near[at] = open && (changed || fresh.contains(&at));
+        }
+        // 中间几段也重写，新加的几段才和它们排在一处，看得见后面都是什么样子。
+        let mut joins = false;
+        for (at, near) in near.into_iter().enumerate() {
+            joins = near && (joins || self.held.contains(&at));
+            out.extend(joins.then(|| unit_with(book, at)));
+        }
         out.iter().for_each(|&at| touched[at] = true);
         let mut sent = BTreeSet::new();
         // 移到的那一段也重写了，从那一段又移走的字跟着要看。
         loop {
-            let count = sent.len();
+            let count = (sent.len(), out.len());
+            // 退回移动、再退回新敲的回车才露的，动了一头就两头都写明白。
+            for &(from, to) in &self.ties {
+                let both = [from, to].map(|one| unit_with(book, one));
+                if both.iter().any(|&at| touched[at]) {
+                    both.iter().for_each(|&at| touched[at] = true);
+                    out.extend(both);
+                }
+            }
             for &(from, to) in &self.sent {
                 let to_unit = unit_with(book, to);
                 let mut rewritten = [unit_with(book, from), to_unit].into_iter();
@@ -618,7 +737,7 @@ impl Loose {
                     sent.insert(to);
                 }
             }
-            if sent.len() == count {
+            if (sent.len(), out.len()) == count {
                 return (out, sent);
             }
         }
@@ -947,7 +1066,7 @@ fn verify(
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: (&Stream, &Origins<'_>),
-    (was_nested, told): (bool, Option<&Stream>),
+    (was_nested, told): (bool, (Option<&Stream>, &[&Join])),
 ) -> Result<HashMap<String, Vec<u8>>, Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
@@ -1745,6 +1864,175 @@ mod tests {
                     |bytes: Vec<u8>| tampered_in(&bytes, "word/comments.xml", &shown, &hidden);
                 let failed = build_with(&request, &|| false, broken).map(|one| one.number);
                 assert!(matches!(failed, Err(Failed::Refused { .. })), "{failed:?}");
+            }
+        }
+    }
+
+    /// 圈着哪几个字，说得准的都要核：起止写在段落之间的、跨段的、从本段开头圈起的，少圈一截、多圈一截、丢了一
+    /// 头都不交；只有一个引用点的，挪到别的字旁边也不交。稿子一字没动、改过字、并过段的都一样。
+    #[test]
+    fn a_circle_that_slid_off_its_words_is_never_handed_over() {
+        let p = |inner: &str| format!("<w:p>{inner}</w:p>");
+        let (front, back) = (word("", "前面"), word("", "后面。"));
+        let two = |one: &str, two: &str| (word("", one), word("", two));
+        let ((a, b), (c, d)) = (two("甲", "乙"), two("丙", "丁"));
+        // 原件的几段；改坏时换掉的一截、换成什么。
+        let cases = [
+            // 段落之间：少了终点、终点提前一段、起点提前一段、起点推后一段。
+            (
+                format!(
+                    "{}{START}{}{}{END}{}",
+                    p(&front),
+                    p(&(a.clone() + &b)),
+                    p(&(c.clone() + &d)),
+                    p(&format!("{POINT}{back}"))
+                ),
+                vec![
+                    (END.to_string(), String::new()),
+                    (
+                        format!("{}{END}", p(&(c.clone() + &d))),
+                        format!("{END}{}", p(&(c.clone() + &d))),
+                    ),
+                    (
+                        format!("{}{START}", p(&front)),
+                        format!("{START}{}", p(&front)),
+                    ),
+                    (
+                        format!("{START}{}", p(&(a.clone() + &b))),
+                        format!("{}{START}", p(&(a.clone() + &b))),
+                    ),
+                ],
+            ),
+            // 跨两段：起点移过头一段末尾的两个字，终点移到后一段的开头。
+            (
+                p(&format!("{front}{START}{a}{b}")) + &p(&format!("{c}{d}{END}{POINT}{back}")),
+                vec![
+                    (format!("{START}{a}{b}"), format!("{a}{b}{START}")),
+                    (format!("{c}{d}{END}"), format!("{END}{c}{d}")),
+                    (format!("{front}{START}"), format!("{START}{front}")),
+                ],
+            ),
+            // 从本段开头圈起：末一个字挤出去了，后面的圈进来了。
+            (
+                p(&format!("{START}{a}{b}{c}{d}{END}{POINT}{back}")),
+                vec![
+                    (format!("{d}{END}"), format!("{END}{d}")),
+                    (format!("{END}{POINT}{back}"), format!("{back}{END}{POINT}")),
+                ],
+            ),
+            // 只有一个引用点：挪到了别的字旁边。
+            (
+                p(&format!("{front}{a}{POINT}{b}{c}{d}")),
+                vec![
+                    (format!("{POINT}{b}"), format!("{b}{POINT}")),
+                    (format!("{a}{POINT}"), format!("{POINT}{a}")),
+                ],
+            ),
+        ];
+        for (body, wrong) in cases {
+            let body = body + &p(&word("", "末段。"));
+            // 一字没动；改了末段，别的照抄。
+            for edited in [false, true] {
+                let mut book = open_with(remarked(&body), IntoText);
+                if edited {
+                    let last = book.paragraphs.last_mut().unwrap();
+                    last.text = "末段改过。".into();
+                }
+                let request = book.request(SHOWN);
+                let fine = build(&request, &|| false).map(|one| one.number);
+                assert!(fine.is_ok(), "{fine:?} {body}");
+                for (old, new) in &wrong {
+                    let one = blocked(book.broken(SHOWN, |_| (old.clone(), new.clone())));
+                    assert_eq!(one.why, BlockedWhy::Comments, "{edited} {old} {new}");
+                }
+            }
+        }
+        // 圈着的字没有动，前面紧挨着新添了一段：新添的字也不能圈进来。
+        let body = p(&format!("{START}{a}{b}{END}{POINT}{back}"));
+        let mut book = open_with(remarked(&body), IntoText);
+        let new = Paragraph {
+            id: ParagraphId::random(),
+            text: "新段。".into(),
+            ..book.paragraphs[0].clone()
+        };
+        book.paragraphs.insert(0, new);
+        let clean = build(&book.request(PLAIN), &|| false).unwrap();
+        let body = body_of(&clean.bytes);
+        let (from, to) = (body.find("<w:r>").unwrap(), body.find(START).unwrap());
+        let ahead = body[from..to].to_string();
+        assert!(ahead.contains("新段。"), "{ahead}");
+        let failed = book.broken(PLAIN, |_| {
+            (format!("{ahead}{START}"), format!("{START}{ahead}"))
+        });
+        assert_eq!(blocked(failed).why, BlockedWhy::Comments);
+        // 圈着的两段并成一段，起止跟着字写进段里：少圈一个字、多圈一截都不交。
+        let body = format!(
+            "{}{START}{}{}{END}{}",
+            p(&front),
+            p(&(a.clone() + &b)),
+            p(&(c + &d)),
+            p(&format!("{POINT}{back}"))
+        );
+        let mut book = open_with(remarked(&body), IntoText);
+        let rear = book.paragraphs.remove(2);
+        book.paragraphs[1].text += &rear.text;
+        let clean = build(&book.request(PLAIN), &|| false).unwrap();
+        let body = body_of(&clean.bytes);
+        let (from, to) = (body.find(START).unwrap(), body.find(END).unwrap());
+        let held = &body[from + START.len()..to];
+        assert!(held.contains(&a) && held.contains(&d), "{held}");
+        for (old, new) in [
+            (format!("{START}{held}{END}"), format!("{START}{END}{held}")),
+            (format!("{START}{held}{END}"), format!("{held}{START}{END}")),
+        ] {
+            let failed = book.broken(PLAIN, |_| (old, new));
+            assert_eq!(blocked(failed).why, BlockedWhy::Comments);
+        }
+    }
+
+    /// 批注里有兼容写法的：交出去的那一份少了字、藏着的字露出来，都不交。取的是前面那一份，后面的替补怎样不管。
+    #[test]
+    fn a_comment_written_two_ways_is_still_checked() {
+        let hide = "<w:rPr><w:vanish/></w:rPr>";
+        let body = format!(
+            "<w:p>{START}{}{END}{POINT}{}</w:p>",
+            word("", "前面"),
+            word("", "后面。")
+        );
+        let either = |one: &str, two: &str| {
+            format!(
+                "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">\
+                 <mc:Choice Requires=\"w14\">{one}</mc:Choice>{two}</mc:AlternateContent>"
+            )
+        };
+        let first = word("", "甲") + &word(hide, "乙");
+        let choice = format!("<mc:Choice Requires=\"w14\">{}</mc:Choice>", word("", "丙"));
+        let fallback = |inner: &str| format!("<mc:Fallback>{inner}</mc:Fallback>");
+        let all = [
+            either(&first, &choice),
+            either(&first, &fallback(&word("", "丙"))),
+            // 前面那一份没有字，取的是替补。
+            either("<w:r><w:rPr/></w:r>", &fallback(&first)),
+        ];
+        for said in all {
+            let mut book = open_with(remarked_with(&body, "", &said), AsMarks);
+            assert_eq!(book.marks[0].body.as_deref(), Some("甲乙"), "{said}");
+            book.marks[0].replies.push(Reply {
+                id: ReplyId::random(),
+                author: "编辑".into(),
+                body: "新回的".into(),
+                at: 1_798_156_800,
+            });
+            let request = book.request(SHOWN);
+            assert!(build(&request, &|| false).is_ok(), "{said}");
+            for (old, new) in [
+                ("<w:t>甲</w:t>", "<w:t></w:t>"),
+                ("<w:t>乙</w:t>", "<w:t></w:t>"),
+                ("<w:rPr><w:vanish/></w:rPr><w:t>乙", "<w:t>乙"),
+            ] {
+                let broken = |bytes: Vec<u8>| tampered_in(&bytes, "word/comments.xml", old, new);
+                let failed = build_with(&request, &|| false, broken).map(|one| one.number);
+                assert!(failed.is_err(), "{old} {said}");
             }
         }
     }

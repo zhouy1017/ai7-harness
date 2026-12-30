@@ -284,6 +284,11 @@ impl Sight {
         &self.said
     }
 
+    /// 原件的第几段在第几个格子里，套在里面的表也一格格数。不在格子里的是 0。
+    pub(crate) fn cell(&self, paragraph: usize) -> u32 {
+        self.spots.get(paragraph).map_or(0, |spot| spot.place)
+    }
+
     /// 原件的这一段用的段落样式。
     pub(crate) fn style(&self, paragraph: usize) -> Option<&str> {
         self.spots[paragraph].style.as_deref()

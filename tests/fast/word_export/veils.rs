@@ -3,7 +3,7 @@
 //! 藏不藏照稿面上的标记算，粗体、斜体照这个字原来的样子算；文件用 [`reader::dressed`] 自己的读法读。
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Mutex,
 };
 
@@ -290,6 +290,49 @@ fn counted(one: &Lost) -> Turn {
     out.try_into().unwrap()
 }
 
+/// 退回作者新敲的一个回车，几个字会露：照还要先处置什么（见 [`Merged`](reader::Merged)），一定会、说不定会。
+type Taken = [usize; 8];
+
+/// 一处一处的，照先后：在第几个段落末尾。
+pub fn taken(docx: &[u8]) -> Vec<(usize, Taken)> {
+    let mut out: BTreeMap<usize, Taken> = BTreeMap::new();
+    let all = merged(docx).into_iter();
+    let all = all.filter(|one| !['\n', '\u{fffc}'].contains(&one.own.letter));
+    for (at, needs, how) in all.filter_map(|one| one.joined) {
+        let count = out.entry(at).or_default();
+        count[2 * needs + usize::from(how == Shows::Maybe)] += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// 提醒里一处一处说的。
+fn told_taken(built: &Built) -> Vec<Taken> {
+    const ALL: [&str; 4] = [
+        "新敲的回车：退回这个回车以后，",
+        "连着前后别的段落标记一起处置以后，",
+        "先退回那处删除，再退回这个回车以后，",
+        "退回那处移动，再退回这个回车以后，",
+    ];
+    let mine = built.lost.iter();
+    let mine = mine.filter(|one| one.body.contains("作者新敲的回车"));
+    let mine = mine.map(|one| {
+        assert!(one.author.is_empty() && one.body.contains("请在 Word 里核对"));
+        let mut out = Taken::default();
+        for (nth, place) in ALL.into_iter().enumerate() {
+            let said = one.body.split_once(place).map_or("", |one| one.1);
+            let said = said.split_once('。').map_or("", |one| one.0);
+            for one in said.split('，').filter(|one| !one.is_empty()) {
+                let digits: String = one.chars().filter(char::is_ascii_digit).collect();
+                let maybe = usize::from(one.ends_with("个字说不定会露出来"));
+                assert!(maybe == 1 || one.ends_with("个字就会露出来"), "{one}");
+                out[2 * nth + maybe] = digits.parse().unwrap();
+            }
+        }
+        out
+    });
+    mine.collect()
+}
+
 /// 说了几个字的粗体、斜体会变。
 fn restyled(built: &Built) -> usize {
     let all = built
@@ -372,14 +415,45 @@ pub fn turned(docx: &[u8]) -> Vec<(usize, bool, Turn)> {
     out
 }
 
-/// 算不准的表格里动过的字，原件第几段（从 1 数）列了几个。
-fn listed(built: &Built) -> impl Iterator<Item = (usize, usize)> {
+/// 说的是原件的哪一段：正文、脚注还是尾注里的，第几段（从 1 数）。
+fn numbered(body: &str) -> Option<(usize, usize)> {
+    let parts = ["原件第 ", "原件脚注里第 ", "原件尾注里第 "];
+    let mut all = parts.iter().enumerate();
+    let (part, rest) = all.find_map(|one| Some((one.0, body.strip_prefix(one.1)?)))?;
+    Some((part, rest.split_once(" 段")?.0.parse().ok()?))
+}
+
+/// 算不准的表格里动过的字，哪一段列了几个。
+fn listed(built: &Built) -> impl Iterator<Item = ((usize, usize), usize)> {
     built.lost.iter().filter_map(|one| {
-        let (place, rest) = one.body.split_once(" 段在表格里")?;
-        let place = place.strip_prefix("原件第 ")?.parse().ok()?;
+        let (_, rest) = one.body.split_once(" 段在表格里")?;
         let (_, rest) = rest.split_once("这里动过的 ")?;
-        Some((place, rest.split_once(" 个字")?.0.parse().ok()?))
+        let count = rest.split_once(" 个字")?.0.parse().ok()?;
+        Some((numbered(&one.body)?, count))
     })
+}
+
+/// 每一段在哪一格里，照原件里的哪一段算；编辑新加的跟着挨着的那一段。
+fn homes(book: &Book, of: &[Vec<Option<usize>>; 3]) -> Vec<Option<usize>> {
+    let mut known: HashMap<ParagraphId, usize> = HashMap::new();
+    for one in &book.origins {
+        let place = of[one.part as usize].get(one.number as usize);
+        if let Some(cell) = place.copied().flatten() {
+            known.entry(one.paragraph).or_insert(cell);
+        }
+    }
+    let all = &book.paragraphs;
+    let mut out: Vec<_> = all.iter().map(|one| known.get(&one.id).copied()).collect();
+    let near = |out: &mut Vec<Option<usize>>, at: usize, beside: usize| {
+        if all[at].cell.is_some() && all[at].cell == all[beside].cell {
+            out[at] = out[at].or(out[beside]);
+        }
+    };
+    (1..all.len()).for_each(|at| near(&mut out, at, at - 1));
+    (1..all.len())
+        .rev()
+        .for_each(|at| near(&mut out, at - 1, at));
+    out
 }
 
 /// 算不准的表格里补写了隐藏的字，照着列了没有。
@@ -406,47 +480,89 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
     // 编辑不能添格、删格，头一份的第几格就是这一份的第几格。
     assert_eq!(was.cells.len(), now.cells.len());
     let mut said = vec![0; was.cells.len()];
-    for (place, count) in listed(built) {
-        said[was.of[place - 1].expect("说的那一段在表格里")] += count;
+    for ((part, place), count) in listed(built) {
+        said[was.of[part][place - 1].unwrap_or_else(|| {
+            panic!(
+                "说的那一段在表格里 {part} {place} {:?} {:?}",
+                was.of,
+                built.lost.iter().map(|one| &one.body).collect::<Vec<_>>()
+            )
+        })] += count;
     }
     // 格子里换上了新字的，新字照的可能是旁边直接写着隐藏的，那几个不用列；原来就直接写着隐藏的字
-    // 整串换掉时另抄一份，也不用。一格一格、一个字一个字对：别的格里
-    // 少列了，不能拿它来抵。
+    // 整串换掉时另抄一份，也不用。一格一格、一个字一个字对，用掉一个少一个：别的格里、套着的表里
+    // 少列了，不能拿它来抵；换上的看得见的字，也不能拿来抵藏着的。
+    type Count = HashMap<char, usize>;
     let first = Book::open(book.original.clone(), book.choice);
-    let cells = |book: &Book| -> Vec<(ParagraphId, String)> {
-        let all = book.paragraphs.iter().filter(|one| one.cell.is_some());
-        all.map(|one| (one.id, one.text.clone())).collect()
+    let hidden = |book: &Book| -> Vec<Count> {
+        let mut out = vec![Count::new(); was.cells.len()];
+        for (one, home) in book.paragraphs.iter().zip(homes(book, &was.of)) {
+            let Some(home) = home else { continue };
+            for (letter, _) in seen(one).into_iter().filter(|one| one.1 != '见') {
+                *out[home].entry(letter).or_default() += 1;
+            }
+        }
+        out
     };
-    let mut old: HashMap<char, usize> = HashMap::new();
-    for letter in cells(&first).iter().flat_map(|one| one.1.chars()) {
-        *old.entry(letter).or_default() += 1;
-    }
-    let here = cells(book);
-    let mut fresh: HashMap<char, usize> = HashMap::new();
-    for letter in here.iter().flat_map(|one| one.1.chars()) {
-        match old.get_mut(&letter).filter(|left| **left > 0) {
-            Some(left) => *left -= 1,
-            None => *fresh.entry(letter).or_default() += 1,
+    let mut fresh = hidden(book);
+    for (now, old) in fresh.iter_mut().zip(hidden(&first)) {
+        for (letter, count) in now {
+            *count = count.saturating_sub(old.get(letter).copied().unwrap_or_default());
         }
     }
+    let here = homes(book, &was.of);
     let asked = book.marks.iter().filter(|mark| {
-        let here = here.iter().any(|one| one.0 == mark.paragraph);
-        options.suggestions && here && mark.kind == MarkKind::Suggestion
+        options.suggestions && mark.state == MarkState::Open && mark.kind == MarkKind::Suggestion
     });
-    let asked = asked.filter_map(|one| one.replacement.as_deref());
-    for letter in asked.flat_map(str::chars) {
-        *fresh.entry(letter).or_default() += 1;
+    for mark in asked {
+        let at = book
+            .paragraphs
+            .iter()
+            .position(|one| one.id == mark.paragraph);
+        let Some((at, home)) = at.and_then(|at| Some((at, here[at]?))) else {
+            continue;
+        };
+        // 编辑换上的字照换掉的头一个字，那一格里本来就有直接写着隐藏的，才可能照得到；作者的照原件，这里不分。
+        let first = book.paragraphs[at]
+            .text
+            .encode_utf16()
+            .take(mark.start as usize);
+        let first = String::from_utf16_lossy(&first.collect::<Vec<_>>())
+            .chars()
+            .count();
+        let veiled = seen(&book.paragraphs[at])
+            .get(first)
+            .is_some_and(|one| one.1 != '见');
+        let veiled = veiled && !was.cells[home].is_empty();
+        if veiled || matches!(mark.source, MarkSource::Author { .. }) {
+            for letter in mark.replacement.iter().flat_map(|one| one.chars()) {
+                *fresh[home].entry(letter).or_default() += 1;
+            }
+        }
     }
-    // 作者插的字编辑处置过，不再是建议，里面直接写着隐藏的跟着没了，会抵掉补写的：最多抵掉那几个。
+    // 作者插的字编辑处置过，不再是建议，里面直接写着隐藏的跟着没了，会抵掉补写的：最多抵掉那一格里的几个。
     let kept = book.marks.iter().filter(|one| one.state == MarkState::Open);
     let kept: Vec<_> = kept.filter_map(|one| one.imported).collect();
-    let dropped = first.marks.iter().filter(|one| {
+    let mut dropped = vec![0; was.cells.len()];
+    let homes = homes(&first, &was.of);
+    for one in first
+        .marks
+        .iter()
+        .filter(|one| one.kind == MarkKind::Suggestion)
+    {
         let gone = |one| kept.iter().all(|kept| kept.which != one);
-        one.kind == MarkKind::Suggestion && one.imported.is_some_and(|one| gone(one.which))
-    });
-    let dropped = dropped.filter_map(|one| one.replacement.as_deref());
-    let dropped: usize = dropped.map(|one| one.chars().count()).sum();
-    for ((was, now), said) in was.cells.iter().zip(&now.cells).zip(said) {
+        let at = first
+            .paragraphs
+            .iter()
+            .position(|two| two.id == one.paragraph);
+        if let Some(home) = at.and_then(|at| homes[at])
+            && one.imported.is_some_and(|one| gone(one.which))
+        {
+            dropped[home] += one.replacement.iter().flat_map(|one| one.chars()).count();
+        }
+    }
+    let rest = said.into_iter().zip(fresh.iter().zip(dropped));
+    for ((was, now), (said, (fresh, dropped))) in was.cells.iter().zip(&now.cells).zip(rest) {
         let added = now.iter().map(|(letter, count)| {
             let was = was.get(letter).copied().unwrap_or_default();
             (letter, count.saturating_sub(was))
@@ -516,14 +632,19 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let told: Vec<_> = told.filter(|one| one.2 != [0; 10]).collect();
     let same = turned.len() == told.len()
         && turned.iter().zip(&told).all(|(one, two)| {
-            let named = |at: usize| two.0.body.starts_with(&format!("原件第 {} 段", at + 1));
             // 说是第几段的，就得是那一段。
-            let place = !two.0.body.starts_with("原件第") || named(one.0);
+            let place = numbered(&two.0.body).is_none_or(|named| named.1 == one.0 + 1);
             (one.1, one.2) == (two.1, two.2) && place
         });
     if !same {
         let told: Vec<_> = told.iter().map(|one| &*one.0.body).collect();
         return Err(format!("会变样的 {turned:?}，说的是 {told:?}"));
+    }
+    let taken = taken(&built.bytes);
+    let said = told_taken(&built);
+    if !taken.iter().map(|one| one.1).eq(said.iter().copied()) {
+        let said: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+        return Err(format!("退回新敲的回车会露的 {taken:?}，说的是 {said:?}"));
     }
     listed_right(book, options, &built)?;
     if let Some(wanted) = wanted(book, options, &built).map(flat)
@@ -589,13 +710,29 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
                 }
                 kept.replace("<w:r></w:r>", "")
             });
+            let lines: Vec<&str> = now.split("</w:p>").collect();
             let shown = found.iter().flatten().filter(|one| one.sight == '见');
             for one in shown.filter(|one| hidden.contains(&one.letter)) {
-                let mut mine = now.split("</w:p>").filter(|line| {
+                let mut mine = lines.iter().enumerate().filter(|(_, line)| {
                     let line = line.rsplit("<w:p>").next().unwrap_or_default();
                     line.contains(one.letter)
                 });
-                if mine.any(|line| !was.contains(line)) {
+                // 它并到的那几段也一样：后面那一段换了样子才露的，也是我们弄的。
+                if mine.any(|(at, _)| {
+                    let mut at = at;
+                    loop {
+                        let line = lines[at];
+                        if !was.contains(line) {
+                            return true;
+                        }
+                        let own = line.rsplit("<w:p>").next().unwrap_or_default();
+                        let mark = own.split_once("</w:pPr>").map_or("", |one| one.0);
+                        if !mark.contains("<w:ins ") && !mark.contains("<w:moveTo ") {
+                            return false;
+                        }
+                        at += 1;
+                    }
+                }) {
                     return Err(format!("重写过的一段，拒绝以后“{}”露出来了", one.letter));
                 }
             }

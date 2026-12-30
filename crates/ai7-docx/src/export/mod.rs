@@ -117,7 +117,8 @@ pub enum Which {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
-    /// 原件里带来的，是 [`old_reply`](crate::import::old_reply) 算的那个号。
+    /// 原件里带来的，是 [`old_reply`](crate::import::old_reply) 算的那个号；收的时候去掉了短号的，是
+    /// [`own_reply`](crate::import::own_reply) 算的。
     pub id: ReplyId,
     pub author: String,
     pub body: String,

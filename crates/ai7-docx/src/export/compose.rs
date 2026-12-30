@@ -28,7 +28,7 @@ use super::{
     xml::El,
 };
 use crate::{
-    import::{Manuscript, old_reply, own_mark},
+    import::{Manuscript, old_reply, own_mark, own_reply},
     model::{Anchor, Document, Inline, Laid, Revised, RevisionKind, View},
 };
 
@@ -62,6 +62,7 @@ pub(super) struct Unit {
 }
 
 /// 要重写的一处。
+#[derive(Clone)]
 pub(super) struct Region {
     /// 第几个单元到第几个单元。只插新段落的是空的。
     pub units: Range<usize>,
@@ -130,9 +131,12 @@ pub(super) struct Book<'a> {
     pub index: HashMap<ParagraphId, usize>,
     /// 每条标记是原件里的第几条建议或者批注，见 [`pair::originals`]。
     pub originals: Vec<Option<usize>>,
-    /// 收回来的自己的批注该是什么号：是 `base` 里的第几条。原件带来的回复：是原件里的第几条批注。
+    /// 作者的批注里，收稿时认准是从这里导出去的说明、去掉了短号的。
+    pub notes: HashSet<MarkId>,
+    /// 收回来的自己的批注该是什么号：是 `base` 里的第几条。它们收的时候都去掉了短号。
     pub returned: HashMap<MarkId, usize>,
-    pub answers: HashMap<ReplyId, usize>,
+    /// 原件带来的回复该是什么号：是原件里的第几条批注，收的时候去掉了短号没有。
+    pub answers: HashMap<ReplyId, (usize, bool)>,
     pub known: Anchors,
     /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
     pub anchors: Vec<Vec<(u32, u32)>>,
@@ -250,16 +254,22 @@ impl<'a> Book<'a> {
             }
         }
 
-        let originals = pair::originals(request, base, &index)?;
+        let (originals, notes) = pair::originals(request, base, &index)?;
         let own = 0..base.comments.len();
         let returned = own.map(|at| (own_mark(request.source, at), at)).collect();
         let answers = base.comments.iter().flat_map(|one| &one.replies);
-        let answers = answers
-            .map(|one| (old_reply(request.source, one.comment), one.comment))
-            .collect();
+        let answers = answers.flat_map(|one| {
+            let (source, at) = (request.source, one.comment);
+            [
+                (old_reply(source, at), (at, false)),
+                (own_reply(source, at), (at, true)),
+            ]
+        });
+        let answers = answers.collect();
         let mut book = Self {
             request,
             originals,
+            notes,
             returned,
             answers,
             doc,

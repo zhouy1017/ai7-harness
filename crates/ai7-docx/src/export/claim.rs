@@ -47,6 +47,8 @@ struct New {
     current: Option<usize>,
     /// 是原件的第几个字。
     from: Option<usize>,
+    /// 只凭这一个字一样认的。
+    chance: bool,
 }
 
 /// 一截字的格式写成一行，好比一样不一样。格式怎么变过的记录不算。
@@ -97,6 +99,7 @@ pub(super) fn claim(
         if let (What::New(_), Some(from)) = (&item.what, one.from) {
             item.look = Some(claim.old[from].run);
             item.from = claim.old[from].tok;
+            item.chance |= one.chance;
         }
     }
 }
@@ -190,6 +193,7 @@ impl<'b, 'a> Claim<'b, 'a> {
                     near: near.unwrap_or(u32::MAX),
                     current: item.at.map(|at| at.0),
                     from,
+                    chance: false,
                 });
             }
             // 段首的还不知道挨着谁，照后面的。
@@ -317,6 +321,7 @@ impl<'b, 'a> Claim<'b, 'a> {
                 && let Some(at) = one.pop()
             {
                 self.take(nth, at);
+                self.new[nth].chance = true;
             }
         }
     }

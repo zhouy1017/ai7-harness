@@ -271,7 +271,7 @@ fn a_note_comes_back_as_a_note() {
         assert_eq!(new, usize::from(round == 1), "第 {round} 遍");
         ledger.extend(sent(&built));
         book = Book::back(built.bytes, AsMarks, &ledger);
-        received(&book).unwrap();
+        received(&book, &[]).unwrap();
         let note = said(&book, JOINED);
         let note = &book.marks[note];
         assert_eq!(note.source, MarkSource::Author { name: "甲".into() });
@@ -312,7 +312,7 @@ fn a_reply_carries_one_code_at_most() {
             assert!(rewritten || new == usize::from(round == 1), "{what}");
             ledger.extend(sent(&built));
             book = Book::back(built.bytes, AsMarks, &ledger);
-            received(&book).unwrap();
+            received(&book, &[]).unwrap();
             let replies = &book.marks[0].replies;
             assert_eq!(replies.len(), 1, "{what}");
             assert_eq!(replies[0].body, "三丈。", "{what}");

@@ -867,6 +867,9 @@ pub struct Merged {
     pub cut: bool,
     /// 移走的：退回来放在自己那一段里、放在接受段落标记以后并到的各段里，会不会露。
     pub away: Option<[Shows; 2]>,
+    /// 退回作者新敲的一个回车会露的：那个回车在第几个段落末尾，还要先处置什么（不用、别的段落标记、退回删掉的
+    /// 字、退回移走的字），露不露。
+    pub joined: Option<(usize, usize, Shows)>,
     /// 在自己那一段里，和接受以后会并到的各段里：连着几个标记都删掉了的，只接受前面几处也算。
     pub own: Dressed,
     pub later: Vec<Dressed>,
@@ -1006,7 +1009,10 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
         };
         let part = parse(part);
         let mut all = Vec::new();
-        rows(&part, &sheet, &Around::default(), &mut all);
+        // 一条注一条注地看，前一条的末段并不进后一条。
+        for one in &part.kids {
+            rows(one, &sheet, &Around::default(), &mut all);
+        }
         let mut named = BTreeMap::new();
         names(&part, &mut BTreeMap::new(), &mut named);
         let name = |one: Option<&Node>| named.get(&std::ptr::from_ref(one?)).copied();
@@ -1053,6 +1059,23 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                 if !next.any(|one| self::gone(&one.name, View::Accept)) {
                     break;
                 }
+            }
+            // 新敲的回车退回以后也没了：后面的每一段，到那里为止头一个新敲的回车在哪一段末尾。
+            let mut ahead: Vec<(usize, Option<usize>)> = Vec::new();
+            let (mut at, mut typed) = (nth, None);
+            while all[at].next {
+                let mark = all[at].node.child("w:pPr");
+                let mark = mark.and_then(|one| one.child("w:rPr"));
+                let has = |view: View| {
+                    mark.is_some_and(|mark| mark.kids.iter().any(|one| self::gone(&one.name, view)))
+                };
+                match (has(View::Accept), has(View::Reject)) {
+                    (true, _) => {}
+                    (false, true) => typed = typed.or(Some(at)),
+                    (false, false) => break,
+                }
+                at += 1;
+                ahead.push((at, typed));
             }
             for (place, one) in row.letters.iter().enumerate() {
                 let own = look(one, nth);
@@ -1105,9 +1128,35 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                         true => shows(&later),
                         false => Shows::No,
                     };
-                    [own, later]
+                    let ahead: Vec<_> = ahead.iter().map(|one| shows(&[one.0])).collect();
+                    ([own, later], ahead)
                 });
-                if away.is_none() && (mark.is_none() || place >= along) {
+                let each: Vec<Shows> = match &away {
+                    Some((_, each)) => each.clone(),
+                    None => {
+                        let each = ahead.iter().map(|ahead| turn(&own, &look(one, ahead.0)));
+                        each.collect()
+                    }
+                };
+                let away = away.map(|one| one.0);
+                // 不用退回回车就露的，算在别处。
+                let free = |one: &(&(usize, Option<usize>), &Shows)| {
+                    one.0.1.is_some() || *one.1 == Shows::No
+                };
+                let fine = away.is_none_or(|away| away == [Shows::No; 2]) && place < along;
+                let fine = fine && ahead.iter().zip(&each).all(|one| free(&one));
+                let find = |how: Shows| each.iter().position(|one| *one == how);
+                let found = find(Shows::Yes).or_else(|| find(Shows::Maybe));
+                let joined = found.filter(|_| fine).map(|at| {
+                    let typed = ahead[at].1.unwrap();
+                    let needs = match one.cut {
+                        Some(cut) if cut.name == "w:moveFrom" => 3,
+                        Some(_) => 2,
+                        None => usize::from((at, typed) != (0, nth)),
+                    };
+                    (typed, needs, each[at])
+                });
+                if joined.is_none() && away.is_none() && (mark.is_none() || place >= along) {
                     continue;
                 }
                 out.push(Merged {
@@ -1118,6 +1167,7 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                         None => later.iter().map(|&at| look(one, at)).collect(),
                     },
                     away,
+                    joined,
                     own,
                 });
             }
@@ -1174,12 +1224,12 @@ pub fn settled(docx: &[u8]) -> String {
     out
 }
 
-/// 算不准的表格里直接写着隐藏的字，一格一格分开。格子套着格子的，算在最外面那一格。
+/// 算不准的表格里直接写着隐藏的字，一格一格分开。格子套着格子的，各算各的。
 #[derive(Default)]
 pub struct Forced {
     pub cells: Vec<BTreeMap<char, usize>>,
-    /// 全文第几段在哪一格，不在格子里的没有。
-    pub of: Vec<Option<usize>>,
+    /// 正文、脚注、尾注里的第几段的字在哪一格，不在格子里的没有。段落标记没了的，照并过去的那一格。
+    pub of: [Vec<Option<usize>>; 3],
 }
 
 /// 算不准的表格里，直接写着隐藏的字各有几个，删掉的也算。换行和注音的上一行不算。`view`：修订先照这样处置过；没有的，
@@ -1213,7 +1263,8 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
         element: &Node,
         (view, skip): (Option<View>, Skip<'_>),
         (sheet, around): (&Sheet, &Around),
-        (waiting, out): (&mut Count, &mut Forced),
+        (waiting, pending, out): (&mut Count, &mut Vec<usize>, &mut Forced),
+        (part, here): (usize, Option<usize>),
         crossed: &mut bool,
     ) {
         let mut all = Vec::new();
@@ -1223,18 +1274,23 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
         while let Some(one) = all.next() {
             if one.name == "w:tbl" {
                 let (unsure, joined) = (around.unsure, std::mem::take(&mut joined));
-                let outer = around.cell.is_null();
                 cells(one, sheet, around, &mut |cell, around| {
                     *crossed |= joined && around.unsure != unsure;
-                    if outer {
-                        out.cells.push(Count::new());
-                    }
-                    walk(cell, (view, skip), (sheet, around), (waiting, out), crossed);
+                    let here = (part, Some(out.cells.len()));
+                    out.cells.push(Count::new());
+                    walk(
+                        cell,
+                        (view, skip),
+                        (sheet, around),
+                        (waiting, pending, out),
+                        here,
+                        crossed,
+                    );
                 });
                 continue;
             }
-            let here = (!around.cell.is_null()).then(|| out.cells.len() - 1);
-            out.of.push(here);
+            out.of[part].push(None);
+            pending.push(out.of[part].len() - 1);
             letters(one, false, skip, waiting);
             let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
             let mut mark = mark.iter().flat_map(|mark| &mark.kids);
@@ -1244,6 +1300,9 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
             let inside = element.name == "w:tc" && next == Some("w:tbl");
             if gone && (inside || next == Some("w:p")) {
                 continue;
+            }
+            for one in pending.drain(..) {
+                out.of[part][one] = here;
             }
             for (letter, count) in std::mem::take(waiting) {
                 if let Some(here) = here.filter(|_| around.unsure) {
@@ -1257,7 +1316,7 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
     let parts = unzip(docx);
     let sheet = sheet(&parts);
     let (mut out, mut crossed) = (Forced::default(), false);
-    for name in ["document", "footnotes", "endnotes"] {
+    for (nth, name) in ["document", "footnotes", "endnotes"].iter().enumerate() {
         let Some(part) = parts.get(&format!("word/{name}.xml")) else {
             continue;
         };
@@ -1274,7 +1333,8 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
                 one,
                 (view, &skip),
                 around,
-                (&mut waiting, &mut out),
+                (&mut waiting, &mut Vec::new(), &mut out),
+                (nth, None),
                 &mut crossed,
             );
         }

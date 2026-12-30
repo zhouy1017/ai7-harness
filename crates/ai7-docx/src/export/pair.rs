@@ -30,7 +30,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    ids::ParagraphId,
+    ids::{MarkId, ParagraphId},
     ops::{
         manuscript::Part,
         marks::{MarkKind, MarkSource},
@@ -1808,14 +1808,56 @@ fn worded(mark: &Mark) -> &str {
     words.as_deref().unwrap_or_default()
 }
 
+/// 导入编号指着的那一条是第几条、刚导入时是什么。超出了条数的没有。
+fn born(base: &Manuscript, which: Which) -> Option<(usize, Born<'_>)> {
+    let born = |suggestion, paragraph: usize, range| {
+        let laid = &base.paragraphs[paragraph];
+        Born {
+            suggestion,
+            place: (laid.part, laid.place.number, laid.place.piece),
+            range,
+            author: "",
+            words: "",
+            replies: Vec::new(),
+        }
+    };
+    match which {
+        Which::Suggestion(at) => base.suggestions.get(at as usize).map(|one| {
+            let born = Born {
+                author: &one.author,
+                words: &one.replacement,
+                ..born(true, one.paragraph, (one.start, one.end))
+            };
+            (at as usize, born)
+        }),
+        Which::Comment(at) => base.comments.get(at as usize).map(|one| {
+            let replies = one.replies.iter();
+            let born = Born {
+                author: &one.author,
+                words: &one.body,
+                replies: replies.map(|one| (&*one.author, &*one.body)).collect(),
+                ..born(false, one.paragraph, (one.start, one.end))
+            };
+            (at as usize, born)
+        }),
+    }
+}
+
+/// 导入编号是照原件那条批注的原话记的：收的时候一个字也没有去。
+pub(super) fn verbatim(base: &Manuscript, imported: Imported) -> bool {
+    born(base, imported.which).is_some_and(|one| one.1.digest() == imported.digest)
+}
+
 /// 作者的每一条标记是原件里的第几条建议或者批注，只认导入编号，对不上就不导。
 /// 编辑改写过的，编号照样对得上，可已经不是原件里那一条了，给空的。
+/// 后面给的是收稿时认准是从这里导出去的说明、去掉了短号的那几条。
 pub(super) fn originals(
     request: &Request<'_>,
     base: &Manuscript,
     index: &HashMap<ParagraphId, usize>,
-) -> Result<Vec<Option<usize>>, Failed> {
+) -> Result<(Vec<Option<usize>>, HashSet<MarkId>), Failed> {
     let mut taken = HashSet::new();
+    let mut notes = HashSet::new();
     let mut all = Vec::with_capacity(request.marks.len());
     for mark in request.marks {
         let refuse = |detail| {
@@ -1836,37 +1878,7 @@ pub(super) fn originals(
         let Some(imported) = mark.imported else {
             return refuse("作者的标记没有导入编号");
         };
-        let born = |suggestion, paragraph: usize, range| {
-            let laid = &base.paragraphs[paragraph];
-            Born {
-                suggestion,
-                place: (laid.part, laid.place.number, laid.place.piece),
-                range,
-                author: "",
-                words: "",
-                replies: Vec::new(),
-            }
-        };
-        let found = match imported.which {
-            Which::Suggestion(at) => base.suggestions.get(at as usize).map(|one| {
-                let born = Born {
-                    author: &one.author,
-                    words: &one.replacement,
-                    ..born(true, one.paragraph, (one.start, one.end))
-                };
-                (at as usize, born)
-            }),
-            Which::Comment(at) => base.comments.get(at as usize).map(|one| {
-                let replies = one.replies.iter();
-                let born = Born {
-                    author: &one.author,
-                    words: &one.body,
-                    replies: replies.map(|one| (&*one.author, &*one.body)).collect(),
-                    ..born(false, one.paragraph, (one.start, one.end))
-                };
-                (at as usize, born)
-            }),
-        };
+        let found = born(base, imported.which);
         let Some((at, born)) = found else {
             return refuse("导入编号超出了原件里的条数");
         };
@@ -1882,7 +1894,8 @@ pub(super) fn originals(
             true => None,
             false => base.comments[at].told(),
         };
-        let words = match imported.digest == born.digest() {
+        let whole = imported.digest == born.digest();
+        let words = match whole {
             true => Some(born.words),
             false => told().filter(|&words| {
                 let replies = born.replies.clone();
@@ -1897,13 +1910,16 @@ pub(super) fn originals(
         let Some(words) = words else {
             return refuse("导入时的种类、位置或内容和导入编号指着的那一条不一样");
         };
+        if !whole {
+            notes.insert(mark.id);
+        }
         let kind = match born.suggestion {
             true => MarkKind::Suggestion,
             false => MarkKind::Comment,
         };
         all.push((mark.kind == kind && worded(mark) == words).then_some(at));
     }
-    Ok(all)
+    Ok((all, notes))
 }
 
 /// 确认导入时补成了整个字的一条建议。

@@ -32,15 +32,16 @@ use ai7_protocol::{
         },
         import::{self, ConfirmImport, HiddenWhy, ImportInto, ImportReceipt, OpenImport},
         manuscript::{Anchor, Anchored, CommitEdit, EditChange, TextChange},
-        marks::{MarkChange, MarkKind, MarkSource, MarkState},
+        marks::{MarkChange, MarkKind, MarkSource, MarkState, NewMark},
     },
+    position::Position,
 };
 
 use super::support::{Client, choose, options};
 use crate::word_export::{
     AT, Book,
     library::{Desk, Library, stock, stock_with},
-    make::{docx, para, plain, run},
+    make::{docx, para, plain, run, zipped},
     reader::{self, View},
     said, sample,
 };
@@ -51,6 +52,9 @@ const BODY: &str = "word/document.xml";
 const OFFSET: i32 = 28_800;
 
 const DATE: &str = "w:date=\"2026-01-01T00:00:00Z\"";
+
+const W14: &str = "xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"";
+const W15: &str = "xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\"";
 
 /// 三段：头一段有作者的批注，第二段有作者加的字，第三段空着给编辑批。
 fn source(choice: RevisionChoice) -> Book {
@@ -960,6 +964,367 @@ async fn replies_and_notes_keep_who_said_them_when_they_go_round() {
             let notes = notes.filter(|one| one.body.as_deref() == Some(NOTE));
             assert_eq!(notes.count(), 1, "{title}");
         });
+    }
+}
+
+/// 导入时按作者的修订加的说明，一共这七种说法。
+const TOLD: [&str; 7] = [
+    "作者把这几个字移到了别处。",
+    "作者把这一段和下一段合并了。",
+    "作者删掉了这一段。",
+    "作者从这里另起了一段。",
+    "作者删掉了这个只有编号的标题。",
+    "作者新加了这个只有编号的标题。",
+    "作者把这几个字移到了“岸上有人点灯。”那一段。",
+];
+
+/// 作者的修订，导入时七种说明各说一条。
+fn told_seven_ways() -> String {
+    let who = |id: u32| format!("w:id=\"{id}\" w:author=\"甲\" {DATE}");
+    let moved = |kind: &str, id: u32, name: &str, text: &str| {
+        format!(
+            "<w:move{kind}RangeStart w:id=\"{id}\" w:name=\"{name}\" w:author=\"甲\" {DATE}/>\
+             <w:move{kind} {}>{}</w:move{kind}><w:move{kind}RangeEnd w:id=\"{id}\"/>",
+            who(id + 1),
+            run(text)
+        )
+    };
+    let marked = |more: &str, kind: &str, id: u32, inner: &str| {
+        let mark = format!("<w:{kind} {}/>", who(id));
+        para(&format!(
+            "<w:pPr>{more}<w:rPr>{mark}</w:rPr></w:pPr>{inner}"
+        ))
+    };
+    let numbered = "<w:numPr><w:numId w:val=\"1\"/></w:numPr>";
+    let gone = format!(
+        "<w:del {}><w:r><w:delText>这一段不要了。</w:delText></w:r></w:del>",
+        who(30)
+    );
+    [
+        // 移到的地方前面一个原来的字也没有，说不出是哪一段。
+        para(&moved("To", 10, "a", "从前，")),
+        marked("", "del", 20, &run("光绪年间建的灯塔，")),
+        plain("后来倒了。"),
+        marked("", "del", 31, &gone),
+        marked("", "ins", 40, &run("塔很高，")),
+        plain("海很宽。"),
+        marked(numbered, "del", 50, ""),
+        plain("两个编号中间。"),
+        marked(numbered, "ins", 60, ""),
+        para(&(moved("From", 12, "a", "从前，") + &run("有一座岛。"))),
+        para(&(moved("From", 70, "b", "夜里") + &run("船来了。"))),
+        para(&(run("岸上有人点灯。") + &moved("To", 72, "b", "夜里"))),
+    ]
+    .concat()
+}
+
+/// 一条批注：在哪一段上，话，来源，和各条回复的名字、话。
+type Said = (String, String, MarkSource, Vec<(String, String)>);
+
+/// 库里的每一条批注：在哪一段上，说的话，是谁说的，下面的回复。
+fn who_said_what(library: &Library) -> Vec<Said> {
+    library.within(|desk| {
+        let reader = desk.store.read().unwrap();
+        let now = desk.paragraphs();
+        let comments = desk.marks().into_iter();
+        let comments = comments.filter(|one| one.kind == MarkKind::Comment);
+        let mut all: Vec<_> = comments
+            .map(|mark| {
+                let on = now.iter().find(|one| one.id == mark.position.paragraph);
+                let replies = ai7_marks::replies(&reader, mark.id, None).unwrap().items;
+                let replies = replies.into_iter().map(|one| (one.author, one.body));
+                let on = on.unwrap().text.clone();
+                (on, mark.body.unwrap(), mark.source, replies.collect())
+            })
+            .collect();
+        all.sort_by_key(|one| format!("{one:?}"));
+        all
+    })
+}
+
+/// 同一份稿子里，七种说明各有三条：真的说明，编辑写的一字不差的话，作者自己写的一字不差的话。导出去、收回来、
+/// 再导出去，三遍：谁说的还是谁说的，话和下面的回复都不变。编辑写的有一条就圈在真说明圈着的那几个字上。
+#[tokio::test]
+async fn a_comment_worded_like_a_note_stays_with_whoever_wrote_it() {
+    let (mut body, mut comments) = (told_seven_ways(), String::new());
+    for (id, said) in TOLD.into_iter().enumerate() {
+        body += &para(&format!(
+            "<w:commentRangeStart w:id=\"{id}\"/>{}<w:commentRangeEnd w:id=\"{id}\"/>\
+             <w:r><w:commentReference w:id=\"{id}\"/></w:r>",
+            run(&format!("作者批第{id}处。"))
+        ));
+        comments += &format!(
+            "<w:comment w:id=\"{id}\" w:author=\"甲\" {DATE}>{}</w:comment>",
+            plain(said)
+        );
+        body += &plain(&format!("编辑批第{id}处。"));
+    }
+    body += &plain("末段。");
+    let list = "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/>\
+                <w:numFmt w:val=\"chineseCounting\"/><w:lvlText w:val=\"第%1章\"/></w:lvl></w:abstractNum>\
+                <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>";
+    let original = docx(&body, &[("comments", &comments), ("numbering", list)]);
+    let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+    let from = out.join("原稿.docx");
+    fs::write(&from, &original).unwrap();
+    let (mut library, _) = take_in(dir, out, &from, "原稿").await;
+    let author = MarkSource::Author { name: "甲".into() };
+    let mut notes: Vec<_> = who_said_what(&library)
+        .into_iter()
+        .filter(|one| !one.0.starts_with("作者批"))
+        .map(|one| (one.1, one.2))
+        .collect();
+    notes.sort_by_key(|one| TOLD.iter().position(|said| *said == one.0));
+    let real = TOLD.map(|said| (said.to_string(), author.clone()));
+    assert_eq!(notes, real);
+
+    library.within(|desk| {
+        let paragraphs = desk.paragraphs();
+        let at = |text: &str| paragraphs.iter().find(|one| one.text == text).unwrap();
+        let mut new = Vec::new();
+        for (nth, said) in TOLD.into_iter().enumerate() {
+            let text = format!("编辑批第{nth}处。");
+            let end = Book::units(&text);
+            new.push((at(&text).id, 0, end, said));
+        }
+        let marks = desk.marks();
+        let gone = |one: &&ai7_marks::Mark| {
+            one.body.as_deref() == Some(TOLD[2]) && one.position.end - one.position.start == 7
+        };
+        let gone = &marks.iter().find(gone).unwrap().position;
+        new.push((gone.paragraph, gone.start, gone.end, TOLD[2]));
+        for (paragraph, start, end, body) in new {
+            let new = NewMark {
+                id: MarkId::random(),
+                kind: MarkKind::Comment,
+                position: Position {
+                    paragraph,
+                    start,
+                    end,
+                },
+                replacement: None,
+                body: Some(body.into()),
+            };
+            desk.add(vec![new], None);
+        }
+        // 每条下面回一句，说明也就得写成批注带出去。
+        let comments = desk.marks().into_iter();
+        let comments = comments.filter(|one| one.kind == MarkKind::Comment);
+        let replies = comments.enumerate().map(|(nth, one)| MarkChange::Reply {
+            reply: ReplyId::random(),
+            mark: one.id,
+            body: format!("回第{nth}条。"),
+        });
+        desk.change(replies.collect()).unwrap();
+    });
+    let first = who_said_what(&library);
+    let by_editor = |one: &(String, String, MarkSource, _)| one.2 == MarkSource::Editor;
+    assert_eq!(first.len(), 22);
+    assert_eq!(first.iter().filter(|one| by_editor(one)).count(), 8);
+    for title in ["第一遍", "第二遍", "第三遍"] {
+        let to = library.out.join(format!("{title}.docx"));
+        let mut client = Client::open(options(&library.dir)).await;
+        export(&mut client, &library, ExportOptions::default(), &to).await;
+        client.close().await;
+        (library, _) = take_in(library.dir, library.out, &to, title).await;
+        let (told_again, kept): (Vec<_>, Vec<_>) = who_said_what(&library)
+            .into_iter()
+            .partition(|one| one.3.is_empty());
+        assert_eq!(kept, first, "{title}");
+        // 修订还在的，导入时照样再说一遍：还是作者的，就是那七条里的。
+        for one in told_again {
+            assert!(
+                real.contains(&(one.1.clone(), one.2.clone())),
+                "{title}：{one:?}"
+            );
+        }
+    }
+}
+
+/// 查不到是谁写的：编辑写的话和说明一字不差，导出去以后那条批注在库里删掉了，收回来照旧当成说明。
+#[tokio::test]
+async fn a_comment_worded_like_a_note_with_no_one_left_to_ask_is_a_note() {
+    let library = stock(&Book::open(
+        docx(&(plain("海上有灯塔。") + &plain("末段。")), &[]),
+        AsMarks,
+    ));
+    let paragraph = library.within(|desk| desk.paragraphs()[0].id);
+    let mark = library.comment(paragraph, 0..2, TOLD[2]);
+    let to = library.out.join("稿.docx");
+    let mut client = Client::open(options(&library.dir)).await;
+    export(&mut client, &library, ExportOptions::default(), &to).await;
+    client.close().await;
+    for gone in [false, true] {
+        if gone {
+            let remove = vec![MarkChange::Remove { mark }];
+            library.within(|desk| desk.change(remove).unwrap());
+        }
+        let copy = library.copy();
+        let (back, _) = take_in(copy.dir, copy.out, &to, "收回来").await;
+        let [(_, body, source, _)] = &who_said_what(&back)[..] else {
+            panic!("应当只有一条批注");
+        };
+        assert_eq!(body, TOLD[2]);
+        let author = MarkSource::Author {
+            name: "编辑".into(),
+        };
+        let wanted = if gone { author } else { MarkSource::Editor };
+        assert_eq!(*source, wanted);
+    }
+}
+
+/// 批注末尾像短号的：真是从这里导出去、收稿时剥过的，才算短号。作者自己写的，号里藏着字的、号前面藏着字的，
+/// 编辑在书库里删掉那个尾巴，写出去整条藏着、列一次。作者的回复不能改，主批注改写了它也要另写：照原来的样子
+/// 藏着。收回来的自己的批注，一字没改的逐字照原件，改过的整条藏着。
+#[tokio::test]
+async fn only_a_code_taken_off_at_import_counts_as_one() {
+    let veil = |text: &str| format!("<w:r><w:rPr><w:vanish/></w:rPr><w:t>{text}</w:t></w:r>");
+    let cases = [
+        (run("1") + &veil("〔1〕"), "1[〔][1][〕]", "1", "[1]"),
+        (
+            run("甲") + &veil("乙") + &run("〔1〕"),
+            "甲[乙]〔1〕",
+            "甲乙",
+            "[甲][乙]",
+        ),
+    ];
+    for (said, as_it_was, body, hidden) in cases {
+        for in_reply in [false, true] {
+            // 一条批注一条回复，其中一条的末尾像短号。
+            let head = if in_reply {
+                run("多高？")
+            } else {
+                said.clone()
+            };
+            let answer = if in_reply {
+                said.clone()
+            } else {
+                run("三丈。")
+            };
+            let comments: String = [(0, "00000001", head), (1, "00000002", answer)]
+                .map(|(id, para, inner)| {
+                    format!(
+                        "<w:comment w:id=\"{id}\" w:author=\"甲\" {DATE}>\
+                         <w:p {W14} w14:paraId=\"{para}\">{inner}</w:p></w:comment>"
+                    )
+                })
+                .concat();
+            let threads = format!(
+                "<w15:commentEx {W15} w15:paraId=\"00000001\" w15:done=\"0\"/>\
+                 <w15:commentEx {W15} w15:paraId=\"00000002\" w15:paraIdParent=\"00000001\" w15:done=\"0\"/>"
+            );
+            let ring = |kind: &str| {
+                [0, 1].map(|id| match kind {
+                    "Reference" => {
+                        format!("<w:r><w:commentReference w:id=\"{id}\"/></w:r>")
+                    }
+                    _ => format!("<w:commentRange{kind} w:id=\"{id}\"/>"),
+                })
+            };
+            let body_of = para(
+                &[
+                    ring("Start").concat(),
+                    run("灯塔"),
+                    ring("End").concat(),
+                    ring("Reference").concat(),
+                ]
+                .concat(),
+            ) + &plain("末段。");
+            let original = docx(
+                &body_of,
+                &[("comments", &comments), ("commentsExtended", &threads)],
+            );
+            let (dir, out) = (ai7_tests::new_data_dir(), ai7_tests::new_data_dir());
+            let from = out.join("原稿.docx");
+            fs::write(&from, &original).unwrap();
+            let (library, _) = take_in(dir, out, &from, "原稿").await;
+            library.within(|desk| {
+                let marks = desk.marks();
+                let [mark] = &marks[..] else {
+                    panic!("应当只有一条批注");
+                };
+                let body = if in_reply { "塔有多高？" } else { body };
+                let rewrite = MarkChange::Rewrite {
+                    mark: mark.id,
+                    kind: MarkKind::Comment,
+                    replacement: None,
+                    body: Some(body.into()),
+                };
+                desk.change(vec![rewrite]).unwrap();
+            });
+            let to = library.out.join("改过.docx");
+            let mut client = Client::open(options(&library.dir)).await;
+            let any = ExportOptions::default();
+            let found = preview(&mut client, &library, None, any).await.unwrap();
+            export(&mut client, &library, any, &to).await;
+            client.close().await;
+            let wanted = match in_reply {
+                true => ["塔有多高？〔1〕".to_string(), format!("{as_it_was}〔2〕")],
+                false => [format!("{hidden}〔1〕"), "三丈。〔2〕".into()],
+            };
+            assert_eq!(said::raw(&fs::read(&to).unwrap()), wanted);
+            assert_eq!(found.lost.len(), usize::from(!in_reply), "{:?}", found.lost);
+        }
+    }
+
+    // 真的短号：导出去、别人在 Word 里藏了几个字、收回来。
+    let mut book = source(AsMarks);
+    book.comment(2, "点灯", "密语〔7〕").replies = vec![reply("编辑", "暗号〔8〕", 5)];
+    let first = stock(&book);
+    let sent = first.out.join("头一遍.docx");
+    let mut client = Client::open(options(&first.dir)).await;
+    export(&mut client, &first, ExportOptions::default(), &sent).await;
+    client.close().await;
+    let mut parts = reader::unzip(&fs::read(&sent).unwrap());
+    let part = String::from_utf8(parts["word/comments.xml"].clone()).unwrap();
+    let mut part = part;
+    for word in ["密", "暗"] {
+        let open = "<w:t xml:space=\"preserve\">";
+        let hidden = format!("</w:t></w:r>{}<w:r>{open}", veil(word));
+        assert!(part.contains(word));
+        part = part.replacen(word, &hidden, 1);
+    }
+    parts.insert("word/comments.xml".into(), part.into_bytes());
+    fs::write(&sent, zipped(&parts)).unwrap();
+    let before = said::raw(&fs::read(&sent).unwrap());
+    for rewritten in [false, true] {
+        let copy = first.copy();
+        let (back, _) = take_in(copy.dir, copy.out, &sent, "收回来").await;
+        let mark = back.within(|desk| {
+            let mut marks = desk.marks().into_iter();
+            let mark = marks.find(|one| one.source == MarkSource::Editor).unwrap();
+            assert_eq!(mark.body.as_deref(), Some("密语〔7〕"));
+            let change = MarkChange::Rewrite {
+                mark: mark.id,
+                kind: MarkKind::Comment,
+                replacement: None,
+                body: Some("密语".into()),
+            };
+            if rewritten {
+                desk.change(vec![change]).unwrap();
+            }
+            mark.id
+        });
+        let to = back.out.join(format!("第二遍{rewritten}.docx"));
+        let mut client = Client::open(options(&back.dir)).await;
+        let any = ExportOptions::default();
+        let found = preview(&mut client, &back, None, any).await.unwrap();
+        export(&mut client, &back, any, &to).await;
+        client.close().await;
+        let all = said::raw(&fs::read(&to).unwrap());
+        assert_eq!(found.lost.len(), usize::from(rewritten), "{mark:?}");
+        if !rewritten {
+            assert_eq!(all, before);
+            continue;
+        }
+        assert!(
+            all.iter().any(|one| one.starts_with("[密][语]〔")),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|one| one.starts_with("[暗]号〔8〕〔")),
+            "{all:?}"
+        );
     }
 }
 

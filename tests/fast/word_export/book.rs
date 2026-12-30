@@ -7,7 +7,7 @@ use ai7_docx::{
         Built, ExportOptions, Failed, Imported, Mark, Origin, Paragraph, Reply, Request, Which,
         build,
     },
-    import::{self, Exported, HiddenWhy, RevisionChoice, old_reply, own_mark},
+    import::{self, Exported, HiddenWhy, RevisionChoice, old_reply, own_mark, own_reply},
     model::{Anchor as Model, PARSER},
 };
 use ai7_protocol::{
@@ -76,10 +76,20 @@ impl Book {
         Self::back(original, choice, &[])
     }
 
-    /// 从这里导出去的一份当新书收回来，`sent` 是导出账上的批注。
+    /// 从这里导出去的一份当新书收回来，`sent` 是导出账上的批注。哪一条是谁写的查不到。
     pub fn back(original: Vec<u8>, choice: RevisionChoice, sent: &[Exported]) -> Self {
+        Self::known(original, choice, sent, |_| false)
+    }
+
+    /// 同上，账里哪几行查得到是编辑这边写的也给出来，和服务从书库里查的一样。
+    pub fn known(
+        original: Vec<u8>,
+        choice: RevisionChoice,
+        sent: &[Exported],
+        typed: impl Fn(usize) -> bool,
+    ) -> Self {
         let mut preview = import::open("稿.docx", &original).unwrap();
-        preview.mark_own(sent, ai7_docx::export::comment_digest);
+        preview.mark_own(sent, typed, ai7_docx::export::comment_digest);
         let original = preview.converted().map_or(original, <[u8]>::to_vec);
         let manuscript = preview.manuscript(choice);
         let document = preview.document();
@@ -205,7 +215,10 @@ impl Book {
                     .replies
                     .iter()
                     .map(|reply| Reply {
-                        id: old_reply(source, reply.comment),
+                        id: match reply.own {
+                            true => own_reply(source, reply.comment),
+                            false => old_reply(source, reply.comment),
+                        },
                         author: reply.author.clone(),
                         body: reply.body.clone(),
                         at: AT - 50,
@@ -214,7 +227,7 @@ impl Book {
                 imported: None,
             };
             // 从这里导出去的，和服务一样去掉末尾的短号：导入时加的说明先去掉再编号，别的算编辑自己的。
-            let told = one.own && one.told().is_some();
+            let told = one.own && !one.typed && one.told().is_some();
             if told {
                 mark.body = mark.body.map(coded);
             }

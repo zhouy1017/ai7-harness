@@ -170,7 +170,7 @@ fn suggestions_and_comments_at_both_ends_and_the_ledger_that_finds_them_again() 
 
     // 导回来认得出是自己导出去的。
     let mut preview = import::open("返稿.docx", &built.bytes).unwrap();
-    preview.mark_own(&ledger_rows(&built), comment_digest);
+    preview.mark_own(&ledger_rows(&built), |_| false, comment_digest);
     assert_eq!(preview.summary(super::book_id()).own_comments, 4);
 }
 

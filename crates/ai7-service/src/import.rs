@@ -16,7 +16,7 @@ use ai7_docx::{
     export::{self, Which, comment_digest},
     import::{
         Annotation, Concealed, Exported, MAX_FILE_MB, Manuscript, NoSuchParagraph, Preview,
-        Suggestion, old_reply, own_mark, without_code,
+        Suggestion, old_reply, own_mark, own_reply, without_code,
     },
     model::{self, Document, Laid, PARSER},
 };
@@ -240,7 +240,7 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
     if left.is_empty() {
         return Ok(());
     }
-    let mut ledger = Vec::new();
+    let (mut ledger, mut typed) = (Vec::new(), Vec::new());
     let books = job.books.clone();
     'books: for shelf in [BookShelf::InUse, BookShelf::Removed] {
         let mut asked = ReadBooks {
@@ -257,11 +257,24 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                     return Err(cancelled());
                 }
                 // 有一本书打不开，不耽误读这一份。
-                let found = books
-                    .wait(one.id)
-                    .and_then(|using| exports::comments(&*using.store().read()?, one.manuscript));
-                let written = found.into_iter().flatten().filter_map(|row| row.comment);
-                for row in written.filter(|row| digests.contains(&row.digest)) {
+                let found = books.wait(one.id).and_then(|using| {
+                    let store = using.store();
+                    let reader = store.read()?;
+                    let all = exports::comments(&reader, one.manuscript)?.into_iter();
+                    let all = all.filter_map(|row| {
+                        let written = row.comment.filter(|one| digests.contains(&one.digest))?;
+                        // 回复都不是说明。标记已经删掉了的，说不清是谁写的，当作不知道。
+                        let typed = row.reply.is_some()
+                            || row.mark.is_some_and(|mark| {
+                                let mark = ai7_marks::get(&reader, mark);
+                                let author = |one| matches!(one, MarkSource::Author { .. });
+                                mark.is_ok_and(|mark| !author(mark.source))
+                            });
+                        Some((written, typed))
+                    });
+                    Ok(all.collect::<Vec<_>>())
+                });
+                for (row, by_editor) in found.into_iter().flatten() {
                     let row = Exported {
                         number: Some(row.number),
                         para_id: Some(row.para_id),
@@ -272,6 +285,7 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                     // 别的书里也可能有同样的一句话，编号也对上了才算找到。
                     left.retain(|(one, digest)| *digest != row.digest || !row.same_id(one));
                     ledger.push(row);
+                    typed.push(by_editor);
                 }
             }
             asked.after = page.next;
@@ -280,7 +294,7 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
             }
         }
     }
-    preview.mark_own(&ledger, comment_digest);
+    preview.mark_own(&ledger, |row| typed[row], comment_digest);
     Ok(())
 }
 
@@ -748,7 +762,10 @@ impl Draft {
                 .replies
                 .iter()
                 .map(|reply| export::Reply {
-                    id: old_reply(self.source.id, reply.comment),
+                    id: match reply.own {
+                        true => own_reply(self.source.id, reply.comment),
+                        false => old_reply(self.source.id, reply.comment),
+                    },
                     at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
                     author: reply.author.clone(),
                     body: reply.body.clone(),
@@ -757,8 +774,8 @@ impl Draft {
             ..self.bare(MarkKind::Comment, one.paragraph, (one.start, one.end))
         };
         // 早先导入时加的说明，说的是作者改了什么，还是说明：短号去掉了再记编号，导出时才认得出是说明，
-        // 不是作者自己写了一样的话。
-        let told = one.told().filter(|_| one.own);
+        // 不是作者自己写了一样的话。编辑写了一样的话的，是编辑的批注，不是说明。
+        let told = one.told().filter(|_| one.own && !one.typed);
         if let Some(said) = told {
             mark.body = Some(said.to_owned());
         }

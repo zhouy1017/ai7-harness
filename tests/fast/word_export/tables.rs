@@ -2,7 +2,7 @@
 //! 只写在头一行、头一列这类条件里的算不准，一律当藏着，动过的直接写成藏着，另外列出来。
 
 use ai7_docx::{
-    export::{BlockedWhy, Built, ExportOptions, Failed},
+    export::{BlockedWhy, Built, ExportOptions, Failed, Lost},
     import::RevisionChoice::{AsMarks, IntoText},
 };
 use ai7_protocol::{
@@ -20,7 +20,7 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, plain},
     reader::{self, View, dressed},
-    veils::{ALL, EDITS, SHOWN, STYLES, check, dress, listed_right},
+    veils::{ALL, EDITS, PLAIN, SHOWN, STYLES, check, dress, listed_right},
 };
 
 const HIDE: &str = "<w:rPr><w:vanish/></w:rPr>";
@@ -625,6 +625,99 @@ fn a_suggestion_in_one_cell_does_not_excuse_another() {
         .retain(|one| !one.body.contains("这里动过的 2 个字"));
     assert_eq!(built.lost.len(), all - 1);
     listed_right(&book, SHOWN, &built).unwrap_err();
+}
+
+/// 别处写了一模一样的字、表里套着表的，少列哪一条都看得出来。
+#[test]
+fn every_listing_counts_for_its_own_cell_and_its_own_words() {
+    let ruby = "<w:r><w:ruby><w:rt><w:r><w:t>yin</w:t></w:r></w:rt>\
+                <w:rubyBase><w:r><w:t>音注</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    let cell = torn(1, "", ruby) + &styled(UNSEEN, &dress("", "密语"));
+    let words = "甲格的字";
+    let [shown, doubted, veiled] = [
+        para(&dress(DIRECT, words)),
+        plain(words),
+        para(&dress("<w:vanish/>", words)),
+    ];
+    let within = shown.clone() + &cell;
+    let inner = cell.replace("w:id=\"1\"", "w:id=\"2\"");
+    let nested = cell.clone() + &table("Head", &[&inner]) + &plain("外层");
+    let deep = shown.clone() + &table("Head", &[&cell]) + &plain("外层");
+    let other = plain("别的");
+    // 各格的字，要列几条。
+    let cases = [
+        // 甲格换上一样的字：看得见的、说不准的、直接写着隐藏的。
+        ([&shown, &cell], 1),
+        ([&doubted, &cell], 2),
+        ([&veiled, &cell], 1),
+        // 就换在同一格里。
+        ([&other, &within], 1),
+        // 外层和套着的表各有一处，字一样；套着的有一处，外层换上一样的字。
+        ([&shown, &nested], 2),
+        ([&other, &deep], 1),
+    ];
+    for (cells, count) in cases {
+        let cells = cells.map(|one| &**one);
+        let out = plain("头一段。") + &table("Head", &cells) + &plain("末段。");
+        let file = docx(&out, &[("styles", &styles())]);
+        let mut book = Book::open(file, IntoText);
+        book.replace(0, "头", "开");
+        let first = book.find("甲格的字");
+        book.suggest(first, "格的", "音注音注");
+        for options in [SHOWN, PLAIN] {
+            let built = check(&book, options).unwrap();
+            let named = |one: &Lost| one.body.contains("段在表格里");
+            assert_eq!(
+                built.lost.iter().filter(|one| named(one)).count(),
+                count,
+                "{cells:?}"
+            );
+            for nth in (0..built.lost.len()).filter(|&nth| named(&built.lost[nth])) {
+                let mut less = check(&book, options).unwrap();
+                less.lost.remove(nth);
+                let missed = listed_right(&book, options, &less).is_err();
+                assert!(missed, "{options:?} 第 {nth} 条 {cells:?}");
+            }
+        }
+    }
+}
+
+/// 从表格外面剪了贴进说不准的格子里的，说的是贴到了哪一段：外面那一段不在表格里。
+#[test]
+fn words_pasted_into_a_table_are_told_where_they_are_now() {
+    let cell = plain("首") + &plain("格子里头");
+    let out = plain("头一段。") + &plain("潮汐表。") + &table("Head", &[&cell]) + &plain("末段。");
+    let mut book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
+    let away = book.find("潮汐表。");
+    book.replace(away, "潮汐表", "");
+    let here = book.find("格子里头");
+    // 表格里的改动只能写成建议。
+    book.suggest(here, "里", "潮汐表");
+    let built = check(&book, SHOWN).unwrap();
+    let said: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+    assert!(
+        said.len() == 1 && said[0].starts_with("原件第 4 段在表格里"),
+        "{said:?}"
+    );
+}
+
+/// 脚注里的表格，说的是脚注里的第几段，不能当成正文的。
+#[test]
+fn a_table_in_a_note_is_told_as_the_notes_own() {
+    let cell = torn(1, "", &dress("", "音注")) + &styled(UNSEEN, &dress("", "密语"));
+    let note = table("Head", &[&plain("首"), &cell]) + &plain("注完。");
+    let note = format!("<w:footnote w:id=\"2\">{note}</w:footnote>");
+    let cite = "<w:r><w:footnoteReference w:id=\"2\"/></w:r>";
+    let out = para(&(dress("", "头一段。") + cite)) + &plain("末段。");
+    let file = docx(&out, &[("styles", &styles()), ("footnotes", &note)]);
+    let mut book = Book::open(file, IntoText);
+    book.replace(0, "头", "开");
+    let built = check(&book, SHOWN).unwrap();
+    let said: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+    assert!(
+        said.len() == 1 && said[0].starts_with("原件脚注里第 2 段在表格里"),
+        "{said:?}"
+    );
 }
 
 /// 带隐藏的表格旁边怎么改，格子里没动的一个字节也不变。

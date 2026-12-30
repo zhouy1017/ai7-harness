@@ -13,6 +13,7 @@ use ai7_text::utf16_len;
 
 use super::{
     ImportRefused, chapters, marks,
+    own::Own,
     read::{Loaded, zero_width},
     sight::Sight,
     split::{slice, split},
@@ -41,7 +42,7 @@ pub struct Preview {
     body: Vec<Laid>,
     levels: Vec<u32>,
     openers: BTreeMap<usize, Opener>,
-    pub(super) own: Vec<bool>,
+    pub(super) own: Vec<Own>,
     sight: Sight,
 }
 
@@ -106,7 +107,7 @@ impl Preview {
         let mut preview = Self {
             file_name: file_name.to_string(),
             converted,
-            own: vec![false; document.comments.len()],
+            own: vec![Own::default(); document.comments.len()],
             levels: body.iter().map(|laid| laid.level).collect(),
             document,
             loaded_hints: hints,
@@ -240,7 +241,7 @@ impl Preview {
             characters: self.body.iter().map(|laid| characters(&laid.text)).sum(),
             revisions: self.document.revisions.len() as u32,
             comments: self.document.comments.len() as u32,
-            own_comments: self.own.iter().filter(|own| **own).count() as u32,
+            own_comments: self.own.iter().filter(|own| own.ours).count() as u32,
             issues: self.issues().len() as u32,
             items: self.items(),
         }

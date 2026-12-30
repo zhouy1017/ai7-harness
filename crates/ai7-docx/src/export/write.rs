@@ -97,6 +97,8 @@ struct Line {
     section: Option<String>,
     /// 字落在什么样的段里。
     grounds: Option<Grounds>,
+    /// 照原件哪一段的样子写。
+    like: usize,
     /// 从第几项起，删掉的字是和段落标记同一个人连着一起删的。
     along: usize,
 }
@@ -177,7 +179,9 @@ pub(super) struct Writer<'w, 'a, 'x> {
     homes: HashMap<usize, usize>,
     /// 原件的哪一段会并到什么样的几段去，见 [`Self::following`]。
     joins: HashMap<(usize, bool), Rc<Vec<Ground>>>,
-    /// 在算不准的表格里动过、写成了藏着的字：原件的哪一段（新写的照它挨着的），几个。
+    /// 编辑这次并掉的：原件的哪几段的段落标记，记成删掉的。
+    cut: HashSet<usize>,
+    /// 在算不准的表格里动过、写成了藏着的字：原件的哪一段（新写的照它挨着的，搬来的照搬到的），几个。
     pub doubts: BTreeMap<usize, usize>,
     /// 原件的这几段里移来的字，藏着的要写明白：退回移动，放回原处的是这一份。
     pub sent: BTreeSet<usize>,
@@ -218,6 +222,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             worded: HashSet::new(),
             homes,
             joins: HashMap::new(),
+            cut: HashSet::new(),
             doubts: BTreeMap::new(),
             sent: BTreeSet::new(),
             anywhere: None,
@@ -226,6 +231,19 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             out.know();
         }
         out
+    }
+
+    /// 先看一遍各处，记下编辑这次并掉了哪几段的段落标记：一处的后面接着哪几段，要看别处的。
+    pub(super) fn survey(&mut self, regions: &[Region]) {
+        for region in regions {
+            let (lines, _) = self.lines(&region.items);
+            self.cut.extend(lines.iter().filter_map(|one| match one.1 {
+                Mark::Own {
+                    paragraph, deleted, ..
+                } => deleted.then_some(paragraph),
+                Mark::New(_) => None,
+            }));
+        }
     }
 
     fn know(&mut self) {
@@ -621,7 +639,10 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let doubtful = |all: &Grounds| all.doubtful(self.sight, kept.map(|sure| (own, sure)));
         let hidden = fix.is_some_and(|fix| fix.vanish == Some(true));
         if hidden && !written && line.grounds.as_ref().is_some_and(doubtful) {
-            *self.doubts.entry(own as usize).or_default() += count;
+            // 从别的格子、表格外面搬来的，说的是搬到了哪一段。
+            let same = self.sight.cell(own as usize) == self.sight.cell(line.like);
+            let place = if same { own as usize } else { line.like };
+            *self.doubts.entry(place).or_default() += count;
         }
     }
 
@@ -837,11 +858,12 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             likes.push(like);
             from = to + 1;
         }
-        let mut grounds = self.grounds(items, &lines, &likes).into_iter();
+        let mut grounds = self.grounds(region, &lines, &likes).into_iter();
         from = 0;
         for (&(to, mark), like) in lines.iter().zip(likes) {
             let mut line = Line {
                 grounds: grounds.next(),
+                like,
                 along: self.along(items, from..to, mark, items[to].at.map(|at| at.0)),
                 ..Default::default()
             };
@@ -864,7 +886,7 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             let like = before.unwrap_or_else(first);
             let here = self.sight.ground(like, None, true);
             line.grounds = Some(Grounds::new(here, [&[], &[]], Some(like)));
-            line.along = items.len();
+            (line.like, line.along) = (like, items.len());
             let rest = end..items.len();
             self.fill(
                 &mut line,
@@ -1463,16 +1485,20 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
     /// 一处里的每一行落在什么样的段里，和段落标记记成删掉的，接受以后会并到的那几段。
     fn grounds(
         &mut self,
-        items: &[Item],
+        region: &Region,
         lines: &[(usize, Mark)],
         likes: &[usize],
     ) -> Vec<Grounds> {
+        let items = &region.items;
         let current = |to: usize| items[to].at.map(|at| at.0);
         let mut out = Vec::with_capacity(lines.len());
         // 后面的几段，到最近的、段落标记还在的那一段为止。
         let mut after: Option<Vec<Ground>> = None;
         // 接受、退回混着来，段落标记怎么都没了的，能并到的那几段。
         let mut reach: Option<Vec<Ground>> = None;
+        if let Some((_, Mark::New(_))) = lines.last() {
+            reach = self.beyond(region);
+        }
         for (&(to, mark), &like) in lines.iter().zip(likes).rev() {
             let here = self.landing(mark, like, current(to));
             let gone = match mark {
@@ -1545,7 +1571,9 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let mut end = paragraph;
         let known = loop {
             let mark = &all[end].mark;
-            let stays = mark.deleted.is_none() && (!either || mark.inserted.is_none());
+            let stays = mark.deleted.is_none()
+                && !self.cut.contains(&end)
+                && (!either || mark.inserted.is_none());
             if !same(end) || end > paragraph && stays {
                 break Rc::default();
             }
@@ -1570,6 +1598,58 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
             self.joins.insert((at, either), now.clone());
         }
         now
+    }
+
+    /// 这一处最后一段是新加的，它的段落标记没了，会并到后面照抄的哪几段去。它照着的那一段可能是别处搬来的，
+    /// 同不同一格、一条注，看它落在哪里。
+    fn beyond(&mut self, region: &Region) -> Option<Vec<Ground>> {
+        let book = self.book;
+        let all = &book.doc.paragraphs;
+        let (beside, next) = match region.place {
+            Place::There => {
+                let next = book.units.get(region.units.end)?.paragraphs.start;
+                (next - 1, next)
+            }
+            Place::Before {
+                paragraph,
+                table: false,
+            } => (paragraph, paragraph),
+            Place::After {
+                paragraph,
+                table: false,
+            } => (paragraph, paragraph + 1),
+            // 接在表格后面的新段，后面是表格外的头一段。
+            Place::After { paragraph, .. } => {
+                let mut rest = all[paragraph..].iter();
+                (
+                    paragraph,
+                    paragraph + rest.position(|one| one.cell.is_none())?,
+                )
+            }
+            _ => return None,
+        };
+        let (one, two) = (&all[beside], all.get(next)?);
+        let cell = match region.place {
+            Place::After { table: true, .. } => None,
+            _ => one.cell,
+        };
+        if (one.part, &one.note, cell) != (two.part, &two.note, two.cell) {
+            return None;
+        }
+        let mark = Mark::Own {
+            paragraph: next,
+            deleted: false,
+            bare: false,
+        };
+        let ground = self.landing(mark, next, self.homes.get(&next).copied());
+        let open =
+            two.mark.deleted.is_some() || two.mark.inserted.is_some() || self.cut.contains(&next);
+        let mut all = match open {
+            true => self.following(next, true).to_vec(),
+            false => Vec::new(),
+        };
+        all.push(ground);
+        Some(all)
     }
 
     /// 段落属性。

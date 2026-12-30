@@ -7,11 +7,11 @@ use ai7_docx::{
     import::{
         self, Exported, HiddenWhy, ImportIssueKind,
         RevisionChoice::{AsMarks, IntoText},
-        old_reply, own_mark,
+        old_reply, own_mark, own_reply,
     },
 };
 use ai7_protocol::{
-    ids::{BundleId, ReplyId, SourceId},
+    ids::{BundleId, MarkId, ReplyId, SourceId},
     ops::{
         marks::{MarkChange, MarkKind, NewMark},
         restore::MergeSide,
@@ -649,6 +649,7 @@ fn numbers_never_meet() {
         for nth in 0..5_000 {
             assert!(all.insert(own_mark(*source, nth).to_string()));
             assert!(all.insert(old_reply(*source, nth).to_string()));
+            assert!(all.insert(own_reply(*source, nth).to_string()));
         }
     }
     let source = "00000000-0000-4000-8000-000000000001".parse().unwrap();
@@ -919,15 +920,26 @@ fn written_comments_are_compared_with_the_original_itself() {
     let letters = |all: &[reader::Dressed]| -> Vec<(char, bool)> {
         let all = all.iter().map(|one| (one.letter, one.sight == '见'));
         let all: Vec<_> = all.collect();
-        // 短号自己去，不用程序的。
-        let code = all.iter().rposition(|one| one.0 == '〔');
-        let code = code.filter(|_| all.last().is_some_and(|one| one.0 == '〕'));
-        all[..code.unwrap_or(all.len())].to_vec()
+        all
+    };
+    // 写出去的末尾才有短号，自己去，不用程序的。原件里的一个字也不去。
+    let uncoded = |all: Vec<(char, bool)>| {
+        let code = all.iter().rposition(|one| one.0 == '〔').unwrap();
+        let digits = all[code + 1..all.len() - 1].iter();
+        assert!(digits.clone().count() > 0 && digits.clone().all(|one| one.0.is_ascii_digit()));
+        assert_eq!(all.last().unwrap().0, '〕');
+        all[..code].to_vec()
     };
     let said_of = |nth: usize| {
         let look = VEILS[nth % 3];
         let word = |at: usize| ["甲", "乙", "丙", "丁"][(nth + at) % 4].repeat(1 + at);
-        dress("", &word(0)) + &dress(look, &word(1)) + &dress("", &word(2)) + &dress(look, &word(0))
+        // 作者自己写的尾巴，有的正好像短号。
+        let tail = ["", "〔1〕", "〔2〕", "〔x〕"][nth];
+        dress("", &word(0))
+            + &dress(look, &word(1))
+            + &dress("", &word(2))
+            + &dress(look, &word(0))
+            + &dress("", tail)
     };
     let file = thread("灯塔", &[0, 1, 2, 3].map(said_of));
     let was: Vec<_> = whispers(&file).iter().map(|one| letters(one)).collect();
@@ -947,10 +959,14 @@ fn written_comments_are_compared_with_the_original_itself() {
         });
         for options in [SHOWN, PLAIN] {
             let built = check(&book, options).unwrap();
-            let now: Vec<_> = whispers(&built.bytes)
-                .iter()
-                .map(|one| letters(one))
-                .collect();
+            let now = whispers(&built.bytes);
+            // 没有重写的几条照抄，没有加短号。
+            let now = now.iter().map(|one| letters(one)).enumerate();
+            let now = now.map(|(nth, one)| match nth == 4 || rewritten {
+                true => uncoded(one),
+                false => one,
+            });
+            let now: Vec<_> = now.collect();
             assert_eq!(now.len(), 5);
             assert_eq!(now[1..4], was[1..]);
             assert!(now[4].iter().all(|one| one.1));
@@ -958,6 +974,207 @@ fn written_comments_are_compared_with_the_original_itself() {
                 true => assert!(!now[0].iter().any(|one| one.1)),
                 false => assert_eq!(now[0], was[0]),
             }
+        }
+    }
+}
+
+/// 批注里的每一个字，末尾的短号也照写：看得见的照写，藏着的写成 `[字]`。
+pub fn raw(docx: &[u8]) -> Vec<String> {
+    let all = whispers(docx).into_iter();
+    let show = |one: &reader::Dressed| match one.sight {
+        '见' => one.letter.to_string(),
+        _ => format!("[{}]", one.letter),
+    };
+    all.map(|one| one.iter().map(show).collect()).collect()
+}
+
+/// 作者自己写的话，末尾碰巧像短号：不是我们加的，去掉了再比，就会把改写过的当成没改过，藏着的字露出来。
+/// 编辑只删掉那个尾巴，也是改写过，整条藏着、列一条。回复一样：头一条改写过，下面的跟着重写。
+#[test]
+fn what_looks_like_a_code_is_the_authors_own_words() {
+    let one = dress("", "1") + &dress(VEILS[0], "〔1〕");
+    let tail = |tail: &str| dress("", "甲") + &dress(VEILS[0], "乙") + &dress("", tail);
+    for (inner, body, wanted, hidden) in [
+        (one, "1", "[1]", ""),
+        (tail("〔1〕"), "甲乙", "[甲][乙]", "甲乙"),
+        (tail("〔x〕"), "甲乙", "[甲][乙]", "甲乙"),
+    ] {
+        let file = thread("灯塔", &[inner.clone(), inner]);
+        let whole = raw(&file)[1].clone();
+        for (first, second) in [(true, false), (true, true)] {
+            let mut book = Book::open(file.clone(), AsMarks);
+            if first {
+                book.marks[0].body = Some(body.into());
+            }
+            if second {
+                book.marks[0].replies[0].body = body.into();
+            }
+            for options in [SHOWN, PLAIN] {
+                let built = check(&book, options).unwrap();
+                let reply = if second { wanted } else { &whole };
+                let wanted = [format!("{wanted}〔1〕"), format!("{reply}〔2〕")];
+                assert_eq!(raw(&built.bytes), wanted, "{:?}", lost(&built));
+                assert_eq!(doubted(&built, hidden), 1 + usize::from(second));
+            }
+        }
+        // 一个字也没有动过的，照原件。
+        let built = check(&Book::open(file.clone(), AsMarks), SHOWN).unwrap();
+        assert_eq!(raw(&built.bytes), raw(&file));
+    }
+}
+
+/// 真的从这里导出去、收的时候去掉了短号的，一字没改就逐字照原件藏；话自己的末尾又像短号的，只去一个。
+#[test]
+fn only_the_code_we_wrote_is_taken_off() {
+    let mut book = Book::open(docx(&plain("海上有灯塔。"), &[]), AsMarks);
+    book.comment(0, "灯塔", "密语〔7〕").replies = vec![Reply {
+        id: ReplyId::random(),
+        author: "编辑".into(),
+        body: "暗号〔8〕".into(),
+        at: AT,
+    }];
+    let (bytes, ledger) = hidden_in_word(&book, &["密", "暗"]);
+    assert_eq!(raw(&bytes), ["[密]语〔7〕〔1〕", "[暗]号〔8〕〔2〕"]);
+    for (body, reply) in [
+        ("密语〔7〕", "暗号〔8〕"),
+        ("密语", "暗号〔8〕"),
+        ("密语〔7〕", "暗号"),
+    ] {
+        let mut back = Book::back(bytes.clone(), AsMarks, &ledger);
+        assert_eq!(back.marks[0].body.as_deref(), Some("密语〔7〕"));
+        assert_eq!(back.marks[0].replies[0].body, "暗号〔8〕");
+        back.marks[0].body = Some(body.into());
+        back.marks[0].replies[0].body = reply.into();
+        // 添一句，整串都要另写。
+        back.marks[0].replies.push(Reply {
+            id: ReplyId::random(),
+            author: "编辑".into(),
+            body: "又回一句".into(),
+            at: AT,
+        });
+        for options in [SHOWN, PLAIN] {
+            let built = check(&back, options).unwrap();
+            let word = |body: &str, was: &str, now: &str| match body.ends_with('〕') {
+                true => was.to_string(),
+                false => veiled(now),
+            };
+            let wanted = [
+                word(body, "[密]语〔7〕", "密语"),
+                word(reply, "[暗]号〔8〕", "暗号"),
+                "又回一句".into(),
+            ];
+            let wanted: Vec<_> = (1..).zip(wanted).collect();
+            let wanted = wanted.iter().map(|(nth, one)| format!("{one}〔{nth}〕"));
+            assert_eq!(raw(&built.bytes), wanted.collect::<Vec<_>>());
+            let both = [body, reply];
+            let changed = both.iter().filter(|one| !one.ends_with('〕')).count();
+            assert_eq!(doubted(&built, "密暗"), changed);
+        }
+    }
+}
+
+/// 圈着两段的一条自己的批注，藏着字的那条回复认不出号了，写的时候又是第二段那一片领头：原来的回复都记在头
+/// 一片下面，要整组去找。那一条藏着、列一次，后面一字不差的照常看得见。
+#[test]
+fn an_unknown_reply_across_paragraphs_is_still_hidden() {
+    let file = docx(&["甲段落。", "乙段落。"].map(plain).concat(), &[]);
+    let mut book = Book::open(file, AsMarks);
+    let group = Some(BundleId::random());
+    for (at, words) in ["段落。", "乙段"].into_iter().enumerate() {
+        book.comment(at, words, "这里要查").group = group;
+    }
+    let reply = || Reply {
+        id: ReplyId::random(),
+        author: "编辑".into(),
+        body: "暗号收到".into(),
+        at: AT,
+    };
+    book.marks[0].replies = vec![reply()];
+    let (bytes, ledger) = hidden_in_word(&book, &["暗号"]);
+    // `lost_head`：领头的那一片自己的号也认不出来，靠同一组的另一片找。
+    for (swapped, lost_head) in [(false, false), (true, false), (false, true)] {
+        let mut back = Book::back(bytes.clone(), AsMarks, &ledger);
+        let head = back.marks.iter().position(|one| !one.replies.is_empty());
+        let mut replies = back.marks[head.unwrap()].replies.clone();
+        replies[0].id = ReplyId::random();
+        replies.push(reply());
+        // 和服务一样，每一片都给上。
+        for mark in &mut back.marks {
+            mark.replies = replies.clone();
+        }
+        if swapped {
+            back.paragraphs.swap(0, 1);
+        }
+        if lost_head {
+            back.marks[0].id = MarkId::random();
+        }
+        for options in [SHOWN, PLAIN] {
+            let built = check(&back, options).unwrap();
+            let mut all = said(&built);
+            all.sort();
+            let mut wanted = [
+                "这里要查".to_string(),
+                veiled("暗号收到"),
+                "暗号收到".into(),
+            ];
+            wanted.sort();
+            assert_eq!(all, wanted, "{swapped} {:?}", lost(&built));
+            assert_eq!(doubted(&built, "暗"), 1);
+        }
+    }
+}
+
+/// 批注里有兼容写法的：几份写的是同一样东西，导入只取一份，自检取的也要是那一份，不能把正常的稿子拦下。引的话
+/// 里只有取的那一份看得见的字。
+#[test]
+fn a_comment_written_two_ways_does_not_stop_the_book() {
+    let choice = |name: &str, inner: &str| {
+        let needs = match name {
+            "Choice" => " Requires=\"w14\"",
+            _ => "",
+        };
+        format!("<mc:{name}{needs}>{inner}</mc:{name}>")
+    };
+    let both = |all: &[(&str, String)]| {
+        let all = all.iter().map(|(name, inner)| choice(name, inner));
+        format!(
+            "<mc:AlternateContent>{}</mc:AlternateContent>",
+            all.collect::<String>()
+        )
+    };
+    let hidden = dress(VEILS[0], "乙");
+    let blank = "<w:r><w:rPr/></w:r>".to_string();
+    for (inner, wanted) in [
+        (both(&[("Choice", blank), ("Fallback", run("甲"))]), "甲"),
+        (both(&[("Choice", run("甲")), ("Choice", run("丙"))]), "甲"),
+        (
+            both(&[("Choice", run("甲")), ("Fallback", run("丙"))]),
+            "甲",
+        ),
+        (
+            both(&[("Choice", run("甲") + &hidden), ("Choice", run("丙"))]),
+            "甲（这里有 1 个字在原稿里是藏着的，没有写出来）",
+        ),
+    ] {
+        let mut book = Book::open(thread("灯塔", std::slice::from_ref(&inner)), IntoText);
+        book.replace(1, "灯塔", "");
+        let built = check(&book, PLAIN).unwrap();
+        assert_eq!(lost(&built), [wanted], "{inner}");
+        // 转成标记收的，改写过的、只添了回复的也交得出去。
+        for rewritten in [false, true] {
+            let mut book = Book::open(thread("灯塔", std::slice::from_ref(&inner)), AsMarks);
+            let body = book.marks[0].body.clone().unwrap();
+            assert!(!body.contains('丙'), "{body}");
+            if rewritten {
+                book.marks[0].body = Some("另写".into());
+            }
+            book.marks[0].replies.push(Reply {
+                id: ReplyId::random(),
+                author: "编辑".into(),
+                body: "好的".into(),
+                at: AT,
+            });
+            check(&book, SHOWN).unwrap();
         }
     }
 }

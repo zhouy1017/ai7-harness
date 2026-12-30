@@ -8,15 +8,17 @@ use std::{
 use super::{
     Failed, LeftOut, Lost, Mark, OPENING, Reply, Which,
     compose::Book,
-    marks::Marks,
+    leaves::branch,
+    marks::{Comment, Marks},
+    pair,
     plan::characters,
     seen::Seen,
     veil::alike,
     xml::{El, Part},
 };
-use ai7_protocol::ids::MarkId;
+use ai7_protocol::ids::{MarkId, ReplyId};
 
-use crate::import::{composed, without_code};
+use crate::import::{composed, old_reply, own_mark, own_reply, without_code};
 
 /// 藏着的几个字换成的这句话，中间是几个。
 const UNSAID: [&str; 2] = ["（这里有 ", " 个字在原稿里是藏着的，没有写出来）"];
@@ -94,10 +96,9 @@ fn veiled(book: &Book<'_>, comment: usize) -> bool {
     book.said[comment].iter().any(Option::is_some)
 }
 
-/// 要写的一条批注或者回复：是原件里的哪一条，每个字藏不藏。
+/// 要写的一条批注或者回复，每个字藏不藏。
 #[derive(Debug, Clone, Default)]
 pub(super) struct Said {
-    pub source: Option<usize>,
     /// 后面的都看得见。
     pub veils: Vec<bool>,
     /// 原件里有藏着的字、又改写过，分不清哪几个该藏，整条写成了藏着。
@@ -105,36 +106,34 @@ pub(super) struct Said {
 }
 
 impl Said {
-    /// 原件里没有藏着的字的，怎么写都看得见；一字没改的照原件；改写过的整条藏着。`text` 是要写的话，末尾的
-    /// `body` 是批注自己的，前面的是我们添的。
-    fn new(book: &Book<'_>, source: Option<usize>, text: &str, body: &str) -> Self {
-        let Some(at) = source.filter(|&at| veiled(book, at)) else {
-            return Self {
-                source,
-                ..Self::default()
-            };
+    /// 原件里没有藏着的字的，怎么写都看得见；一字没改的照原件；改写过的整条藏着。`source` 是原件里的第几条、
+    /// 收的时候去掉了末尾的短号没有。`text` 是要写的话，末尾的 `body` 是批注自己的，前面的是我们添的。
+    fn new(book: &Book<'_>, source: Option<(usize, bool)>, text: &str, body: &str) -> Self {
+        let Some((at, coded)) = source.filter(|one| veiled(book, one.0)) else {
+            return Self::default();
         };
         let old = &*book.doc.comments[at].text;
         let front = text.strip_suffix(body).map(|front| front.chars().count());
-        // 收回来的自己的批注，短号不是批注里的话。
-        let same = old == body || without_code(old) == Some(body);
-        match front.filter(|_| same) {
+        // 作者自己写的，末尾碰巧像短号的也是他的话，不能去掉了再比。
+        let old = match coded {
+            true => without_code(old).unwrap_or(old),
+            false => old,
+        };
+        match front.filter(|_| old == body) {
             Some(front) => {
                 let own = book.said[at].iter().map(Option::is_some);
                 let own = own.take(body.chars().count());
                 Self {
-                    source,
                     veils: repeat_n(false, front).chain(own).collect(),
                     doubt: false,
                 }
             }
-            None => Self::veiled(source, text),
+            None => Self::veiled(text),
         }
     }
 
-    fn veiled(source: Option<usize>, text: &str) -> Self {
+    fn veiled(text: &str) -> Self {
         Self {
-            source,
             veils: vec![true; text.chars().count()],
             doubt: true,
         }
@@ -159,12 +158,13 @@ pub(super) fn carried(book: &Book<'_>, mark: &Mark, text: &str) -> Said {
     if !book.marked {
         return Said::default();
     }
-    let nth = match mark.imported.map(|one| one.which) {
-        Some(Which::Comment(at)) => Some(at as usize),
+    // 自己的批注收的时候都去掉了短号；作者的，只有认准是从这里导出去的说明才去过。
+    let found = match mark.imported.map(|one| one.which) {
+        Some(Which::Comment(at)) => Some((at as usize, book.notes.contains(&mark.id))),
         Some(Which::Suggestion(_)) => None,
-        None => book.returned.get(&mark.id).copied(),
+        None => book.returned.get(&mark.id).map(|&nth| (nth, true)),
     };
-    let source = nth.and_then(|nth| book.base.comments[nth].comment);
+    let source = found.and_then(|(nth, coded)| Some((book.base.comments[nth].comment?, coded)));
     Said::new(book, source, text, mark.body.as_deref().unwrap_or_default())
 }
 
@@ -173,24 +173,33 @@ pub(super) fn replied(book: &Book<'_>, mark: &Mark, reply: &Reply) -> Said {
     if !book.marked {
         return Said::default();
     }
-    if let Some(&at) = book.answers.get(&reply.id) {
-        return Said::new(book, Some(at), &reply.body, &reply.body);
+    if let Some(&source) = book.answers.get(&reply.id) {
+        return Said::new(book, Some(source), &reply.body, &reply.body);
     }
     // 回复只在末尾加，不改也不删，原件里带来的应当都在、都在前头。有几条没有对上，就只有头几条没有号的
     // 可能是它们；后面的都是编辑新写的。
-    let nth = mark.imported.map(|one| one.which);
-    let nth = nth.and_then(|one| match one {
-        Which::Comment(at) => Some(at as usize),
-        Which::Suggestion(_) => None,
+    // 跨段的一条，原来的回复都记在头一部分下面，写的时候领头的却不一定是它：整组的都看。
+    let parts = book.request.marks.iter();
+    let parts =
+        parts.filter(|one| one.id == mark.id || one.group.is_some() && one.group == mark.group);
+    let tops = parts.filter_map(|one| {
+        let nth = match one.imported.map(|one| one.which) {
+            Some(Which::Comment(at)) => at as usize,
+            Some(Which::Suggestion(_)) => return None,
+            None => *book.returned.get(&one.id)?,
+        };
+        book.base.comments[nth].comment
     });
-    let nth = nth.or_else(|| book.returned.get(&mark.id).copied());
-    let old = nth.iter().flat_map(|&nth| &book.base.comments[nth].replies);
+    let tops: HashSet<usize> = tops.collect();
+    let old = book.base.comments.iter();
+    let old = old.filter(|one| one.comment.is_some_and(|top| tops.contains(&top)));
+    let old = old.flat_map(|one| &one.replies);
     let there: HashSet<_> = mark
         .replies
         .iter()
-        .map(|one| book.answers.get(&one.id))
+        .filter_map(|one| Some(book.answers.get(&one.id)?.0))
         .collect();
-    let missing = old.filter(|one| !there.contains(&Some(&one.comment)));
+    let missing = old.filter(|one| !there.contains(&one.comment));
     let veiled: Vec<bool> = missing.map(|one| veiled(book, one.comment)).collect();
     let doubtful = veiled
         .iter()
@@ -201,7 +210,7 @@ pub(super) fn replied(book: &Book<'_>, mark: &Mark, reply: &Reply) -> Said {
         .iter()
         .filter(|one| !book.answers.contains_key(&one.id));
     match unknown.position(|one| one.id == reply.id) {
-        Some(nth) if nth < doubtful => Said::veiled(None, &reply.body),
+        Some(nth) if nth < doubtful => Said::veiled(&reply.body),
         _ => Said::default(),
     }
 }
@@ -216,7 +225,13 @@ fn heard(element: &El, seen: &Seen<'_>) -> Vec<(char, bool)> {
     ) {
         for one in &element.kids {
             match one.name.as_str() {
-                "w:pPr" | "w:rPr" | "mc:Fallback" => {}
+                "w:pPr" | "w:rPr" => {}
+                // 兼容写法几份写的是同一样东西，只有一份算数。
+                "mc:AlternateContent" => {
+                    if let Some(one) = branch(one) {
+                        walk(one, seen, (paragraph, run), out);
+                    }
+                }
                 "w:t" | "w:delText" | "m:t" => {
                     let look = run.and_then(|run| run.child("w:rPr"));
                     let veil = paragraph
@@ -271,7 +286,7 @@ fn folded(letters: impl IntoIterator<Item = (char, bool)>) -> Letters {
     out
 }
 
-/// 去掉末尾的短号。不是我们写的也去，只拿来比。
+/// 去掉末尾的短号。
 fn uncoded(all: &[(char, bool)]) -> &[(char, bool)] {
     let text: String = all.iter().map(|one| one.0).collect();
     match without_code(&text) {
@@ -298,6 +313,54 @@ fn visible(text: &str) -> String {
     out
 }
 
+/// 写出去的每一条是原件里的第几条批注、收的时候去掉了短号没有。不问写的一方，从交进来的标记和回复自己查。
+struct Traces<'b, 'a> {
+    book: &'b Book<'a>,
+    marks: HashMap<MarkId, &'a Mark>,
+    /// 收回来的自己的批注该是什么号。
+    own: HashMap<MarkId, Option<usize>>,
+    replies: HashMap<ReplyId, (usize, bool)>,
+}
+
+impl<'b, 'a> Traces<'b, 'a> {
+    fn new(book: &'b Book<'a>) -> Self {
+        let source = book.request.source;
+        let all = book.base.comments.iter();
+        let own = all.clone().enumerate();
+        let own = own.map(|(nth, one)| (own_mark(source, nth), one.comment));
+        let mut replies = HashMap::new();
+        for one in all.flat_map(|one| &one.replies) {
+            replies.insert(old_reply(source, one.comment), (one.comment, false));
+            replies.insert(own_reply(source, one.comment), (one.comment, true));
+        }
+        Self {
+            book,
+            marks: book.request.marks.iter().map(|one| (one.id, one)).collect(),
+            own: own.collect(),
+            replies,
+        }
+    }
+
+    fn find(&self, comment: &Comment) -> Option<(usize, bool)> {
+        if !self.book.marked {
+            return None;
+        }
+        if let Some(reply) = &comment.reply {
+            return self.replies.get(reply).copied();
+        }
+        let Some(imported) = self.marks.get(&comment.mark)?.imported else {
+            return Some(((*self.own.get(&comment.mark)?)?, true));
+        };
+        let Which::Comment(at) = imported.which else {
+            return None;
+        };
+        let base = self.book.base;
+        // 照原话记的编号，收的时候就没有去过短号。
+        let coded = !pair::verbatim(base, imported);
+        Some((base.comments[at as usize].comment?, coded))
+    }
+}
+
 /// 写出去的每一条批注各核各的：该藏的藏着，该看见的看得见；是从原件里哪一条来的，再直接和那一条比，一字没改的
 /// 要一样，改过的整条都要藏着。引出来的话里，看得见的字和那一条的一样。`old`、`new` 是原件的和写好的。
 pub(super) fn sound(
@@ -308,6 +371,14 @@ pub(super) fn sound(
 ) -> Result<(), Failed> {
     let (old, new) = (old.read(), new.read());
     let was = |at: usize| old.get(&*book.doc.comments[at].id);
+    // 留在文件里、没有另写的，和原件一个字不差，藏着的还藏着。
+    let written = marks.comments.iter().map(|one| one.number.to_string());
+    let written: HashSet<String> = written.collect();
+    let mut kept = old.iter().filter(|one| !written.contains(*one.0));
+    if kept.any(|(id, was)| new.get(id).is_some_and(|now| now != was)) {
+        return Err(Failed::broken("没有动过的批注和原件里的不一样"));
+    }
+    let traces = Traces::new(book);
     for comment in &marks.comments {
         let now = new.get(&*comment.number.to_string());
         let now = now.ok_or_else(|| Failed::broken("写出去的批注找不到了"))?;
@@ -316,16 +387,17 @@ pub(super) fn sound(
         if folded(wanted.map(|one| (one.0, !one.1))) != *now {
             return Err(Failed::broken("批注里的字该藏的没藏，或者该看见的看不见"));
         }
-        let was = comment.said.source.and_then(was);
-        let Some(was) = was.filter(|was| was.iter().any(|one| !one.1)) else {
+        let found = traces.find(comment);
+        let found = found.and_then(|(at, coded)| Some((was(at)?, coded)));
+        let Some((was, coded)) = found.filter(|was| was.0.iter().any(|one| !one.1)) else {
             continue;
         };
+        // 写出去的末尾一定有这一次加的短号。原件里的，只有收的时候去掉过的才去掉了比。
         let now = uncoded(now);
-        let same = [&was[..], uncoded(was)].into_iter().any(|was| {
-            // 前面可能有我们添的几个字。
-            let front = now.len().checked_sub(was.len());
-            front.is_some_and(|front| now[front..] == *was)
-        });
+        let was = if coded { uncoded(was) } else { &was[..] };
+        // 前面可能有我们添的几个字。
+        let front = now.len().checked_sub(was.len());
+        let same = front.is_some_and(|front| now[front..] == *was);
         if !same && now.iter().any(|one| one.1) {
             return Err(Failed::broken("批注里藏着的字露出来了"));
         }

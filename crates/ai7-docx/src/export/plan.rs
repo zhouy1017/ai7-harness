@@ -58,6 +58,8 @@ pub(super) struct Item {
     pub look: Option<u32>,
     /// 那里的哪一个字。作者插的、稿件里没有的字没有。
     pub from: Option<u32>,
+    /// `from` 是单凭一个字一样认的。格式照它不会错，可说不上就是从那里搬来的。
+    pub chance: bool,
 }
 
 impl Item {
@@ -70,6 +72,7 @@ impl Item {
             veil: None,
             look: None,
             from: None,
+            chance: false,
         }
     }
 }

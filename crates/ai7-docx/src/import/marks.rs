@@ -9,7 +9,7 @@ use ai7_protocol::ops::import::RevisionChoice;
 use ai7_text::{clusters, utf16_len};
 
 use super::{
-    own::without_code,
+    own::{Own, without_code},
     split::{slice, split},
 };
 use crate::model::{
@@ -81,6 +81,8 @@ pub struct Annotation {
     pub replies: Vec<Reply>,
     /// 是本机导出去的，不当成作者的新批注。
     pub own: bool,
+    /// 而且查得到是编辑这边写的：话和修订的说明一字不差也不是说明。
+    pub typed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +112,8 @@ const MOVED: (&str, &str) = ("作者把这几个字移到了“", "”那一段�
 
 impl Annotation {
     /// 早先导入时按作者的修订写的说明，导出时写成了批注，末尾带着短号：给出去掉短号的话。只看话像不像，
-    /// 作者自己也写得出来：是不是本机导出去的，要看 [`own`](Self::own)。
+    /// 作者、编辑自己也写得出来：是不是本机导出去的、是不是编辑写的，要看 [`own`](Self::own) 和
+    /// [`typed`](Self::typed)。
     pub fn told(&self) -> Option<&str> {
         let said = without_code(&self.body).filter(|_| self.comment.is_some())?;
         let known = [NUMBER_GONE, NUMBER_NEW, GONE, JOINED, PARTED, AWAY].contains(&said);
@@ -539,7 +542,7 @@ fn concealed(base: &Document, paragraphs: &[Laid], view: View) -> Vec<Concealed>
 
 pub(super) fn manuscript(
     document: &Document,
-    own: &[bool],
+    own: &[Own],
     choice: RevisionChoice,
     chapters: Vec<Chapter>,
     levels: &HashMap<(usize, u32), u32>,
@@ -666,7 +669,7 @@ pub(super) fn manuscript(
                             body: reply.text.clone(),
                             author: reply.author.clone().unwrap_or_default(),
                             at: reply.at.clone(),
-                            own: own[at],
+                            own: own[at].ours,
                         }
                     })
                     .collect(),
@@ -685,7 +688,8 @@ pub(super) fn manuscript(
                 comment: note.comment,
                 part_of: (total > 1).then_some((nth as u32 + 1, total)),
                 replies,
-                own: note.comment.is_some_and(|at| own[at]),
+                own: note.comment.is_some_and(|at| own[at].ours),
+                typed: note.comment.is_some_and(|at| own[at].typed),
             });
         }
     }

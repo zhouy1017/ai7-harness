@@ -717,7 +717,7 @@ fn words_before_a_paragraph_break_carry_their_own_hiding() {
         let run = body[..at].rfind("<w:r>").unwrap();
         assert!(body[run..at].contains("<w:vanish/>"), "{word} {body}");
     };
-    let file = docx(&(first + &plain("后一段。")), &[("styles", STYLES)]);
+    let file = docx(&(first.clone() + &plain("后一段。")), &[("styles", STYLES)]);
     let mut book = Book::open(file, IntoText);
     book.replace(0, "语", "语雨");
     for options in [EDITS, SHOWN] {
@@ -749,4 +749,362 @@ fn words_before_a_paragraph_break_carry_their_own_hiding() {
     let built = check(&desk.book(&book, None), EDITS).unwrap();
     desk.close();
     ["密语", "暗号"].iter().for_each(|one| hides(&built, one));
+
+    // 前面是一张表格，编辑分出来的前半截接在表格后面写。
+    let table = format!(
+        "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+        plain("格子。")
+    );
+    let file = docx(
+        &(table + &first + &plain("后一段。")),
+        &[("styles", STYLES)],
+    );
+    let book = Book::open(file, IntoText);
+    let library = stock(&book);
+    let desk = library.desk();
+    let split = EditChange::Split {
+        paragraph: book.paragraphs[1].id,
+        at: 2,
+        new: ParagraphId::random(),
+        kept: Half::Rear,
+        before_anchors: false,
+    };
+    desk.edit(vec![split]).unwrap();
+    let built = check(&desk.book(&book, None), EDITS).unwrap();
+    desk.close();
+    ["密语", "暗号"].iter().for_each(|one| hides(&built, one));
+}
+
+/// 从别处搬来的一段照它原来的样式写，可它后面接的是落脚的地方那一段：只退回那个回车，字不能露。
+#[test]
+fn a_paragraph_brought_from_elsewhere_hides_what_it_lands_before() {
+    let hidden = para(&format!("<w:pPr>{UNSEEN}</w:pPr>{}", dress("", "密语")));
+    let note = |id: u32, inner: &str| format!("<w:footnote w:id=\"{id}\">{inner}</w:footnote>");
+    let called = |id: u32| format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>");
+    let notes = note(2, &(plain("头一条注。") + &plain("注的末段。")))
+        + &note(3, &(plain("第二条注。") + &hidden + &plain("注尾。")));
+    let body = para(&(dress("", "正文") + &called(2) + &called(3)));
+    let parts = [("styles", STYLES), ("footnotes", &*notes)];
+    let book = Book::open(docx(&body, &parts), IntoText);
+    let library = stock(&book);
+    let desk = library.desk();
+    let (from, to) = (book.find("密语"), book.find("头一条注"));
+    let change = EditChange::Move {
+        paragraph: book.paragraphs[from].id,
+        after: Some(book.paragraphs[to].id),
+    };
+    desk.edit(vec![change]).unwrap();
+    let now = desk.book(&book, None);
+    for options in [EDITS, SHOWN] {
+        let built = check(&now, options).unwrap();
+        let xml = String::from_utf8(unzip(&built.bytes)["word/footnotes.xml"].clone()).unwrap();
+        let at = xml.find(">密语<").unwrap();
+        let run = xml[..at].rfind("<w:r>").unwrap();
+        assert!(xml[run..at].contains("<w:vanish/>"), "{xml}");
+    }
+    desk.close();
+}
+
+/// 表格后面靠段落样式藏字的一段，编辑从中间敲了回车，后一截又和下一段并了：前一截后面那个段落标记也是这次没有的，两处
+/// 都处置掉，前一截就到了看得见的那一段里。隐藏要直接写在字上。中间还隔着一段
+/// 也藏着、也并掉了的，一样。
+#[test]
+fn a_paragraph_split_and_joined_again_carries_its_own_hiding() {
+    let hidden = para(&format!("<w:pPr>{UNSEEN}</w:pPr>{}", dress("", "密语藏着")));
+    let table = format!(
+        "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+        plain("格里。")
+    );
+    let between = para(&format!("<w:pPr>{UNSEEN}</w:pPr>{}", dress("", "中间")));
+    for (between, times) in [("", 1), (&*between, 2)] {
+        let body = [
+            &*plain("前段。"),
+            &table,
+            &hidden,
+            between,
+            &plain("后段。"),
+            &plain("末段。"),
+        ]
+        .concat();
+        let book = Book::open(docx(&body, &[("styles", STYLES)]), IntoText);
+        let library = stock(&book);
+        let mut count = 0;
+        for (half, whole) in [Half::Front, Half::Rear]
+            .into_iter()
+            .flat_map(|one| [(one, Half::Front), (one, Half::Rear)])
+        {
+            let desk = library.desk();
+            let new = ParagraphId::random();
+            let split = EditChange::Split {
+                paragraph: book.paragraphs[2].id,
+                at: 2,
+                new,
+                kept: half,
+                before_anchors: false,
+            };
+            desk.edit(vec![split]).unwrap();
+            for _ in 0..times {
+                let all = desk.paragraphs();
+                let (front, rear) = (all[3].id, all[4].id);
+                let kept = whole;
+                desk.edit(vec![EditChange::Merge { front, rear, kept }])
+                    .unwrap();
+            }
+            let now = desk.book(&book, None);
+            while desk.undo() {}
+            desk.close();
+            for options in [EDITS, SHOWN] {
+                let name = format!("{times} {half:?} {whole:?} {}", options.suggestions);
+                let built = check(&now, options).unwrap_or_else(|why| panic!("{name}：{why}"));
+                let xml = self::body(&built.bytes);
+                let at = xml
+                    .find(">密语<")
+                    .unwrap_or_else(|| panic!("{name}：{xml}"));
+                let run = xml[..at].rfind("<w:r>").unwrap();
+                let line = &xml[xml[..at].rfind("<w:p>").unwrap()..at];
+                // 前一截收在原来那个段落标记上的，后面没有新敲的回车，靠样式藏着就够了。
+                let typed = line.contains("<w:rPr><w:ins ");
+                assert!(
+                    !typed || xml[run..at].contains("<w:vanish/>"),
+                    "{name}：{xml}"
+                );
+                count += usize::from(typed);
+            }
+        }
+        assert!(count > 0);
+    }
+}
+
+/// 退回作者新敲的回车：标记没有了，字并到后一段去，照后一段的样式。
+fn untyped(bytes: &[u8]) -> Vec<u8> {
+    let xml = body(bytes).replace("<w:rPr><w:ins ", "<w:rPr><w:del ");
+    with_body(bytes, join(&xml))
+}
+
+fn with_body(bytes: &[u8], xml: String) -> Vec<u8> {
+    let mut parts = unzip(bytes);
+    parts.insert("word/document.xml".into(), xml.into_bytes());
+    zipped(&parts)
+}
+
+/// 稿子里原来就这样、我们没有动过的：作者退回自己新敲的回车会露藏字，要说一声，不引那几个字；别处改过字的、
+/// 收成标记的、只看批注的都要说。藏在字上的、没有藏字的、回车不是新敲的，不说。
+#[test]
+fn taking_back_a_typed_paragraph_break_is_warned_about() {
+    let first = |style: &str, mark: &str, look: &str| {
+        plain("头一段。") + &line(style, mark, &dress(look, "密语")) + &plain("后一段。")
+    };
+    let told = "“后一段。”前面有一处作者新敲的回车：退回这个回车以后，原来藏着的 2 个字就会露出来。\
+                这一处照原件没有改，交出去以前请在 Word 里核对。";
+    let deleted = "接受这处修订以后，原来藏着的 2 个字会露出来";
+    for (body_of, wanted) in [
+        (first(UNSEEN, "ins", ""), told),
+        (first(WHITE, "ins", ""), told),
+        // 直接写在字上的、没有藏字的、回车不是新敲的。
+        (first("", "ins", HIDE), ""),
+        (first(UNSEEN, "ins", HIDE), ""),
+        (first("", "ins", ""), ""),
+        (first(UNSEEN, "ins", SHOWS), ""),
+        (first(UNSEEN, "", ""), ""),
+        // 删掉的回车，只照原来的那种说，不说两遍。
+        (first(UNSEEN, "del", ""), deleted),
+        // 后一段也藏着的，退回了还藏着。
+        (
+            plain("头一段。")
+                + &line(UNSEEN, "ins", &dress("", "密语"))
+                + &line(UNSEEN, "", &dress("", "后一段。")),
+            "",
+        ),
+    ] {
+        let file = docx(&body_of, &[("styles", STYLES)]);
+        // 本来就看得见的，不是退回了才露的。
+        let seen = |bytes: &[u8]| sights(bytes, View::Stay, "密语").contains('见');
+        let shows = |bytes: &[u8]| !seen(bytes) && seen(&untyped(bytes));
+        let book = Book::open(file.clone(), IntoText);
+        let built = check(&book, EDITS).unwrap();
+        assert_eq!(body(&built.bytes), body(&file));
+        let all = said(&built);
+        assert_eq!(all.len(), usize::from(!wanted.is_empty()), "{all:?}");
+        assert!(all.iter().all(|one| one.contains(wanted)), "{all:?}");
+        assert_eq!(shows(&file), !wanted.is_empty());
+        // 只改了不相干的一段：照抄的那一段照样会露，照样要说。
+        for built in &edited(&book, first_line)[1..3] {
+            let all = said(built);
+            assert_eq!(all.len(), usize::from(wanted == told), "{all:?}");
+            assert!(all.iter().all(|one| *one == told), "{all:?}");
+            assert_eq!(shows(&built.bytes), wanted == told);
+        }
+        // 动到了那一段，或者它要并过去的那一段：真的藏住，不用说了。
+        for at in [1, 2] {
+            let all = edited(&book, |desk| {
+                let now = desk.paragraphs();
+                // 删掉的回车，两段在稿件里是一段。
+                let one = now[at.min(now.len() - 1)].id;
+                desk.edit(vec![text(one, 1, "新")]).unwrap();
+            });
+            for built in &all[1..3] {
+                assert!(said(built).is_empty(), "{:?}", said(built));
+                assert!(wanted != told || !shows(&built.bytes), "{at}");
+            }
+        }
+        // 转成标记收的，两段在稿件里是连着的，写出去也连着，字上写明了隐藏。
+        let book = Book::open(file.clone(), AsMarks);
+        for built in &edited(&book, first_line)[1..3] {
+            assert!(wanted != told || !shows(&built.bytes));
+        }
+    }
+}
+
+/// 两段原来都靠段落样式藏着，后一段里的字直接写了不藏：退回新敲的回车，原件里还藏着。编辑只把后一段改成标题，
+/// 前一段一个字没有动，也要把隐藏写在字上，不然退回去就露。连着两次回车、后面跟着删掉的回车的也一样。
+#[test]
+fn changing_only_the_next_paragraph_does_not_uncover_the_one_before() {
+    let hidden = |mark: &str, words: &str| {
+        let one = line(UNSEEN, mark, &dress("", words));
+        let id = if words == "语" { 51 } else { 50 };
+        one.replace("w:id=\"50\"", &format!("w:id=\"{id}\""))
+    };
+    let rest = line(UNSEEN, "", &dress(SHOWS, "后一段。")) + &plain("末段。");
+    let cases = [
+        hidden("ins", "密语"),
+        hidden("ins", "密") + &hidden("ins", "语"),
+        hidden("ins", "密") + &hidden("del", "语"),
+        hidden("del", "密") + &hidden("ins", "语"),
+    ];
+    for (nth, middle) in cases.iter().enumerate() {
+        let file = docx(&(plain("头一段。") + middle + &rest), &[("styles", STYLES)]);
+        let shows = |bytes: &[u8]| {
+            // 先退回新敲的回车，再接受删掉的，反过来最后也是这样。
+            sights(&untyped(bytes), View::Accept, "密语").contains('见')
+        };
+        assert!(!shows(&file), "{nth}");
+        let book = Book::open(file.clone(), IntoText);
+        let built = check(&book, EDITS).unwrap();
+        assert!(built.lost.is_empty(), "{nth} {:?}", said(&built));
+        for (title, words) in [(true, false), (true, true), (false, true)] {
+            let all = edited(&book, |desk| {
+                let now = desk.paragraphs();
+                let next = now.iter().find(|one| one.text.contains("后一段"));
+                let next = next.unwrap().id;
+                if title {
+                    let level = EditChange::Level {
+                        paragraph: next,
+                        level: 1,
+                    };
+                    desk.edit(vec![level]).unwrap();
+                }
+                if words {
+                    desk.edit(vec![text(next, 1, "新")]).unwrap();
+                }
+            });
+            for built in &all[1..3] {
+                assert!(said(built).is_empty(), "{nth} {:?}", said(built));
+                assert!(!shows(&built.bytes), "{nth} {}", body(&built.bytes));
+            }
+        }
+    }
+}
+
+/// 后一段我们自己要补写（它的段落标记作者删掉了，并到再后一段去会变样子），写出去就和原件不一样了：前一段靠样式
+/// 藏着的字也要直接写明，不能只提醒。编辑改的是不相干的末段。
+#[test]
+fn the_paragraph_before_one_we_rewrite_is_really_hidden() {
+    let file = [
+        plain("头一段。"),
+        line(UNSEEN, "ins", &dress("", "密语")),
+        line("", "del", &dress("", "明处。")).replace("w:id=\"50\"", "w:id=\"51\""),
+        line(UNSEEN, "", &dress("", "后一段。")),
+        plain("末段。"),
+    ];
+    let file = docx(&file.concat(), &[("styles", STYLES)]);
+    // 只退回那个回车，作者删掉的段落标记先不管：字并到“明处。”那一段。
+    let shows = |bytes: &[u8]| {
+        let xml = body(bytes);
+        let mut parts = xml.split("<w:rPr><w:del ");
+        let mut xml = parts.next().unwrap().to_string();
+        for one in parts {
+            xml += "<w:rPr>";
+            xml += one.split_once("/>").unwrap().1;
+        }
+        let bytes = untyped(&with_body(bytes, xml));
+        sights(&bytes, View::Accept, "密语").contains('见')
+    };
+    let mut book = Book::open(file, IntoText);
+    let built = check(&book, EDITS).unwrap();
+    assert!(shows(&built.bytes));
+    assert!(said(&built).iter().any(|one| one.contains("新敲的回车")));
+    let last = book.find("末段。");
+    book.replace(last, "末", "尾");
+    let built = check(&book, EDITS).unwrap();
+    assert!(!shows(&built.bytes), "{}", body(&built.bytes));
+    let told = said(&built);
+    assert!(
+        !told.iter().any(|one| one.contains("新敲的回车")),
+        "{told:?}"
+    );
+}
+
+/// 从新敲了回车的一段里移走的字：先退回移动再退回回车，或者反过来，都会并到后一段去。照抄的、只改了不相干的
+/// 一段的，都要说；动到相关的哪一段，都要真的藏住。
+#[test]
+fn a_move_and_a_typed_break_taken_back_together_are_warned_about() {
+    let told = "前面还有移走的字：退回那处移动，再退回这个回车以后，原来藏着的 2 个字就会露出来";
+    let both = |bytes: &[u8]| {
+        let xml = body(bytes).replace("<w:rPr><w:ins ", "<w:rPr><w:del ");
+        both_ways(&with_body(bytes, xml), "暗号")
+    };
+    for (from, to, wanted) in [
+        ((UNSEEN, "ins", ""), (UNSEEN, ""), told),
+        ((WHITE, "ins", ""), (WHITE, ""), told),
+        ((UNSEEN, "ins", HIDE), (UNSEEN, ""), told),
+        ((UNSEEN, "ins", ""), (UNSEEN, HIDE), ""),
+        ((UNSEEN, "ins", ""), ("", HIDE), ""),
+        ((UNSEEN, "", ""), (UNSEEN, ""), ""),
+        // 退回移动就露的，照原来的那种说，不说两遍。
+        (("", "ins", HIDE), (UNSEEN, ""), ALONE),
+    ] {
+        let case = Case {
+            from,
+            to,
+            told: wanted,
+        };
+        let file = case.file();
+        let book = Book::open(file.clone(), IntoText);
+        let shows = both(&file)[1..].iter().any(|one| one.contains('见'));
+        assert_eq!(shows, !wanted.is_empty());
+        let right = |built: &Built, wanted: &str| {
+            let all = said(built);
+            assert_eq!(all.len(), usize::from(!wanted.is_empty()), "{all:?}");
+            assert!(all.iter().all(|one| one.contains(wanted)), "{all:?}");
+            assert!(!all.concat().contains(['暗', '号']), "{all:?}");
+        };
+        let built = check(&book, EDITS).unwrap();
+        assert_eq!(body(&built.bytes), body(&file));
+        right(&built, wanted);
+        for built in &edited(&book, first_line)[1..3] {
+            let left = if wanted == told { told } else { "" };
+            right(built, left);
+            assert_eq!(
+                both(&built.bytes)[1..].iter().any(|one| one.contains('见')),
+                left == told
+            );
+        }
+        // 头一段后面依次是移走的那一段、它后面的、移到的那一段。
+        for at in 1..4 {
+            for choice in [IntoText, AsMarks] {
+                let book = Book::open(file.clone(), choice);
+                let all = edited(&book, |desk| {
+                    let one = desk.paragraphs()[at].id;
+                    desk.edit(vec![text(one, 1, "新")]).unwrap();
+                });
+                for built in &all[1..3] {
+                    right(built, "");
+                    if choice == IntoText {
+                        let all = both(&built.bytes);
+                        assert!(all.iter().all(|one| !one.contains('见')), "{at} {all:?}");
+                    }
+                }
+            }
+        }
+    }
 }

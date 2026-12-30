@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ai7_docx::{
-    export::{Built, Mark},
+    export::{Built, Mark, comment_digest},
     import::{
         Exported,
         RevisionChoice::{AsMarks, IntoText},
@@ -307,7 +307,10 @@ fn edit(desk: &Desk, dice: &mut Dice) {
                     kind: MarkKind::Comment,
                     position,
                     replacement: None,
-                    body: Some(["请核实。", "再想想。"][dice.under(2)].into()),
+                    // 编辑写的话，有的和导入时加的说明一字不差。
+                    body: Some(
+                        ["请核实。", "再想想。", "作者删掉了这一段。"][dice.under(3)].into(),
+                    ),
                 };
                 desk.add(vec![new], None);
             }
@@ -690,7 +693,8 @@ fn carried(book: &Book, built: &Built) -> Result<(), String> {
         let loose = near || mark.imported.is_some();
         // 导入时加的说明，那一处修订原样还在的，收回来又会说一遍，不用写成批注。别的都认完了再认它。
         let said = (one.who.clone(), one.body.clone());
-        let unseen = unchanged && words.is_empty() && told(&one.body);
+        let note = mark.source != MarkSource::Editor && told(&one.body);
+        let unseen = unchanged && words.is_empty() && note;
         let told = !one.done && one.replies.is_empty() && (unseen || still.contains(&said));
         // 原件里圈着的就没有这几个字，是导入时扩出来的。
         let widened = mine.iter().any(|one| !within(&sure, one));
@@ -800,8 +804,9 @@ impl Circle {
     }
 }
 
-/// 收回来以后：短号不进书库，导入时加的说明不算编辑说的。
-pub fn received(book: &Book) -> Result<(), String> {
+/// 收回来以后：短号不进书库。和说明一字不差的话，账上是编辑写的（`typed`，账上的那几行）还是编辑的，
+/// 一条不多、一条不少；别的都不算编辑说的。
+pub fn received(book: &Book, typed: &[&Exported]) -> Result<(), String> {
     for one in &book.marks {
         let body = one.body.as_deref().unwrap_or_default();
         let said = one.replies.iter().map(|one| &*one.body).chain([body]);
@@ -810,11 +815,47 @@ pub fn received(book: &Book) -> Result<(), String> {
                 return Err(format!("书库里留着短号：{one}"));
             }
         }
-        if told(body) && one.source == MarkSource::Editor {
-            return Err(format!("说明成了编辑说的话：{body}"));
-        }
     }
-    Ok(())
+    // 跨段的一条，几部分算一条。
+    let mut seen = BTreeSet::new();
+    let mine = book.marks.iter().filter(|one| {
+        let first = one.group.is_none_or(|group| seen.insert(group.to_string()));
+        one.source == MarkSource::Editor && told(one.body.as_deref().unwrap_or_default()) && first
+    });
+    let mut mine: Vec<_> = mine.map(|one| one.body.clone().unwrap()).collect();
+    // 并入正文收的，原件里的批注不成标记。
+    let mut wanted = match book.choice {
+        AsMarks => told_by_editor(&book.original, typed),
+        IntoText => Vec::new(),
+    };
+    mine.sort();
+    wanted.sort();
+    match mine == wanted {
+        true => Ok(()),
+        false => Err(format!(
+            "和说明一字不差的话，编辑写的该是 {wanted:?}，收回来是 {mine:?}"
+        )),
+    }
+}
+
+/// 文件里和说明一字不差、账上是编辑写的批注，末尾的短号去掉。短号每一份从头编，光比话会认到别的一份上去，
+/// 编号也要对得上。
+fn told_by_editor(bytes: &[u8], typed: &[&Exported]) -> Vec<String> {
+    let files = reader::unzip(bytes);
+    let Some(part) = files.get("word/comments.xml") else {
+        return Vec::new();
+    };
+    let part = reader::parse(part);
+    let all = part.every("w:comment").into_iter().filter_map(|one| {
+        let words = one.every("w:t").into_iter().map(|one| &*one.text);
+        let words: String = words.collect();
+        let number = one.attr("w:id").and_then(|id| id.parse().ok());
+        let sum = comment_digest(&words);
+        let mut rows = typed.iter();
+        let mine = told(&words) && rows.any(|row| (row.number, &row.digest) == (number, &sum));
+        mine.then(|| bare(&words).to_string())
+    });
+    all.collect()
 }
 
 /// 错在哪一份上：原件、收回来的稿子和改过的稿子，一段一行，标记跟在后面。
@@ -862,15 +903,24 @@ pub fn sent(built: &Built) -> impl Iterator<Item = Exported> {
     })
 }
 
+/// 导出账上的批注，哪几行是编辑这边写的：和 [`sent`] 一行对一行。
+fn by_editor(built: &Built, book: &Book) -> impl Iterator<Item = bool> {
+    let all = built.ledger.iter().filter(|one| one.comment.is_some());
+    all.map(|one| {
+        let mut marks = book.marks.iter();
+        marks.any(|two| two.id == one.mark && two.source == MarkSource::Editor)
+    })
+}
+
 /// 一局：三遍。
 pub fn play(seed: u64) -> Result<(), String> {
     let mut dice = Dice::new(seed);
     let dice = &mut dice;
     let mut bytes = original(dice);
-    let mut ledger = Vec::new();
+    let (mut ledger, mut typed) = (Vec::new(), Vec::new());
     for round in 1..=3 {
         let choice = [AsMarks, AsMarks, AsMarks, IntoText][dice.under(4)];
-        let book = Book::back(bytes, choice, &ledger);
+        let book = Book::known(bytes, choice, &ledger, |row| typed[row]);
         let desk = stock(&book).desk();
         for _ in 0..1 + dice.under(8) {
             edit(&desk, dice);
@@ -881,7 +931,9 @@ pub fn play(seed: u64) -> Result<(), String> {
             let all = show(&book.original, [&book, &now]);
             format!("第 {round} 遍 {choice:?}：{why}\n{all}")
         };
-        received(&book).map_err(at)?;
+        let rows = ledger.iter().zip(&typed).filter(|one| *one.1);
+        let rows: Vec<&Exported> = rows.map(|one| one.0).collect();
+        received(&book, &rows).map_err(at)?;
         let built = check(&now, SHOWN).map_err(at)?;
         // 并入正文的，原件里的批注不成标记。
         if choice == AsMarks {
@@ -890,6 +942,7 @@ pub fn play(seed: u64) -> Result<(), String> {
                 at(why) + "\n写出去：\n" + &out
             })?;
         }
+        typed.extend(by_editor(&built, &now));
         ledger.extend(sent(&built));
         bytes = built.bytes;
     }
