@@ -3589,3 +3589,120 @@ for (const [what, listed] of [
     expect(only!.params.change).toEqual({ kind: "resend", attempts: listed });
   });
 }
+
+/** 补查的框，稿件改动很大。照“重新通读”算的，比沿用多一处恢复、多用一档。 */
+const bigFill = async (page: Page, forgets = false) => {
+  await page.evaluate((forgets) => {
+    const { fake } = window;
+    const now = fake.reply("tasks.preview", "sent_before_and_unknown");
+    Object.assign(window, { major: true });
+    fake.on("tasks.preview", ({ request }) => {
+      if (request.kind !== "review") throw new Error("不是审阅");
+      const book = request.reread === "book";
+      const { major } = window as unknown as { major: boolean };
+      return {
+        ...now,
+        routes: book ? now.routes : now.routes.slice(0, 1),
+        restored: book ? 2 : 1,
+        review: {
+          ...now.review!,
+          gaps: book ? 9 : 2,
+          major: major && !(forgets && request.reread !== "reuse"),
+        },
+      };
+    });
+  }, forgets);
+  const box = await openFill(page);
+  const pick = (name: string | RegExp) => box.getByRole("radio", { name });
+  return { box, through: pick("重新通读全书"), keeping: pick(/沿用以前的/) };
+};
+const lastAsked = async (page: Page) =>
+  (await calls(page, "tasks.preview")).at(-1)!.params.request;
+
+for (const forgets of [false, true]) {
+  test(`补查，稿件改动很大，选了重新通读：框里写的、勾的、交出去的都是它，只交一次${forgets ? "；服务照选好的回答不再说是大改，那一栏也留着" : ""}`, async ({
+    page,
+  }) => {
+    const { box, through } = await bigFill(page, forgets);
+    const lines = box.getByLabel("这一次用的模型");
+    await expect(box).toContainText("没查到的 2 处");
+    await expect(lines).not.toContainText("高档");
+    expect(await lastAsked(page)).toMatchObject({ reread: "reuse" });
+    await expect(start(page)).toBeDisabled();
+    await through.check();
+    await expect(box).toContainText("没查到的 9 处");
+    await expect(lines).toContainText("高档");
+    await expect(box).toContainText("全书再重新通读一遍");
+    await expect(through).toBeChecked();
+    await tickBoth(page);
+    const asked = await lastAsked(page);
+    await start(page).click();
+    await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+    await expect(box).toHaveCount(0);
+    const [only, ...more] = await calls(page, "tasks.start");
+    expect(more).toEqual([]);
+    expect(only!.params.request).toEqual(asked);
+    expect(only!.params.request).toMatchObject({ reread: "book" });
+    expect(only!.params.saw_restored).toBe(true);
+  });
+}
+
+test("补查，稿件改动很大，选了以后重问还没回来：那一栏留着，焦点不丢，不能开始；读回来还要勾", async ({
+  page,
+}) => {
+  const { box, through } = await bigFill(page);
+  for (const one of ticks(page)) await one.check();
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  await through.evaluate((one) => {
+    const seen = { gone: false };
+    Object.assign(window, { column: seen });
+    new MutationObserver(() => {
+      seen.gone ||= !one.isConnected;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await through.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(() => lastAsked(page)).toMatchObject({ reread: "book" });
+  await expect(through).toBeChecked();
+  await expect(through).toBeFocused();
+  // 沿用的那一份不顶上来，勾也打不上。
+  await expect(box).not.toContainText("没查到的 2 处");
+  await expect(box).toContainText("正在看要做多少");
+  await cannotTick(page);
+  await start(page).evaluate((button: HTMLButtonElement) => button.click());
+  await page.evaluate(() => window.fake.release("tasks.preview"));
+  await expect(box).toContainText("没查到的 9 处");
+  await expect(through).toBeFocused();
+  await noneTicked(page);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { column: { gone: boolean } }).column.gone,
+    ),
+  ).toBe(false);
+  expect(await calls(page, "tasks.start")).toEqual([]);
+});
+
+test("补查选了重新通读，重读出来不再是改动很大的：选的作废，不带着交；又成了改动很大的，要重新选", async ({
+  page,
+}) => {
+  const { box, through } = await bigFill(page);
+  await through.check();
+  await expect(box).toContainText("没查到的 9 处");
+  await page.evaluate(() => Object.assign(window, { major: false }));
+  await restart(page);
+  await expect(through).toHaveCount(0);
+  await expect(box).toContainText("没查到的 2 处");
+  await page.evaluate(() => Object.assign(window, { major: true }));
+  await restart(page);
+  await expect(through).toBeVisible();
+  await expect(through).not.toBeChecked();
+  await page.evaluate(() => Object.assign(window, { major: false }));
+  await restart(page);
+  await expect(through).toHaveCount(0);
+  await tickBoth(page);
+  await start(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  expect((await calls(page, "tasks.start"))[0]!.params.request).toMatchObject({
+    reread: "reuse",
+  });
+});

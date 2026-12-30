@@ -66,7 +66,7 @@ const RANGES: [Range, string, string][] = [
 ];
 
 /** 点了开始、还没有交出去的时候，又不能照着交了：为什么，接着怎么办。 */
-const STALE: Record<Elsewhere | "changed" | "routes", string> = {
+const STALE: Record<Elsewhere | "changed" | "routes" | "gone", string> = {
   handed:
     "同样的一件在别处交过，那一次可能已经开始了，所以这次 AI 没有开始。要做就重新看过，再点一次。",
   dropped:
@@ -77,6 +77,7 @@ const STALE: Record<Elsewhere | "changed" | "routes", string> = {
     "要做的变了，和你认过的不一样了，所以这次 AI 没有开始。看看现在的样子，重新勾过再点一次。",
   routes:
     "用的模型变了，和你看过的不一样了，所以这次 AI 没有开始。看看现在用的是哪一个，要做就再点一次。",
+  gone: "你选的那一条没有了，现在照设置，所以这次 AI 没有开始。看看现在用的是哪一个，有要勾的重新勾过，再点一次。",
 };
 const staleWords = (stale: Elsewhere | Moved): string =>
   typeof stale === "object"
@@ -182,23 +183,41 @@ export function StartBox(props: Props) {
   const mine = JSON.stringify(inHand(reviews)?.value.task);
   // 服务重新接上过也要重算，不等上面那几样先读回来：那以前旧的还能照着交。
   const epoch = useEpoch();
-  const preview = useFresh(
+  const from = [
+    brief,
+    schemesNow.value,
+    schemesNow.version,
+    schemesNow.error,
+    chapters,
+    mine,
+    act.settled,
+    library,
+    epoch,
+    outdated,
+  ];
+  const ask = (request: TaskRequest | undefined) =>
     request && !(library > 0 && unsettled)
-      ? { name: "tasks.preview", params: { manuscript, request } }
-      : undefined,
-    [
-      brief,
-      schemesNow.value,
-      schemesNow.version,
-      schemesNow.error,
-      chapters,
-      mine,
-      act.settled,
-      library,
-      epoch,
-      outdated,
-    ],
-  );
+      ? ({ name: "tasks.preview", params: { manuscript, request } } as const)
+      : undefined;
+  // 是不是大改，只照沿用的问法认：带着选好的去问，服务不一定还这么说。同一种范围正在重问的，照上一次的，
+  // 那一栏不闪、焦点不丢。
+  const plain = useFresh(ask(request), from);
+  const answered =
+    plain.state === "sure" && !all ? plain.value.review : undefined;
+  const wasMajor = useRef<Range>(undefined);
+  if (answered) wasMajor.current = answered.major ? range : undefined;
+  const major = !!request && !all && wasMajor.current === range;
+  // 不是大改了，先前选的作废，换回来也要重新选。
+  useEffect(() => {
+    if (answered && !answered.major) setBig(undefined);
+  }, [answered]);
+  // 最后要交的。选好了怎么办的，框里写的、勾的、交以前核的都照它，不照沿用的那一份。
+  const final: TaskRequest | undefined =
+    request?.kind === "review" && major && big
+      ? { ...request, reread: big }
+      : request;
+  const decided = useFresh(final === request ? undefined : ask(final), from);
+  const preview = final === request || plain.state !== "sure" ? plain : decided;
   const seen = preview.state === "sure" ? preview.value : undefined;
   const scope = seen?.review;
   const pick = ({ others }: TaskPreview) =>
@@ -207,7 +226,6 @@ export function StartBox(props: Props) {
   // 头一次审没有旧结果，用不着问重不重读。重算的时候照上一次的，免得勾选框闪一下。
   const first = useRef(true);
   if (scope) first.current = scope.first;
-  const major = !!scope?.major && !all;
   const unknown = seen?.unknown ?? [];
   const resend = unknown.map(({ attempt }) => attempt);
   // 编辑同意重发的是哪几次。预览里换了一组，就不算同意过。
@@ -221,7 +239,8 @@ export function StartBox(props: Props) {
     big,
     other,
   ]);
-  const parts = [choice, lookOf(seen, request, only)];
+  // 交以前查出过不同的，认过的也作废：框里重问又读回原来的样子，也不算原来那一份。
+  const parts = [choice, lookOf(seen, final, only), `${outdated}`];
   const look = useLook({ job, manuscript, attempts: resend }, parts);
   const [allowed, allow] = useAgreed(look);
   /**
@@ -255,7 +274,7 @@ export function StartBox(props: Props) {
   );
   const nothing = range === "gaps" && scope?.gaps === 0;
   const ready =
-    !!request &&
+    !!final &&
     !!scope &&
     sure &&
     restored.ready &&
@@ -265,14 +284,14 @@ export function StartBox(props: Props) {
   const title = range === "gaps" ? "补查缺口" : "开始审阅";
 
   const go = () => {
-    if (!ready || !seen || request?.kind !== "review") return;
+    if (!ready || !seen) return;
     // 交出去的就是点下去这一刻看到的；等存盘的时候各选项都锁着。
     const op: WriteOp = {
       name: "tasks.start",
       params: {
         task: randomId(),
         manuscript,
-        request: major ? { ...request, reread: big! } : request,
+        request: final,
         // 只管这一次，不改设置。
         routes: only
           ? seen.routes.map(({ tier }) => ({ tier, route: only }))
@@ -295,11 +314,10 @@ export function StartBox(props: Props) {
           setUnsaved(true);
           return undefined;
         }
-        // 大改怎么办是看了要做多少才选的，问的还是框里问的那一样，不然比出来总是不同。
         setAsking(true);
         const moved = await askAgain(
           app,
-          { manuscript, request },
+          { manuscript, request: final },
           { seen, agreed, used: (now) => (only ? pick(now) : now.routes) },
         );
         setAsking(false);

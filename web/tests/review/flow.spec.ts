@@ -789,18 +789,12 @@ for (const [name, open, steps, shows, of, reread] of [
     ]);
     const asked = async () =>
       (await sent(page, "tasks.preview")).at(-1)!.params.request;
-    // 大改怎么办是看了要做多少才选的，算的时候还没有它。
-    await expect.poll(asked).toMatchObject({
-      range: of,
-      reread: reread === "reuse_unchecked" ? "reuse" : reread,
-    });
+    // 选了大改怎么办的，照选好的重新算过。
+    await expect.poll(asked).toMatchObject({ range: of, reread });
     const seen = await asked();
     await box.getByRole("button", { name: /^开始(审阅|补查)$/ }).click();
     await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
-    expect((await sent(page, "tasks.start"))[0]!.params.request).toEqual({
-      ...seen,
-      reread,
-    });
+    expect((await sent(page, "tasks.start"))[0]!.params.request).toEqual(seen);
   });
 }
 

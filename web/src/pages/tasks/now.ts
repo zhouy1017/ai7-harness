@@ -125,13 +125,16 @@ export const lookOf = (
     used,
   ]);
 
-/** 交以前又问了一次，不能照着交的缘由：编辑认过的那一份变了，只是用的线路变了，没有问成（`unread` 是碰到了什么）。 */
-export type Moved = "changed" | "routes" | { unread: string };
+/**
+ * 交以前又问了一次，不能照着交的缘由：编辑认过的那一份变了，只是用的线路变了，临时改用的那一条没有了，
+ * 没有问成（`unread` 是碰到了什么）。
+ */
+export type Moved = "changed" | "routes" | "gone" | { unread: string };
 
 /**
  * 点了开始、还要等一会儿才交的，等好了、要交了，再问一次 `params` 的预览，和点下去那一刻编辑看着的 `seen` 比。
  * 有要认的（`agreed`），那几样有一样不同，认过的就不算了。没有的，编辑看过的是用哪几条线路，只比它，别的由
- * 服务说。`used` 是实际用的线路，没有给的就是照设置的那几档。还能照着交的返回空。
+ * 服务说。`used` 是实际用的线路，没有给的就是照设置的那几档，答空的是没有了。还能照着交的返回空。
  */
 export async function askAgain(
   app: App,
@@ -152,6 +155,7 @@ export async function askAgain(
   } catch (caught) {
     return { unread: metWith(caught) };
   }
+  if (used(now) === undefined) return "gone";
   const look = (preview: TaskPreview) =>
     agreed ? lookOf(preview, used(preview)) : JSON.stringify(used(preview));
   if (look(now) === look(seen)) return undefined;

@@ -2991,3 +2991,40 @@ for (const how of ["没读成", "服务断了又接上", "换过书库"] as cons
     expect(await calls(page, "tasks.start")).toEqual([]);
   });
 }
+
+for (const why of ["没有写下", "没有配模型"] as const) {
+  test(`整篇重写，手改先存成了一版，最后交任务被退回（${why}）：说清楚手改存在哪，不说修改还没有存`, async ({
+    page,
+  }) => {
+    await open(page);
+    await openDoc(page, "新闻稿（二）");
+    await type(page, "手改");
+    await expect(saved(page)).toHaveText("手改已自动保存，还没存成版本");
+    await button(page, "整篇重写").click();
+    await expect(begin(page)).toBeEnabled();
+    await page.evaluate((why) => {
+      const { fake } = window;
+      fake.on("tasks.start", () => {
+        if (why === "没有配模型")
+          throw fake.refusal("TASK_REFUSED", "no_model");
+        throw window.failure({
+          code: "STORAGE_FAILED",
+          reason: { kind: "nothing_written" },
+        });
+      });
+    }, why);
+    await begin(page).click();
+    for (const place of [talk(page), notice(page)]) {
+      await expect(place).toContainText(
+        "你的手改先存成了第 2 版。AI 没有开始改：",
+      );
+      await expect(place).not.toContainText("还在窗口里");
+      await expect(place).not.toContainText("已保存的内容没有变");
+    }
+    expect(await calls(page, "documents.save_version")).toHaveLength(1);
+    // 要去配模型的，右栏里照样给得出去的地方。
+    await expect(
+      talk(page).getByRole("button", { name: "去设置里配模型" }),
+    ).toHaveCount(why === "没有配模型" ? 1 : 0);
+  });
+}

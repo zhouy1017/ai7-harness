@@ -566,7 +566,33 @@ export function FillDialog({
     name: "tasks.preview",
     params: { manuscript: task.manuscript, request },
   } as const;
-  const seen = usePreview(op);
+  // 是不是大改，只照沿用的问法认：带着选好的去问，服务不一定还这么说。
+  const plain = usePreview(op);
+  const major = !!plain.value?.review?.major;
+  const [reread, setReread] = useState<Reread>();
+  // 不是大改了，先前选的作废。
+  useEffect(() => {
+    if (plain.sure && !major) setReread(undefined);
+  }, [plain.sure, major]);
+  // 最后要交的。选好了怎么办的，框里写的、勾的都照它，不照沿用的那一份。
+  const final = major && reread ? { ...request, reread } : request;
+  const decided = useNow<"tasks.preview">(
+    final === request
+      ? undefined
+      : {
+          name: "tasks.preview",
+          params: { manuscript: task.manuscript, request: final },
+        },
+    true,
+  );
+  const seen =
+    final === request
+      ? plain
+      : {
+          ...decided,
+          ...(plain.error && { error: plain.error, again: plain.again }),
+          sure: plain.sure && decided.sure,
+        };
   const preview = seen.value;
   const { same, says: moved } = useSameLibrary();
   const job = jobOf.review(task.manuscript);
@@ -587,7 +613,6 @@ export function FillDialog({
     const chosen = refused?.routes[0]?.route;
     return chosen && idOf(chosen);
   });
-  const [reread, setReread] = useState<Reread>();
   // 选的那一条后来没有了，就是没有选：照设置，框里也写着照设置。
   const picked = preview?.others.find((route) => idOf(route) === other);
   const unset = preview?.routes.some((one) => !one.route) && !picked;
@@ -612,7 +637,6 @@ export function FillDialog({
     const line = used ? name(used) : "还没有配";
     lines.set(line, [...(lines.get(line) ?? []), TIERS[tier]]);
   }
-  const major = preview?.review?.major;
   const restored = useSawRestored(
     !!refused || isRestored(now.value!) || !!preview?.restored,
     look,
@@ -673,27 +697,31 @@ export function FillDialog({
               </button>
             </p>
           )}
-          {major && (
-            <fieldset>
-              <legend>稿件改动很大，以前的结论怎么办</legend>
-              {(
-                [
-                  ["book", "重新通读全书"],
-                  ["reuse_unchecked", "沿用以前的，标明没有复核"],
-                ] as const
-              ).map(([value, label]) => (
-                <label key={value}>
-                  <input
-                    type="radio"
-                    name="ai7-reread"
-                    checked={reread === value}
-                    onChange={() => setReread(value)}
-                  />{" "}
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-          )}
+        </>
+      )}
+      {major && (
+        <fieldset>
+          <legend>稿件改动很大，以前的结论怎么办</legend>
+          {(
+            [
+              ["book", "重新通读全书"],
+              ["reuse_unchecked", "沿用以前的，标明没有复核"],
+            ] as const
+          ).map(([value, label]) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name="ai7-reread"
+                checked={reread === value}
+                onChange={() => setReread(value)}
+              />{" "}
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {preview && (
+        <>
           {unknown.length > 0 && (
             <>
               <p>同样的事上次发过，不知道结果。重发可能会多算一次钱。</p>
@@ -742,7 +770,7 @@ export function FillDialog({
             onSure({
               task: id,
               manuscript: task.manuscript,
-              request: { ...request, reread: reread ?? "reuse" },
+              request: final,
               routes: picked
                 ? preview!.routes.map(({ tier }) => ({ tier, route: picked }))
                 : [],

@@ -3210,12 +3210,19 @@ test("开始审阅在等手头的字存好时，重读的还没回来：等它�
 }) => {
   await ticked(page, { unsaved: true });
   await beginSaving(page);
+  // 先切回来读成过一次一样的，再切一次才扣住。
+  await changedWhileSaving(page, [{}]);
   await heldPreview(page);
   await saveAndAsk(page);
   await releasePreview(page);
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
   await expect(dialog(page)).toHaveCount(0);
-  expect(await sent(page, "tasks.start")).toHaveLength(1);
+  const [only, ...more] = await sent(page, "tasks.start");
+  expect(more).toEqual([]);
+  expect(only!.params.saw_restored).toBe(true);
+  expect(only!.params.resend).toEqual(
+    preview("sent_before_and_unknown").unknown.map(({ attempt }) => attempt),
+  );
 });
 
 for (const at of ["回来了、重读的还没答", "人还在任务页"] as const) {
@@ -3500,25 +3507,254 @@ test("开始审阅正在交以前再问的时候又打了字：不开始，说�
   expect(await sent(page, "tasks.start")).toEqual([]);
 });
 
-test("开始审阅全书改动很大、有要认的，选了怎么办再开始：预览照选的另算也不拦，只交一次", async ({
+/**
+ * 全书改动很大。照“重新通读”算的，比沿用多重读几章、多一处恢复、多用一档。`forgets` 是带着选好的去问，
+ * 服务就不再说是大改。
+ */
+const bigChange = (page: Page, forgets = false) =>
+  page.evaluate((forgets) => {
+    const { preview } = window.served;
+    window.fake.on("tasks.preview", ({ request }) => {
+      if (request.kind !== "review") throw new Error("不是审阅");
+      const book = request.reread === "book";
+      const whole = request.range.kind === "book";
+      return {
+        ...preview,
+        routes: book ? preview.routes : preview.routes.slice(0, 1),
+        restored: preview.restored && preview.restored + (book ? 1 : 0),
+        review: {
+          ...preview.review!,
+          major: whole && !(forgets && request.reread !== "reuse"),
+          reread: book ? 99 : 1,
+        },
+      };
+    });
+  }, forgets);
+const through = (page: Page) =>
+  dialog(page).getByRole("radio", { name: "重新通读全书" });
+const keeping = (page: Page) =>
+  dialog(page).getByRole("radio", { name: /标明没有复核/ });
+const lastAsked = async (page: Page) =>
+  (await sent(page, "tasks.preview")).at(-1)!.params.request;
+/** 开着的框，两种勾都没打，全书改动很大。 */
+const openBig = async (
+  page: Page,
+  { unsaved = false, forgets = false } = {},
+) => {
+  await ticked(page, { unsaved });
+  await bigChange(page, forgets);
+  await toTasks(page);
+  await toReview(page);
+  await expect(through(page)).toBeVisible();
+};
+
+for (const forgets of [false, true]) {
+  test(`开始审阅全书改动很大，选了重新通读：框里写的、勾的、交以前核的、交出去的都是它，只交一次${forgets ? "；服务照选好的回答不再说是大改，那一栏也留着" : ""}`, async ({
+    page,
+  }) => {
+    await openBig(page, { forgets });
+    const box = dialog(page);
+    await expect(box).toContainText("重读 1 章");
+    await expect(box).not.toContainText("高档");
+    expect(await lastAsked(page)).toMatchObject({ reread: "reuse" });
+    await expect(begin(page)).toBeDisabled();
+    await through(page).check();
+    await expect(box).toContainText("重读 99 章");
+    await expect(box).toContainText("高档");
+    await expect(through(page)).toBeChecked();
+    await tick(page);
+    const before = (await sent(page, "tasks.preview")).length;
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    await expect(box).toHaveCount(0);
+    const [only, ...more] = await sent(page, "tasks.start");
+    expect(more).toEqual([]);
+    expect(only!.params.request).toMatchObject({ reread: "book" });
+    expect(only!.params.saw_restored).toBe(true);
+    // 交以前只多问了一次，问的就是交的那一个。
+    const asked = (await sent(page, "tasks.preview")).slice(before);
+    expect(asked.map(({ params }) => params.request)).toEqual([
+      only!.params.request,
+    ]);
+  });
+}
+
+test("开始审阅全书改动很大，选了又改选：勾要重新打，改回来也是；交的是最后选的", async ({
+  page,
+}) => {
+  await openBig(page);
+  // 还没选的时候打的，选了也不算。
+  for (const one of [agreeOf(page), known(page)]) await one.check();
+  await expect(begin(page)).toBeDisabled();
+  await through(page).check();
+  await unticked(page);
+  await tick(page);
+  await keeping(page).check();
+  await expect(dialog(page)).toContainText("重读 1 章");
+  await unticked(page);
+  await tick(page);
+  await through(page).check();
+  await expect(dialog(page)).toContainText("重读 99 章");
+  await unticked(page);
+  await tick(page);
+  await keeping(page).check();
+  await tick(page);
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  expect((await sent(page, "tasks.start"))[0]!.params.request).toMatchObject({
+    reread: "reuse_unchecked",
+  });
+});
+
+test("开始审阅全书改动很大，选了以后重问还没回来：那一栏留着，焦点不丢，不能开始", async ({
+  page,
+}) => {
+  await openBig(page);
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  // 有一帧不在了也算。
+  await through(page).evaluate((one) => {
+    const seen = { gone: false };
+    Object.assign(window, { column: seen });
+    new MutationObserver(() => {
+      seen.gone ||= !one.isConnected;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await through(page).focus();
+  await page.keyboard.press("Space");
+  await expect.poll(() => lastAsked(page)).toMatchObject({ reread: "book" });
+  await expect(through(page)).toBeChecked();
+  await expect(through(page)).toBeFocused();
+  await expect(begin(page)).toBeDisabled();
+  await begin(page).evaluate((button: HTMLButtonElement) => button.click());
+  await releasePreview(page);
+  await expect(dialog(page)).toContainText("重读 99 章");
+  await expect(through(page)).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { column: { gone: boolean } }).column.gone,
+    ),
+  ).toBe(false);
+  expect(await sent(page, "tasks.start")).toEqual([]);
+});
+
+test("开始审阅全书改动很大，选好也勾好了，服务重启：重问没回来时那一栏和选的都留着；读回来一样的，勾还在，交的还是它", async ({
+  page,
+}) => {
+  await openBig(page);
+  await through(page).check();
+  await tick(page);
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  const before = (await sent(page, "tasks.preview")).length;
+  await page.evaluate(() => window.fake.disconnect());
+  // 沿用的和选好的两份都重问。
+  await expect
+    .poll(async () => (await sent(page, "tasks.preview")).length)
+    .toBeGreaterThanOrEqual(before + 2);
+  await expect(begin(page)).toBeDisabled();
+  await expect(through(page)).toBeVisible();
+  await expect(through(page)).toBeChecked();
+  await releasePreview(page);
+  await expect(begin(page)).toBeEnabled();
+  for (const one of [agreeOf(page), known(page)]) {
+    await expect(one).toBeChecked();
+  }
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  expect((await sent(page, "tasks.start"))[0]!.params.request).toMatchObject({
+    reread: "book",
+  });
+});
+
+test("开始审阅全书改动很大，选了重新通读再换成不用选的范围：不带过去；换回来要重新选", async ({
+  page,
+}) => {
+  await openBig(page);
+  await through(page).check();
+  await expect(dialog(page)).toContainText("重读 99 章");
+  await dialog(page)
+    .getByRole("radio", { name: /只审改动/ })
+    .check();
+  await expect(through(page)).toHaveCount(0);
+  await expect
+    .poll(() => lastAsked(page))
+    .toMatchObject({ range: { kind: "changes" }, reread: "reuse" });
+  await expect(dialog(page)).toContainText("重读 1 章");
+  await dialog(page)
+    .getByRole("radio", { name: /全书没有改过/ })
+    .check();
+  await expect(through(page)).toBeVisible();
+  await expect(through(page)).not.toBeChecked();
+  await expect(begin(page)).toBeDisabled();
+  await dialog(page)
+    .getByRole("radio", { name: /只审改动/ })
+    .check();
+  await tick(page);
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  expect((await sent(page, "tasks.start"))[0]!.params.request).toMatchObject({
+    range: { kind: "changes" },
+    reread: "reuse",
+  });
+});
+
+test("开始审阅全书改动很大，照重新通读认过，等手头的字存好时只有通读的那一份变了：不交，重新勾", async ({
+  page,
+}) => {
+  await openBig(page, { unsaved: true });
+  await through(page).check();
+  await tick(page);
+  await beginSaving(page);
+  await page.evaluate(() => {
+    const { fake, served } = window;
+    const { preview } = served;
+    fake.on("tasks.preview", ({ request }) => {
+      const book = request.kind === "review" && request.reread === "book";
+      return {
+        ...preview,
+        routes: book ? preview.routes : preview.routes.slice(0, 1),
+        restored: book ? 7 : 2,
+        review: { ...preview.review!, major: true, reread: book ? 99 : 1 },
+      };
+    });
+  });
+  await saveNow(page);
+  await expect(dialog(page).getByRole("alert")).toContainText(
+    CHANGED_WHILE_SAVING,
+  );
+  expect(await sent(page, "tasks.start")).toEqual([]);
+  await expect(through(page)).toBeChecked();
+  await unticked(page);
+  await tick(page);
+  await begin(page).click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+});
+
+test("开始审阅交以前那一次查出变了，框里重问又读回原来的：两种勾都作废，不能直接再交", async ({
   page,
 }) => {
   await ticked(page);
   await page.evaluate(() => {
-    const { preview } = window.served;
-    // 照“重新通读全书”问的，要重读的多得多。
-    window.fake.on("tasks.preview", ({ request }) => ({
-      ...preview,
-      review: {
-        ...preview.review!,
-        major: true,
-        reread: request.kind === "review" && request.reread === "book" ? 99 : 1,
-      },
-    }));
+    const { fake, served } = window;
+    let once = true;
+    fake.on("tasks.preview", () => {
+      const restored = once ? 7 : 2;
+      once = false;
+      return { ...served.preview, restored };
+    });
   });
-  await toTasks(page);
-  await toReview(page);
-  await dialog(page).getByRole("radio", { name: "重新通读全书" }).check();
+  const before = (await sent(page, "tasks.preview")).length;
+  await begin(page).click();
+  await expect(dialog(page).getByRole("alert")).toContainText(
+    CHANGED_WHILE_SAVING,
+  );
+  await expect
+    .poll(async () => (await sent(page, "tasks.preview")).length)
+    .toBe(before + 2);
+  await expect(agreeOf(page)).toBeEnabled();
+  await unticked(page);
+  await begin(page).evaluate((button: HTMLButtonElement) => button.click());
+  await page.waitForTimeout(200);
+  expect(await sent(page, "tasks.start")).toEqual([]);
   await tick(page);
   await begin(page).click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
@@ -3642,5 +3878,38 @@ for (const [what, restored] of [
     }
     await begin(page).click();
     await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
+for (const asks of [false, true]) {
+  test(`开始审阅选了只这一次改用，等手头的字存好时那一条没有了${asks ? "，有要认的" : ""}：不交，说选的没有了、现在照设置；再点交的是照设置`, async ({
+    page,
+  }) => {
+    if (asks) await ticked(page, { unsaved: true });
+    else {
+      await mount(page, { tasks: [] }, typeUnsaved(page));
+      await button(page, "开始审阅").click();
+    }
+    const which = dialog(page).getByLabel("用哪个模型");
+    await which.selectOption({ index: 1 });
+    if (asks) await tick(page);
+    await beginSaving(page);
+    await page.evaluate(() => {
+      const { preview } = window.served;
+      preview.others = preview.others.map((one) => ({
+        ...one,
+        account: "sample-second" as never,
+      }));
+    });
+    await saveNow(page);
+    await expect(dialog(page).getByRole("alert")).toContainText(
+      "你选的那一条没有了，现在照设置",
+    );
+    expect(await sent(page, "tasks.start")).toEqual([]);
+    await expect(which).toHaveValue("");
+    if (asks) await tick(page);
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    expect((await sent(page, "tasks.start"))[0]!.params.routes).toEqual([]);
   });
 }

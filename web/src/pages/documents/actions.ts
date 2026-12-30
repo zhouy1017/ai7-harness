@@ -16,6 +16,7 @@ import type { ScoreSheet } from "../../generated/ScoreSheet";
 import type { TaskId } from "../../generated/TaskId";
 import type { TaskRequest } from "../../generated/TaskRequest";
 import { useApp } from "../../shell/context";
+import { errorText } from "../../shell/errorText";
 import { errorNotice } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
@@ -76,14 +77,20 @@ export function useActions() {
     app.tell(text);
   };
 
-  const failed = (caught: unknown, rail?: DocumentId): void => {
+  /** `kept` 是手改已经先存成了哪一版：有它就不照平常说影响，那里会说修改还没有存。 */
+  const failed = (caught: unknown, rail?: DocumentId, kept = ""): void => {
     if (caught instanceof Swapped) return refuse(SWAPPED, rail);
-    app.fail(caught);
-    if (!rail) return;
     const { error } = toFailure(caught);
+    let { text } = errorNotice(error, {});
+    if (kept) {
+      const { what, action } = errorText(error);
+      text = `${kept}AI 没有开始改：${what}${action}`;
+      app.tell(text);
+    } else app.fail(caught);
+    if (!rail) return;
     desk.say(rail, {
       from: "ai",
-      text: errorNotice(error, {}).text,
+      text,
       settings:
         error.code === "TASK_REFUSED" &&
         (error.reason.kind === "no_model" ||
@@ -520,7 +527,10 @@ export function useActions() {
       } catch (caught) {
         // 要编辑先认的：由调用的地方问过再带上。
         const ask = refusedFor(caught);
-        if (!ask) throw caught;
+        if (!ask) {
+          failed(caught, document, kept);
+          return false;
+        }
         unconfirmed = { ask, at: base };
         return false;
       }
