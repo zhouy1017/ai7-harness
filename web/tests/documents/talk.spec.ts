@@ -716,7 +716,12 @@ test("叫另写一篇没有回音：在原来那一篇旁边说清楚，不换�
   await openDoc(page, "新闻稿");
   await swap(page).click();
   await targets(page).getByRole("button", { name: "另写一篇" }).click();
-  await page.evaluate(() => window.fake.hold("tasks.start"));
+  // 服务那边已经开始了，只是回话没有送到。
+  await page.evaluate(() =>
+    window.fake.hold("tasks.start", { answered: true }),
+  );
+  // 清单这时也读不到：不然看得见已经在写，用不着编辑去查。
+  await page.evaluate(() => window.fake.hold("documents.page"));
   await say(page, "五百字");
   await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
   await page.evaluate(() => window.fake.disconnect());
@@ -729,9 +734,8 @@ test("叫另写一篇没有回音：在原来那一篇旁边说清楚，不换�
   await button(page, "查一下结果").click();
   await expect(talk(page)).toContainText("查到开始了。");
   await expect(page.locator(".ai7-doc-card")).toBeVisible();
-  const all = await calls(page, "tasks.start");
-  expect(all).toHaveLength(2);
-  expect(all[1]!.id).toBe(all[0]!.id);
+  // 原来断言用同一个写入号再交一次。第 245 条定了只读不写。
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
 });
 
 test("没有回音的，查了才知道没有开始：说的话、选好的还给他", async ({
@@ -758,6 +762,10 @@ test("没有回音的，查了才知道没有开始：说的话、选好的还�
   await button(page, "查一下结果").click();
   await expect(chat(page)).toHaveValue("五百字");
   await expect(aim(page)).toContainText("会另写一篇：书讯，对外用。");
+  // 原来是再交一次，由那一次的拒绝说缺模型。现在只看不交（第 245 条），再说一遍时才说得出缘由。
+  await expect(talk(page)).toContainText("查过了，没有开始。");
+  expect(await calls(page, "tasks.start")).toHaveLength(1);
+  await chat(page).press("Enter");
   await expect(
     talk(page).getByRole("button", { name: "去设置里配模型" }),
   ).toBeVisible();

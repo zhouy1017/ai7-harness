@@ -57,7 +57,10 @@ test("没填密钥、自己的地址没确认，什么也不发", async ({ page 
     .click();
   await page.getByLabel("接口地址").fill("https://relay.example.com/v2");
   await page.getByLabel("自己填地址的密钥").fill(KEY);
-  await button(page, "保存账号").click();
+  // 另开一家，前一家正填着的不再收掉，所以两张表都在。
+  await row(page, "自己填地址")
+    .getByRole("button", { name: "保存账号" })
+    .click();
   await expect(region(page, "用密钥接入")).toContainText("先确认密钥只发到");
   expect(await sent(page, "settings.change")).toEqual([]);
 });
