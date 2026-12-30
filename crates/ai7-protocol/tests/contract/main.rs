@@ -381,6 +381,14 @@ fn a_library_in_use_asks_to_reopen_the_program() {
     assert_eq!(error.scope, ErrorScope::Service);
 }
 
+/// 一时没读出来，要的是再试一次：不是等太久，也不引着编辑重开软件、去恢复备份。
+#[test]
+fn a_read_that_was_interrupted_asks_to_try_again() {
+    let error = ServiceError::from(ErrorKind::StorageFailed(StorageFailed::ReadInterrupted));
+    assert_eq!((error.next, error.retryable), (NextStep::Retry, true));
+    assert_eq!(error.scope, ErrorScope::Request);
+}
+
 /// 日志和退出记录里写的名字，就是协议里的名字。
 #[test]
 fn an_operation_is_logged_under_its_own_name() {

@@ -177,6 +177,84 @@ test("看预览、合拆改章节、确认、打开新书", async ({ page }) => 
   await expect(page.locator(".ai7-bar h1")).toHaveText("出海记");
 });
 
+test("以前的导出记录读不出来的，预览里一条一条列，说得出哪一条；导进来以后不带着", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const book = "b-9" as never;
+    const at = new Date(2025, 2, 4, 9, 5, 7).getTime() / 1000;
+    const unread_sources = {
+      total: 5,
+      first: [
+        {
+          book,
+          title: "秋夜",
+          exported_at: at,
+          number: "3f9a",
+          entry: 3,
+          why: "entry" as const,
+        },
+        {
+          book,
+          title: "秋夜",
+          exported_at: at,
+          number: "3f9a",
+          entry: 4,
+          why: "mark" as const,
+        },
+        {
+          book,
+          title: "春晨",
+          exported_at: null,
+          number: null,
+          entry: null,
+          why: "entry" as const,
+        },
+      ],
+    };
+    window.fake.on("import.open", ({ import: id }) => ({
+      import: id,
+      file_name: "样稿.docx",
+      title: "样稿",
+      converted: false,
+      chapters: 3,
+      paragraphs: 6,
+      characters: 40,
+      revisions: 0,
+      comments: 3,
+      own_comments: 1,
+      issues: 0,
+      items: [],
+      unread_sources,
+    }));
+    window.fake.on("import.confirm", ({ into }) => ({
+      book: window.fake.books[1]!.summary.id,
+      manuscript: into.manuscript,
+      round: "r-1" as never,
+      chapters: 3,
+      paragraphs: 6,
+      characters: 40,
+      suggestions: 0,
+      comments: 3,
+      items: [],
+    }));
+  });
+  await button(page, "选择文件").click();
+  const listed = page.getByRole("region", { name: "读不出来的导出记录" });
+  await expect(listed.getByRole("heading")).toHaveText(
+    "有 5 条以前的导出记录读不出来",
+  );
+  await expect(listed.getByRole("listitem")).toHaveText([
+    /^《秋夜》2025.*09:05:07 导出（导出号 3f9a）的第 3 条：记录本身坏了/,
+    /^《秋夜》2025.*09:05:07 导出（导出号 3f9a）的第 4 条：记录还在/,
+    /^《春晨》有一次导出的一条：记录本身坏了/,
+    "另外还有 2 条没有列出来。书库可能坏了不少，请先存一个备份。",
+  ]);
+  await button(page, "确认导入").click();
+  await expect(page.getByText("导进来了", { exact: true })).toBeVisible();
+  await expect(listed).toHaveCount(0);
+});
+
 test("正在改章名时别的改动刷新了预览，打的字还在，也交上去", async ({
   page,
 }) => {

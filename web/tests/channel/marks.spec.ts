@@ -282,9 +282,27 @@ test("加建议、加批注、回复、接受，库里和稿面一样", async ({
   await comment.getByRole("button", { name: "回复", exact: true }).click();
   await comment.getByRole("textbox").fill("想过了");
   await comment.getByRole("textbox").press("Enter");
-  await expect
-    .poll(() => office.rows("SELECT body FROM mark_replies"))
-    .toEqual([{ body: "想过了" }]);
+  try {
+    await expect
+      .poll(() => office.rows("SELECT body FROM mark_replies"))
+      .toEqual([{ body: "想过了" }]);
+  } catch (error) {
+    // 在托管的机器上红过一次，分不清是慢还是没交出去：记下框里还是不是那些字、存没存、说了什么。都不带稿件的字。
+    // 记不成也不能盖掉原来的错。
+    try {
+      const box = await comment
+        .getByRole("textbox")
+        .evaluateAll((all) =>
+          all.map((one) => (one as HTMLInputElement).value === "想过了"),
+        );
+      const saved = await status(page).allInnerTexts();
+      const said = await notice(page).allInnerTexts();
+      console.log("回复没进库：", JSON.stringify({ box, saved, said }));
+    } catch (missed) {
+      console.log("回复没进库，页面也问不到：", String(missed));
+    }
+    throw error;
+  }
   // 库里有了，页面可能还没听到回音：等框收起来，这一步才算做完。
   await expect(comment.getByRole("textbox")).toHaveCount(0);
 

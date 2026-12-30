@@ -357,6 +357,8 @@ reasons! {
         PackageDamaged,
         /// 总库正被别的程序占着。文件是好的，等它放开就行，不能引着编辑去恢复。
         InUse,
+        /// 这一次读写出错，没读出来，什么也没有写。不是内容坏了，也不是等过了时限：再试一次。
+        ReadInterrupted,
     }
     OutcomeUnknown {
         /// 写入已经交出去，没等到回执。
@@ -765,9 +767,11 @@ impl From<ErrorKind> for ServiceError {
             K::TimedOut(_) => (N::Retry, true, S::Request),
             K::ServiceInterrupted(_) => (N::Reconnect, true, S::Service),
             K::ServiceStopped(_) => (N::SaveCopy, false, S::Service),
-            K::StorageFailed(StorageFailed::NothingWritten | StorageFailed::DiskLow { .. }) => {
-                (N::Retry, true, S::Request)
-            }
+            K::StorageFailed(
+                StorageFailed::NothingWritten
+                | StorageFailed::DiskLow { .. }
+                | StorageFailed::ReadInterrupted,
+            ) => (N::Retry, true, S::Request),
             K::StorageFailed(StorageFailed::BookMissing) => (N::Dismiss, false, S::Book),
             K::StorageFailed(StorageFailed::Damaged) => (N::SaveCopy, false, S::Service),
             K::StorageFailed(StorageFailed::PackageDamaged) => {

@@ -685,6 +685,11 @@ const ERROR_TEXTS: {
       action:
         "多半是同步或者备份的软件，先把它关掉，再重新打开本软件；还不行，就重新开机。",
     },
+    read_interrupted: {
+      what: "本机保存的内容，这一次没有读出来。",
+      impact: "这一步没有做，什么都没有改动。",
+      action: "再试一次；还不行，看看存书稿的磁盘接好没有。",
+    },
   },
   OUTCOME_UNKNOWN: {
     no_receipt: {
