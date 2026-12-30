@@ -771,6 +771,44 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
             }),
         ),
         (
+            "response_import_unread_sources",
+            response(Outcome::Done {
+                data: ActData::ImportOpen(ImportPreview {
+                    import: id(4),
+                    file_name: "收回来.docx".into(),
+                    title: "收回来".into(),
+                    converted: false,
+                    chapters: 1,
+                    paragraphs: 2,
+                    characters: 9,
+                    revisions: 0,
+                    comments: 3,
+                    own_comments: 1,
+                    issues: 0,
+                    items: vec![],
+                    unread_sources: Some(UnreadSources {
+                        total: 2,
+                        first: vec![
+                            UnreadSource {
+                                book: id(1),
+                                title: "秋夜".into(),
+                                exported_at: Some(1_798_600_000),
+                                entry: Some(3),
+                                why: UnreadSourceWhy::Mark,
+                            },
+                            UnreadSource {
+                                book: id(1),
+                                title: "秋夜".into(),
+                                exported_at: None,
+                                entry: None,
+                                why: UnreadSourceWhy::Entry,
+                            },
+                        ],
+                    }),
+                }),
+            }),
+        ),
+        (
             "response_import_issues",
             response(Outcome::Read {
                 data: ReadData::ImportIssues(Page {
@@ -941,6 +979,10 @@ pub fn server_messages() -> Vec<(&'static str, ServerMessage)> {
         (
             "response_library_in_use",
             failed(ErrorKind::StorageFailed(StorageFailed::InUse)),
+        ),
+        (
+            "response_read_interrupted",
+            failed(ErrorKind::StorageFailed(StorageFailed::ReadInterrupted)),
         ),
         (
             "response_disk_low",

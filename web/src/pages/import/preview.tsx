@@ -18,6 +18,7 @@ import type { Steps } from "../../shell/nextStep";
 import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import { useTold } from "../library/told";
+import { UnreadList } from "./unread";
 import { askAboutUnsaved } from "./unsaved";
 import { issueLine, itemLine } from "./words";
 
@@ -246,6 +247,8 @@ export function Preview({
             </ul>
           </section>
         )}
+
+        <UnreadList found={preview.unread_sources} />
 
         {lists && lists.issues.length > 0 && (
           <section aria-label="请看一看">

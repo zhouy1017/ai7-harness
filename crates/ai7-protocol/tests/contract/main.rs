@@ -35,6 +35,7 @@ use ai7_protocol::{
     ops::{
         ActData, ReadData,
         export::ExportOptions,
+        import::ImportReceipt,
         manuscript::{LOCAL_DRAFT_FORMAT, LocalDraft},
     },
 };
@@ -379,6 +380,35 @@ fn a_library_in_use_asks_to_reopen_the_program() {
     let error = ServiceError::from(ErrorKind::StorageFailed(StorageFailed::InUse));
     assert_eq!(error.next, NextStep::RestartApp);
     assert_eq!(error.scope, ErrorScope::Service);
+}
+
+/// 一时没读出来，要的是再试一次：不是等太久，也不引着编辑重开软件、去恢复备份。
+#[test]
+fn a_read_that_was_interrupted_asks_to_try_again() {
+    let error = ServiceError::from(ErrorKind::StorageFailed(StorageFailed::ReadInterrupted));
+    assert_eq!((error.next, error.retryable), (NextStep::Retry, true));
+    assert_eq!(error.scope, ErrorScope::Request);
+}
+
+/// 回执跟着稿次存在库里：以前存的没有“读不出来的导出记录”，照样读；以后再添一项，这一版也照样读。
+#[test]
+fn an_import_receipt_is_read_across_versions() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let mut kept = serde_json::json!({
+        "book": id, "manuscript": id, "round": id, "chapters": 1, "paragraphs": 2,
+        "characters": 9, "suggestions": 0, "comments": 3, "items": [],
+    });
+    let old: ImportReceipt = serde_json::from_value(kept.clone()).unwrap();
+    assert_eq!(old.unread_sources, None);
+    // 都读得出的，写出来和以前一个字不差。
+    assert_eq!(serde_json::to_value(&old).unwrap(), kept);
+
+    kept["unread_sources"] = serde_json::json!({ "total": 1, "first": [{
+        "book": id, "title": "秋夜", "exported_at": null, "entry": 3, "why": "entry",
+    }]});
+    kept["added_later"] = serde_json::json!(1);
+    let new: ImportReceipt = serde_json::from_value(kept).unwrap();
+    assert_eq!(new.unread_sources.unwrap().total, 1);
 }
 
 /// 日志和退出记录里写的名字，就是协议里的名字。

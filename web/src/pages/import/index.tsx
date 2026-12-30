@@ -13,6 +13,7 @@ import { toFailure } from "../../transport/host";
 import { randomId } from "../../transport/id";
 import "./import.css";
 import { Preview } from "./preview";
+import { UnreadList } from "./unread";
 import { askAboutUnsaved } from "./unsaved";
 import { itemLine } from "./words";
 
@@ -343,6 +344,7 @@ function Receipt({
           ))}
         </ul>
       )}
+      <UnreadList found={receipt.unread_sources} />
       <button type="button" class="primary" onClick={() => void open()}>
         打开这本书
       </button>{" "}

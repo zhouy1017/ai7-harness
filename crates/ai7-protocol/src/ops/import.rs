@@ -39,6 +39,43 @@ pub struct ImportPreview {
     pub issues: u32,
     /// 哪些东西会变样或者进不来。
     pub items: Vec<ImportItem>,
+    /// 查批注是不是从本机导出去的时候，有几条导出记录读不出来。都读得出就没有这一项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_sources: Option<UnreadSources>,
+}
+
+/// 读不出来的导出记录。它们可能和这份稿子不相干：只说认不全，不说这份稿里丢了几条。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UnreadSources {
+    pub total: u32,
+    /// 前面的几条，至多 [`UNREAD_SOURCES_SHOWN`] 条。
+    pub first: Vec<UnreadSource>,
+}
+
+/// 一次至多逐条列出多少条读不出来的导出记录。
+pub const UNREAD_SOURCES_SHOWN: usize = 20;
+
+/// 哪一条读不出来、为什么。不带批注和稿件里的字。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct UnreadSource {
+    pub book: BookId,
+    /// 书名。
+    pub title: String,
+    /// 哪一次导出的，1970 年起的秒数。连这个也读不出来就没有。
+    pub exported_at: Option<i64>,
+    /// 那一次导出里的第几条，从 1 数起。读不出来就没有。
+    pub entry: Option<u32>,
+    pub why: UnreadSourceWhy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadSourceWhy {
+    /// 导出记录这一行读不懂：认不出这条批注是从这里导出去的。
+    Entry,
+    /// 记录读得懂，它指着的那条标记读不懂：认得出是从这里导出去的，说不清当时是谁写的。
+    Mark,
 }
 
 /// 一类东西怎么处理、有几处。
@@ -254,6 +291,10 @@ pub struct ImportReceipt {
     pub suggestions: u32,
     pub comments: u32,
     pub items: Vec<ImportItem>,
+    /// 和 [`ImportPreview::unread_sources`] 一样，跟着稿次存下来。以前存的回执里没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_sources: Option<UnreadSources>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

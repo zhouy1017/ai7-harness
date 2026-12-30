@@ -231,6 +231,7 @@ impl Preview {
             own_comments: self.own.iter().filter(|own| **own).count() as u32,
             issues: self.issues().len() as u32,
             items: self.items(),
+            unread_sources: None,
         }
     }
 
