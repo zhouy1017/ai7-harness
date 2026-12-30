@@ -1,6 +1,6 @@
 //! 建议和批注：哪些带、哪些作者的原样留着、写在哪几个字上，和导出账。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ai7_protocol::{
     ids::{MarkId, ReplyId},
@@ -23,9 +23,13 @@ use super::{
     xml::{El, writable},
 };
 use crate::{
-    import::Annotation,
+    import::{Annotation, moved_out},
     model::{self, Document, Inline, RevisionKind},
 };
+
+pub(super) mod ring;
+
+use ring::Ring;
 
 /// 编辑自己署的名。
 pub(super) const EDITOR: &str = "编辑";
@@ -70,12 +74,14 @@ pub(super) struct Suggested<'a> {
     base: Option<usize>,
     /// 作者的：那一处修订在原件里排第几。别的排在最后。
     turn: usize,
+    /// 作者的：换上的字写在删掉的第几个字前面。写在最后的没有。另写时也这样，圈着哪一头的批注才圈得准。
+    split: Option<usize>,
     /// 作者的：由原件里挨着的几处合成的，各是哪天。
     dates: Dates,
     /// 原件里的那一处修订原样留着：哪个单元的第几处。
     pub alive: Option<(usize, usize)>,
     /// 写进去的字上记着的号。
-    token: u32,
+    pub token: u32,
     /// 只盖到半个拆不开的元素，整个换掉时，前后多带上几个字。
     pub around: (usize, usize),
 }
@@ -220,6 +226,20 @@ pub(super) struct Marks<'a> {
     circles: BTreeMap<usize, Circle>,
     /// 其中段落挪了、并了、删了的：记号留在原处，圈着的就不是那几个字了。圈着的字现在在哪里。
     drifted: BTreeMap<usize, Remains>,
+    /// 每一条圈着作者插进来的哪几个字。
+    rings: Vec<Ring>,
+    /// 编辑自己的批注收回来的、作者的批注改写过的，这次按新的号写在哪里：按原件的第几条记。
+    own: HashMap<usize, ring::Site<'a>>,
+    /// 各处的第几项是从原件的哪里搬来的，只用来看圈着的字准不准。`Err`：单凭一个字认的，说不准。
+    pub claims: Vec<Vec<Result<Option<u32>, ()>>>,
+    /// 其中圈不准的，已经说过了。
+    pub loosened: HashSet<usize>,
+    /// 编辑重新放过位置的，照新的位置写。
+    pub replaced: HashSet<usize>,
+    /// 还圈着插进来的字的。
+    circled: HashSet<usize>,
+    /// 要把它们圈准，还得重写原件的哪几个单元。
+    pub wants: HashSet<usize>,
     /// 现稿哪几段、原件哪几个单元要重写。
     pub needs: HashSet<usize>,
     pub touched: HashSet<usize>,
@@ -232,7 +252,7 @@ pub(super) struct Marks<'a> {
     /// 哪几条有引用。没有引用的，Word 里看不见。
     cited: HashSet<usize>,
     /// 每条原有批注归到最上面的哪一条。
-    tops: Vec<usize>,
+    pub tops: Vec<usize>,
     pub dropped: HashSet<usize>,
     /// 起止挪了地方、另写的原有批注。
     pub moved_away: HashSet<usize>,
@@ -453,6 +473,8 @@ struct Known {
     whole: Option<(usize, usize)>,
     /// 原件里的第几处修订，移动也算：排先后用。
     revision: Option<usize>,
+    /// 换上的字写在删掉的第几个字前面。写在最后的、分在几处的没有。
+    split: Option<usize>,
     dates: Dates,
 }
 
@@ -465,9 +487,12 @@ fn revisions(book: &Book<'_>, elements: &[(&El, (bool, bool))]) -> Vec<Known> {
         end: u32,
         removed: String,
         added: String,
+        /// 换上的字各写在删掉的第几个字前面。
+        splits: BTreeSet<usize>,
         dates: Dates,
     }
     let base = book.base;
+    let moved_out = moved_out(book.doc);
     let mut found: Vec<Known> = Vec::new();
     while found.len() < base.suggestions.len() {
         let at = found.len();
@@ -508,7 +533,12 @@ fn revisions(book: &Book<'_>, elements: &[(&El, (bool, bool))]) -> Vec<Known> {
                     }
                     (Some(revision), None) => {
                         let moved = book.doc.revisions[revision].kind == RevisionKind::Move;
+                        // 移过来的不成建议：旁边有一笔插入和它一模一样的，不能认到它头上。
+                        if moved && moved_out[revision] {
+                            continue;
+                        }
                         let change = changes.entry((revision, moved)).or_insert(new);
+                        change.splits.insert(change.removed.chars().count());
                         change.added.push_str(&run.text);
                         change.dates.added.push((count, date(known.0, revision)));
                     }
@@ -531,9 +561,12 @@ fn revisions(book: &Book<'_>, elements: &[(&El, (bool, bool))]) -> Vec<Known> {
             found.push(match taken {
                 Some(((revision, _), change)) => {
                     let still = book.doc.revisions[revision].kind != RevisionKind::Move;
+                    let count = change.removed.chars().count();
+                    let split = change.splits.first().filter(|_| change.splits.len() == 1);
                     Known {
                         whole: still.then_some((unit, revision)),
                         revision: Some(revision),
+                        split: split.copied().filter(|split| *split < count),
                         dates: change.dates,
                     }
                 }
@@ -572,6 +605,13 @@ impl<'a> Marks<'a> {
             moved: Vec::new(),
             circles: BTreeMap::new(),
             drifted: BTreeMap::new(),
+            rings: Vec::new(),
+            own: HashMap::new(),
+            claims: Vec::new(),
+            loosened: HashSet::new(),
+            replaced: HashSet::new(),
+            circled: HashSet::new(),
+            wants: HashSet::new(),
             needs: HashSet::new(),
             touched: HashSet::new(),
             spots: vec![Vec::new(); doc.comments.len()],
@@ -713,6 +753,7 @@ impl<'a> Marks<'a> {
                         veils,
                         base: original,
                         turn: usize::MAX,
+                        split: None,
                         dates: Dates::default(),
                         alive: None,
                         token: 0,
@@ -894,11 +935,9 @@ impl<'a> Marks<'a> {
         );
         let before = spots.iter().min() < first_of.first();
         let after = spots.iter().max() > last_of.last();
-        // 一个字也没圈着的，作者自己插在那里、段里又没动过的不算：在圈里还是圈外，原件里已经是那样了。
-        let hollow = book.base.comments[all[0].0].stands.is_some();
+        // 作者自己插在那里、段里又没动过的不算：在圈里还是圈外，原件里已经是那样了。
         let theirs = |one: &Suggested<'_>| {
-            let base = one.base.filter(|_| hollow);
-            base.is_some_and(|at| {
+            one.base.is_some_and(|at| {
                 let base = &book.base.suggestions[at];
                 book.places[one.paragraph] == Some(base.paragraph)
                     && book.paragraph(one.paragraph).text
@@ -981,13 +1020,17 @@ impl<'a> Marks<'a> {
     /// 重叠的建议：作者原样留着的优先，再按先来的写成修订，后来的改成批注。
     fn settle(&mut self, book: &Book<'a>, elements: &[(&El, (bool, bool))]) {
         let options = book.request.options;
-        if self.suggested.is_empty() {
+        let circled = book.marked && options.comments && !self.circles.is_empty();
+        if self.suggested.is_empty() && !circled {
             return;
         }
         let mut known = match book.marked {
             true => revisions(book, elements),
             false => Vec::new(),
         };
+        if circled {
+            self.find_rings(book, &known);
+        }
         // 导入时一处一处的先后不一定是原件里的先后。
         let mut turns: HashMap<usize, usize> = HashMap::new();
         for inline in book.doc.paragraphs.iter().flat_map(|one| &one.content) {
@@ -1002,9 +1045,11 @@ impl<'a> Marks<'a> {
             let Known {
                 whole,
                 revision,
+                split,
                 dates,
             } = std::mem::take(&mut known[at]);
             one.dates = dates;
+            one.split = split;
             let turn = revision.and_then(|one| turns.get(&one));
             one.turn = turn.copied().unwrap_or(usize::MAX);
             let base = &book.base.suggestions[at];
@@ -1013,6 +1058,7 @@ impl<'a> Marks<'a> {
             if !quote.eq(base.quote.chars()) {
                 // 重新定位过，去掉的不是原来那几个字了。
                 one.dates.removed.clear();
+                one.split = None;
             } else if book.places[one.paragraph] == Some(base.paragraph) {
                 one.alive = whole;
             }
@@ -1236,14 +1282,14 @@ impl<'a> Marks<'a> {
         let live = std::mem::take(&mut self.live);
         let mut overlay: Vec<Overlay> = regions
             .iter()
-            .map(|region| Overlay::new(&region.items, leaves, book, &live))
+            .map(|region| Overlay::new(region, leaves, book, &live))
             .collect();
         self.write_suggestions(book, &home, &mut overlay)?;
         let numbers = &mut Numbers::new(book.doc);
         let mut code = 0;
         self.write_replies(book, numbers, &mut code)?;
         self.write_threads(book, &home, &mut overlay, numbers, &mut code)?;
-        self.rest(book, &home, &mut overlay)?;
+        self.rest(book, (leaves, &live), (regions, &home), &mut overlay)?;
         let inserts: Vec<_> = overlay.into_iter().map(Overlay::finish).collect();
         for (region, changes) in regions.iter_mut().zip(inserts) {
             changes.apply(&mut region.items);
@@ -1513,8 +1559,21 @@ impl<'a> Marks<'a> {
             let nth = suggested.get(&mark.id).copied();
             let nth = nth.filter(|_| thread.from == thread.to);
             let (from, to) = self.surround(home, overlay, &ids, (thread.from, thread.to), nth)?;
+            let id = ids.swap_remove(0);
+            let note = ring::note_of(book, mark).filter(|_| book.marked);
+            if let Some((comment, note)) = note.and_then(|one| Some((one.comment?, one))) {
+                let site = ring::Site {
+                    id: id.clone(),
+                    span: Some((from, to)),
+                    placed: true,
+                    note,
+                    torn: false,
+                    moved: true,
+                };
+                self.own.insert(comment, site);
+            }
             self.placed.push(Placed {
-                id: ids.swap_remove(0),
+                id,
                 from,
                 to,
                 point: thread.from == thread.to,
@@ -1558,7 +1617,8 @@ impl<'a> Marks<'a> {
     fn rest(
         &mut self,
         book: &Book<'a>,
-        home: &HashMap<usize, usize>,
+        shown: (&Leaves<'_>, &Live),
+        (regions, home): (&[Region], &HashMap<usize, usize>),
         overlay: &mut [Overlay<'_, '_>],
     ) -> Result<(), Failed> {
         let mut covers: HashMap<u32, Cover> = HashMap::new();
@@ -1578,7 +1638,11 @@ impl<'a> Marks<'a> {
             if !moved.contains(&nth) && !(written && cover.is_some()) {
                 continue;
             }
-            let fresh = held.spilled || held.torn;
+            // 导入时扩成的旁边那个字换成了别的几个字的，是编辑重新放过的：碰巧收在同一个字上也要另写。
+            let text = book.paragraph(from.0).text.chars();
+            let words = text.skip(from.1).take(to.1.saturating_sub(from.1));
+            let replaced = held.note.stands.is_some() && !words.eq(held.note.quote.chars());
+            let fresh = held.spilled || held.torn || replaced;
             if !fresh && cover.is_some_and(|one| one.is(from, to) && !one.apart) {
                 continue;
             }
@@ -1630,6 +1694,7 @@ impl<'a> Marks<'a> {
             }
         }
         let lost = self.astray(book, home, overlay)?;
+        self.write_rings(book, shown, (regions, home), overlay);
         // 不记修订时，字删光了的批注没有东西可批，一起删掉，说一声。
         if !book.track {
             let mut emptied: Vec<u32> = covers
@@ -1642,7 +1707,8 @@ impl<'a> Marks<'a> {
             emptied.dedup();
             for comment in emptied {
                 let top = self.tops[comment as usize];
-                if self.moved_away.contains(&top) || top != comment as usize {
+                let some = self.moved_away.contains(&top) || self.circled.contains(&top);
+                if some || top != comment as usize {
                     continue;
                 }
                 let family = (0..self.tops.len()).filter(|&at| self.tops[at] == top);
@@ -1662,6 +1728,11 @@ impl<'a> Marks<'a> {
     /// 起止写在段落之间、段落又动过的有没有。有的要先认出搬走的字是哪几个，再 [`trace`](Self::trace)。
     pub(super) fn strayed(&self) -> bool {
         !self.drifted.is_empty()
+    }
+
+    /// 有没有批注要照作者插进来的字圈。
+    pub(super) fn ringed(&self) -> bool {
+        !self.rings.is_empty()
     }
 
     /// 那几条圈着的字现在在哪里。`regions` 里搬来的字已经认过。
@@ -2093,6 +2164,8 @@ struct Overlay<'i, 'a> {
     places: HashMap<At, usize>,
     /// 第几项属于哪一个拆不开的元素。
     whole: HashMap<usize, u32>,
+    /// 在全文里的先后。
+    key: (usize, i8),
     changes: Changes,
     leaves: &'i Leaves<'i>,
 }
@@ -2112,6 +2185,8 @@ const WORDS: u8 = 1;
 const ENDS: u8 = 2;
 const POINT: u8 = 3;
 const STARTS: u8 = 4;
+/// 写在换掉的字前面、中间的，从后面那个字起圈的也圈着它。
+const AHEAD: u8 = 5;
 
 impl Changes {
     fn apply(mut self, items: &mut Vec<Item>) {
@@ -2136,7 +2211,8 @@ impl Changes {
 }
 
 impl<'i, 'a> Overlay<'i, 'a> {
-    fn new(items: &'i [Item], leaves: &'i Leaves<'i>, book: &'i Book<'a>, live: &'i Live) -> Self {
+    fn new(region: &'i Region, leaves: &'i Leaves<'i>, book: &'i Book<'a>, live: &'i Live) -> Self {
+        let items = &region.items;
         let mut places = HashMap::new();
         let mut whole = HashMap::new();
         for (nth, item) in items.iter().enumerate() {
@@ -2162,6 +2238,7 @@ impl<'i, 'a> Overlay<'i, 'a> {
             items,
             places,
             whole,
+            key: ring::key(book, region),
             changes: Changes::default(),
             leaves,
         }
@@ -2328,6 +2405,7 @@ impl<'i, 'a> Overlay<'i, 'a> {
             }
             let mut words_at = None;
             let mut before = first;
+            let mut parted = None;
             for at in first..=last {
                 if counts(&self.items[at], self.leaves) {
                     self.changes.taken.insert(at);
@@ -2335,6 +2413,9 @@ impl<'i, 'a> Overlay<'i, 'a> {
                         .at
                         .filter(|at| at.0 == paragraph && at.1 < end);
                     let nth = mine.and_then(|at| at.1.checked_sub(start));
+                    if nth.is_some() && nth == one.split {
+                        parted = Some(at);
+                    }
                     let sg = nth.map_or(signs.rest, |nth| signs.removed(nth));
                     self.changes.marked.push((at, sg));
                     before = at + 1;
@@ -2343,7 +2424,13 @@ impl<'i, 'a> Overlay<'i, 'a> {
                     words_at.get_or_insert(before);
                 }
             }
-            (words_at.unwrap_or(last + 1), WORDS)
+            match words_at {
+                Some(at) => (at, WORDS),
+                None => match parted.filter(|_| !remade) {
+                    Some(at) => (at, AHEAD),
+                    None => (last + 1, WORDS),
+                },
+            }
         } else {
             (self.point((paragraph, start)), POINT)
         };

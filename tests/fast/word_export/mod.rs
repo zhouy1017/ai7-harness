@@ -28,6 +28,7 @@ mod thrice;
 mod toggle;
 mod twins;
 pub mod veils;
+pub mod wrote;
 
 pub use book::{AT, Book};
 

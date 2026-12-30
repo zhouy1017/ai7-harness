@@ -149,6 +149,9 @@ pub(super) struct Book<'a> {
     pub torn: &'a HashSet<usize>,
     /// 作者记在这些段落标记上的修订要写成普通的：留着，接受或拒绝时会把稿件里分开的两段连起来。
     pub settled: HashSet<usize>,
+    /// 作者插的段落标记里，后面本来没有段、现在跟上了新段的那些：写成普通的，退回起来和原件一样，前面的字
+    /// 不会并到新段里去、照新段的样子变得看不见。
+    pub(super) apart: HashSet<usize>,
     /// 现稿和原件稿件里，各段的字藏不藏。
     pub veils: Veils,
     pub known_veils: Veils,
@@ -295,6 +298,7 @@ impl<'a> Book<'a> {
             boxed: original.boxed,
             torn: original.torn,
             settled: HashSet::new(),
+            apart: HashSet::new(),
             veils: Veils::marked(
                 request
                     .paragraphs
@@ -320,8 +324,18 @@ impl<'a> Book<'a> {
             self.settled = match (self.marked, self.track) {
                 (true, false) => self.settled(),
                 (true, true) => HashSet::new(),
-                (false, _) => self.followed(),
+                (false, _) => self.followed(|at| self.doc.paragraphs[at].mark.deleted.is_some()),
             };
+            if self.track {
+                let all = &self.doc.paragraphs;
+                self.apart = self.followed(|at| {
+                    let (one, two) = (&all[at], all.get(at + 1));
+                    let next = two.is_some_and(|two| {
+                        (one.part, &one.note, one.cell) == (two.part, &two.note, two.cell)
+                    });
+                    one.mark.inserted.is_some() && !next
+                });
+            }
         }
     }
 
@@ -788,8 +802,8 @@ impl<'a> Book<'a> {
         found.map(|one| one.1)
     }
 
-    /// 作者删掉的段落标记里，原来后面没有段可连、现在可能跟上了新段的那些。
-    fn followed(&self) -> HashSet<usize> {
+    /// 要看的段落标记里，后面现在跟上了新段的那些。作者删掉的，原来后面都没有段可连。
+    fn followed(&self, wanted: impl Fn(usize) -> bool) -> HashSet<usize> {
         let mut out = HashSet::new();
         // 前面最近的没挪过的一段在哪个单元，后面跟没跟着新段。
         let mut last: Option<(usize, bool)> = None;
@@ -807,7 +821,7 @@ impl<'a> Book<'a> {
                     .iter()
                     .filter(|one| !one.laids.is_empty());
                 let marks = filled.map(|one| one.paragraphs.end - 1);
-                out.extend(marks.filter(|&at| self.doc.paragraphs[at].mark.deleted.is_some()));
+                out.extend(marks.filter(|&at| wanted(at)));
             }
             last = Some((unit, false));
         }
@@ -1188,7 +1202,7 @@ impl<'a> Book<'a> {
                     || unit
                         .paragraphs
                         .clone()
-                        .any(|one| self.settled.contains(&one))
+                        .any(|one| self.settled.contains(&one) || self.apart.contains(&one))
             })
             .collect();
 

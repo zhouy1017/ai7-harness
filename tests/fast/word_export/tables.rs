@@ -682,6 +682,45 @@ fn every_listing_counts_for_its_own_cell_and_its_own_words() {
     }
 }
 
+/// 有一处套表算不清是谁动的，只放过字并进去的那一格：别的格少列了照样看得出来。
+#[test]
+fn a_cell_that_cannot_be_told_does_not_excuse_the_others() {
+    let within = table("Cleared", &[&plain("里头")]);
+    let nested = torn(1, "", &dress("", "并过")) + &within + &plain("外尾");
+    let other = torn(2, "", &dress("", "音注")) + &styled(UNSEEN, &dress("", "密语"));
+    let out = plain("起。") + &table("Head", &[&nested]) + &plain("当中。");
+    let out = out + &table("Head", &[&plain("首"), &other]) + &plain("末。");
+    let book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
+    let mut built = check(&book, ExportOptions::CLEAN).unwrap();
+    let said = |one: &Lost, at: usize| one.body.contains(&format!("第 {at} 段在表格里"));
+    let all: Vec<_> = built.lost.iter().map(|one| one.body.clone()).collect();
+    let nth = (0..all.len()).rfind(|&nth| all[nth].contains("段在表格里"));
+    assert_eq!(all.len(), 2, "{all:?}");
+    let one = built.lost.remove(nth.unwrap());
+    assert!(!said(&one, 2), "{all:?}");
+    listed_right(&book, ExportOptions::CLEAN, &built).unwrap_err();
+}
+
+/// 同一格里本来就有一个直接写着隐藏的同样的字：没有把它换掉、另抄一份，就不能拿它来抵补写的那一个。
+#[test]
+fn a_letter_already_hidden_does_not_excuse_another_like_it() {
+    let ruby = "<w:r><w:ruby><w:rt><w:r><w:t>yin</w:t></w:r></w:rt>\
+                <w:rubyBase><w:r><w:t>音</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    let cell = torn(1, "", ruby) + &styled(UNSEEN, &dress("", "密语"));
+    let cell = para(&dress("<w:vanish/>", "音")) + &cell;
+    let out = plain("头一段。") + &table("Head", &[&plain("首"), &cell]) + &plain("末段。");
+    let mut book = Book::open(docx(&out, &[("styles", &styles())]), IntoText);
+    book.replace(0, "头", "开");
+    for options in [SHOWN, PLAIN] {
+        let mut built = check(&book, options).unwrap();
+        let all: Vec<_> = built.lost.iter().map(|one| one.body.clone()).collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert!(all[0].contains("这里动过的 1 个字"), "{all:?}");
+        built.lost.clear();
+        listed_right(&book, options, &built).unwrap_err();
+    }
+}
+
 /// 从表格外面剪了贴进说不准的格子里的，说的是贴到了哪一段：外面那一段不在表格里。
 #[test]
 fn words_pasted_into_a_table_are_told_where_they_are_now() {

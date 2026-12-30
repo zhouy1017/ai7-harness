@@ -9,24 +9,31 @@ use std::{
     rc::Rc,
 };
 
-use ai7_protocol::ops::import::HiddenWhy;
+use ai7_protocol::{
+    ids::MarkId,
+    ops::{import::HiddenWhy, marks::MarkState},
+};
+
 use ai7_text::{diff, fingerprint, utf16_len};
 
 use super::{
-    BlockedWhy, Failed,
+    BlockedWhy, Failed, Which,
     compose::{Book, rank},
     flatten::is_run,
     leaves::{
         Cut, End, Kind, Leaf, Leaves, NONE, Reading, Role, comment_mark, is_deletion, is_insertion,
         kept, mark_deleter, model_key,
     },
-    marks::{Marks, Placed},
+    marks::{
+        Marks, Placed,
+        ring::{accepted, marks_of},
+    },
     plan::{At, characters},
     seen::{Backdrop, Look, Seen, Setting, Stress},
     veil::{Veil, alike},
     xml::El,
 };
-use crate::model::{Anchor, Document, Inline, View};
+use crate::model::{Anchor, Document, Inline, RevisionKind, View};
 
 /// 一条批注的起、止、引用：在第几个字以前，排在第几。
 #[derive(Default, Clone, Copy)]
@@ -216,6 +223,8 @@ pub(super) struct Origins<'s> {
     pub stays: Vec<Vec<bool>>,
     /// 单凭一个字一样认的，说不上是搬来的。
     pub chance: Vec<Vec<bool>>,
+    /// 另写出来的，不是原件里的那个记号。
+    pub typed: Vec<Vec<bool>>,
     /// 第几条建议换上的每一个字，也这样记。
     pub added: HashMap<u32, Vec<Option<usize>>>,
 }
@@ -1063,6 +1072,8 @@ struct Expected<'s> {
     stream: Stream,
     /// 每个字是原件的哪一个，见 [`Origins`]。后面没有的不写。
     from: Vec<Option<usize>>,
+    /// 第几条建议换上的字，是第几个到第几个。
+    swapped: Vec<(usize, Range<usize>)>,
     /// 作者插的、原样照抄的字，是第几个到第几个。
     alive: Vec<Range<usize>>,
     origins: &'s Origins<'s>,
@@ -1103,6 +1114,7 @@ impl<'s> Expected<'s> {
         let mut out = Self {
             stream: Stream::default(),
             from: Vec::new(),
+            swapped: Vec::new(),
             alive: Vec::new(),
             origins,
             owners: Vec::new(),
@@ -1141,8 +1153,8 @@ impl<'s> Expected<'s> {
                 // 制表符读回来是空格。
                 let new = one.replacement.chars().map(plain);
                 let count = new.clone().count();
-                // 认得出是从原件的哪里搬来的。
-                let known = origins.added.get(&(nth as u32));
+                // 认得出是从原件的哪里搬来的。前面有的建议改成了批注，这里的先后就不是写的时候那个号。
+                let known = origins.added.get(&one.token);
                 // 连着整个换掉的元素里没盖到的字，前后几个不是换上的。
                 let (head, tail) = one.around;
                 let known = known.filter(|all| all.len() == head + count + tail);
@@ -1150,6 +1162,7 @@ impl<'s> Expected<'s> {
                 let begin = out.stream.text.len();
                 let new = new.zip(&one.veils).enumerate();
                 out.extend(new.map(|(at, one)| (one.0, *one.1, known(at))));
+                out.swapped.push((nth, begin..out.stream.text.len()));
                 if one.alive.is_some() {
                     out.alive.push(begin..out.stream.text.len());
                 }
@@ -1234,6 +1247,109 @@ impl<'s> Expected<'s> {
             .checked_sub(1)
             .or((!self.owners.is_empty()).then_some(0))?;
         Some(self.owners[found].1)
+    }
+
+    /// 现稿的一个字排在第几个。建议删掉的没有。
+    fn place(&self, (current, at): (usize, usize)) -> Option<usize> {
+        let mut swaps = self.places[current].1.iter();
+        let gone = swaps.any(|one| one.start <= at && at < one.end);
+        (!gone).then(|| self.bounds((current, at), Side::Start).1)
+    }
+
+    /// 建议删掉的一个字原来在第几个字以前：换上的字原来写在它前面的，在换上的后面。
+    fn struck(
+        &self,
+        book: &Book<'_>,
+        (marks, splits): (&Marks<'_>, &Splits),
+        (current, at): (usize, usize),
+    ) -> usize {
+        for (nth, range) in &self.swapped {
+            let one = &marks.suggested[*nth];
+            if one.paragraph != current || !(one.start..one.end).contains(&at) {
+                continue;
+            }
+            // 插在它前面的另一笔写在它前面，它在自己这一条换上的字前面。
+            let own = range.start;
+            let Some(Which::Suggestion(base)) = one.mark.imported.map(|one| one.which) else {
+                return own;
+            };
+            let text = book.paragraph(current).text.chars();
+            let words = text.skip(one.start).take(one.end - one.start);
+            let same = words.eq(book.base.suggestions[base as usize].quote.chars());
+            let split = splits.get(&(base as usize)).filter(|_| same);
+            if split.is_some_and(|split| at - one.start >= *split) {
+                return range.end;
+            }
+            return own;
+        }
+        self.bounds((current, at), Side::Start).0
+    }
+
+    /// 原件的第几个字到第几个字里，建议删掉的几个原来在第几个字以前。
+    fn removed(
+        &self,
+        book: &Book<'_>,
+        known: (&Marks<'_>, &Splits),
+        (from, to): (usize, usize),
+    ) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (current, letters) in self.origins.letters.iter().enumerate() {
+            for (at, _) in letters
+                .iter()
+                .enumerate()
+                .filter(|one| one.1.is_some_and(|one| (from..to).contains(&one)))
+            {
+                if self.place((current, at)).is_none() {
+                    out.push(self.struck(book, known, (current, at)));
+                }
+            }
+        }
+        out
+    }
+
+    /// 每一个字是谁写的。
+    fn sorts(&self, book: &Book<'_>, marks: &Marks<'_>) -> Vec<Sort> {
+        let mut out = vec![Sort::New; self.stream.text.len()];
+        for (current, from) in self.origins.letters.iter().enumerate() {
+            let (chance, typed) = (&self.origins.chance[current], &self.origins.typed[current]);
+            // 另写的一个字，前后都接不上原件里前后的字：碰巧一样，说不上是搬来的。
+            let known = |at: &usize| {
+                from[*at].is_some_and(|one| {
+                    let before = at.checked_sub(1).and_then(|at| from[at]);
+                    let after = from.get(at + 1).copied().flatten();
+                    let beside = before.is_some_and(|two| two + 1 == one) || after == Some(one + 1);
+                    !chance[*at] && (!typed[*at] || beside)
+                })
+            };
+            let known = (0..from.len()).filter(known);
+            for place in known.filter_map(|at| self.place((current, at))) {
+                out[place] = Sort::Old;
+            }
+        }
+        for (nth, range) in &self.swapped {
+            let mark = marks.suggested[*nth].mark;
+            if let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which) {
+                let same = book.base.suggestions[base as usize].replacement
+                    == mark.replacement.as_deref().unwrap_or_default();
+                for (at, place) in range.clone().enumerate() {
+                    out[place] = Sort::Added(base as usize, same.then_some(at), false);
+                }
+            }
+        }
+        for mark in book.request.marks {
+            if let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which)
+                && mark.state == MarkState::Accepted
+                && let Some((current, from)) = accepted(book, mark)
+            {
+                let count = mark.replacement.iter().flat_map(|one| one.chars()).count();
+                for at in 0..count {
+                    if let Some(place) = self.place((current, from + at)) {
+                        out[place] = Sort::Added(base as usize, Some(at), true);
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn bounds(&self, (paragraph, at): (usize, usize), side: Side) -> (usize, usize) {
@@ -1746,6 +1862,443 @@ impl<'a, 'b> Remains<'a, 'b> {
     }
 }
 
+/// 原件里的一条批注圈着作者插进来的哪几个字：第几条建议的第几个。
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Kept {
+    added: BTreeMap<usize, Vec<bool>>,
+    /// 还圈着别的字，或者图和注号。
+    more: bool,
+}
+
+impl Kept {
+    /// 第几条建议的第几个字圈着没有。`None`：建议改写过，原来又只圈着一部分，说不准。
+    fn has(&self, base: usize, at: Option<usize>) -> Option<bool> {
+        let Some(all) = self.added.get(&base) else {
+            return Some(false);
+        };
+        match at {
+            Some(at) => Some(all.get(at) == Some(&true)),
+            None => all.iter().all(|one| *one == all[0]).then(|| all[0]),
+        }
+    }
+}
+
+/// 第几条建议换上的字，写在删掉的第几个字前面。分在几处的没有。
+type Splits = HashMap<usize, usize>;
+
+/// 从原件另数一遍，不问写的一方。
+fn kept_circles(book: &Book<'_>) -> (BTreeMap<usize, Kept>, Splits) {
+    /// 一处修订：从稿件的第几个码元起，去掉、换上了什么，换上的每个字在哪几条批注里。
+    #[derive(Default)]
+    struct Change {
+        start: u32,
+        removed: String,
+        added: String,
+        within: Vec<BTreeSet<usize>>,
+        /// 换上的字各写在去掉的第几个字前面。
+        splits: BTreeSet<usize>,
+    }
+    let mut splits = Splits::new();
+    // 原处还留着字的移动，移过来的那一头收进来不成建议。
+    let mut left = HashSet::new();
+    let mut anew = HashSet::new();
+    for inline in book.doc.paragraphs.iter().flat_map(|one| &one.content) {
+        if let Inline::Text(run) = inline
+            && let Some(revision) = run.revised.deleted
+        {
+            match run.revised.inserted {
+                None => left.insert(revision),
+                Some(_) => anew.insert(revision),
+            };
+        }
+    }
+    let doc = book.doc;
+    let mut out: BTreeMap<usize, Kept> = BTreeMap::new();
+    let mut open: BTreeSet<usize> = BTreeSet::new();
+    for unit in &book.units {
+        let mut changes: BTreeMap<(usize, bool), Change> = BTreeMap::new();
+        let mut place = 0;
+        for inline in doc.paragraphs[unit.paragraphs.clone()]
+            .iter()
+            .flat_map(|one| &one.content)
+        {
+            let run = match inline {
+                Inline::Anchor(Anchor::CommentStart(one)) => {
+                    open.insert(*one);
+                    out.entry(*one).or_default();
+                    continue;
+                }
+                Inline::Anchor(Anchor::CommentEnd(one)) => {
+                    open.remove(one);
+                    continue;
+                }
+                Inline::Anchor(one) => {
+                    if model_key(one).is_some() {
+                        open.iter()
+                            .for_each(|one| out.entry(*one).or_default().more = true);
+                    }
+                    continue;
+                }
+                Inline::Text(run) if run.text.is_empty() => continue,
+                Inline::Text(run) => run,
+            };
+            let (inserted, deleted) = (run.revised.inserted, run.revised.deleted);
+            let start = place;
+            if inserted.is_none() {
+                place += utf16_len(&run.text);
+                open.iter()
+                    .for_each(|one| out.entry(*one).or_default().more = true);
+            }
+            let Some(revision) = inserted.xor(deleted) else {
+                continue;
+            };
+            let moved = inserted.is_some() && doc.revisions[revision].kind == RevisionKind::Move;
+            if moved && left.contains(&revision) && !anew.contains(&revision) {
+                continue;
+            }
+            let change = changes.entry((revision, moved)).or_insert(Change {
+                start,
+                ..Change::default()
+            });
+            match inserted {
+                Some(_) => {
+                    change.splits.insert(change.removed.chars().count());
+                    change.added += &run.text;
+                    let all = run.text.chars().map(|_| open.clone());
+                    change.within.extend(all);
+                }
+                None => change.removed += &run.text,
+            }
+        }
+        for laid in unit.laids.clone() {
+            let first = book
+                .base
+                .suggestions
+                .partition_point(|one| one.paragraph < laid);
+            let mine = book.base.suggestions[first..].iter().enumerate();
+            for (nth, one) in mine.take_while(|one| one.1.paragraph == laid) {
+                let start = book.base.paragraphs[laid].place.starts_at + one.start;
+                let found = changes.iter().find(|((revision, _), change)| {
+                    let revision = &doc.revisions[*revision];
+                    change.start == start
+                        && (&change.removed, &change.added) == (&one.quote, &one.replacement)
+                        && revision.author.as_deref().unwrap_or_default() == one.author
+                        && revision.at == one.at
+                });
+                let Some(key) = found.map(|one| *one.0) else {
+                    continue;
+                };
+                let change = changes.remove(&key).unwrap_or_default();
+                if let Some(&split) = change.splits.first().filter(|_| change.splits.len() == 1) {
+                    splits.insert(first + nth, split);
+                }
+                let within = change.within;
+                for &comment in within.iter().flatten().collect::<BTreeSet<_>>() {
+                    let all = within.iter().map(|one| one.contains(&comment)).collect();
+                    let kept = out.entry(comment).or_default();
+                    kept.added.insert(first + nth, all);
+                }
+            }
+        }
+    }
+    (out, splits)
+}
+
+/// 写出来的一个字，看它在不在圈里要知道的。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    /// 作者插的：第几条建议的第几个（改写过的说不出第几个），采纳了没有。
+    Added(usize, Option<usize>, bool),
+    /// 原件里本来就有的。
+    Old,
+    New,
+}
+
+/// 原件里的批注各圈着什么，写出来的字各是谁的。
+struct Circled {
+    circles: BTreeMap<usize, Kept>,
+    /// 写成了几号。没有写出去的没有。
+    names: HashMap<usize, String>,
+    sorts: Vec<Sort>,
+    /// 第几条建议的字在第几个。
+    places: HashMap<usize, Vec<usize>>,
+    splits: Splits,
+}
+
+impl Circled {
+    fn new(book: &Book<'_>, marks: &Marks<'_>, wanted: &Expected<'_>) -> Self {
+        let (circles, splits) = kept_circles(book);
+        let mut places: HashMap<usize, Vec<usize>> = HashMap::new();
+        let sorts = match circles.is_empty() {
+            true => Vec::new(),
+            false => wanted.sorts(book, marks),
+        };
+        for (nth, one) in sorts.iter().enumerate() {
+            if let Sort::Added(base, ..) = one {
+                places.entry(*base).or_default().push(nth);
+            }
+        }
+        let name = |comment: usize| {
+            if !marks.dropped.contains(&comment) {
+                return Some(book.doc.comments[comment].id.clone());
+            }
+            // 编辑自己的收回来，或者改写过，按新的号写。
+            let mine: HashSet<MarkId> = marks_of(book, comment).map(|one| one.0.id).collect();
+            let mut new = marks.comments.iter();
+            let new = new.find(|one| one.parent.is_none() && mine.contains(&one.mark));
+            Some(new?.number.to_string())
+        };
+        let names = circles.keys().filter_map(|&one| Some((one, name(one)?)));
+        Self {
+            names: names.collect(),
+            circles,
+            sorts,
+            places,
+            splits,
+        }
+    }
+
+    fn mine(&self, kept: &Kept, at: usize) -> Option<bool> {
+        match self.sorts.get(at) {
+            Some(Sort::Added(base, at, _)) => kept.has(*base, *at),
+            _ => Some(false),
+        }
+    }
+
+    fn pending(&self, at: usize) -> bool {
+        matches!(self.sorts.get(at), Some(Sort::Added(_, _, false)))
+    }
+
+    /// 是不是还没有采纳、原来又没圈着的字。
+    fn beyond(&self, kept: &Kept, at: usize) -> bool {
+        self.pending(at) && self.mine(kept, at) == Some(false)
+    }
+
+    /// 该圈着的插进来的字，从第几个到第几个。
+    fn reach(&self, kept: &Kept) -> Option<(usize, usize)> {
+        let first = self.all(kept).min()?;
+        Some((first, self.all(kept).max()? + 1))
+    }
+
+    /// 一条批注该圈着的插进来的字在哪里。
+    fn all<'c>(&'c self, kept: &'c Kept) -> impl Iterator<Item = usize> + 'c {
+        let all = kept.added.keys().filter_map(|base| self.places.get(base));
+        let all = all.flatten().copied();
+        all.filter(|&at| self.mine(kept, at) == Some(true))
+    }
+}
+
+/// 作者插进来的字，原件里圈着的还圈着，没圈着的没有圈进来。
+fn insertions(
+    book: &Book<'_>,
+    marks: &Marks<'_>,
+    original: &Stream,
+    found: &Stream,
+    (wanted, circled): (&Expected<'_>, &Circled),
+) -> Result<(), Failed> {
+    let sorts = &circled.sorts;
+    let spot = |stream: &Stream, id: &str| {
+        let [start, end, _] = stream.comments.get(id).copied().unwrap_or_default();
+        let [first, last] = stream.outer.get(id).copied().unwrap_or_default();
+        let first = (start.count > 0).then_some(start.at).or(first);
+        let last = (end.count > 0).then_some(end.at).or(last);
+        first.zip(last)
+    };
+    let id_of = |comment: usize| &*book.doc.comments[comment].id;
+    // 编辑新写的回复跟着它回的那一条。
+    let mut answers: HashMap<&str, Vec<String>> = HashMap::new();
+    for one in &marks.comments {
+        if let Some(parent) = &one.parent {
+            answers
+                .entry(parent)
+                .or_default()
+                .push(one.number.to_string());
+        }
+    }
+    for (&comment, kept) in &circled.circles {
+        let top = marks.tops[comment];
+        let gone = !circled.names.contains_key(&comment) || book.boxed.contains(&comment);
+        // 回复和它回的那一条圈得不一样的，跟着那一条走。
+        if gone || circled.circles.get(&top) != Some(kept) {
+            continue;
+        }
+        let Some(was) = spot(original, id_of(comment)) else {
+            continue;
+        };
+        let name = &*circled.names[&comment];
+        // 本来就什么也没圈着、编辑也没有放到别处去的，旁边还没有采纳的字不能掉进来。
+        if !kept.more && kept.added.is_empty() {
+            let still = spans(book, top).all(|one| one.2);
+            if let Some((from, to)) = spot(found, name)
+                && still
+                && (from..to).any(|at| circled.pending(at))
+            {
+                let paragraph = wanted.owner(from.min(sorts.len().saturating_sub(1)));
+                return Err(book.mismatch(
+                    BlockedWhy::Comments,
+                    "批注圈着的作者插进来的字",
+                    paragraph,
+                ));
+            }
+            continue;
+        }
+        let stays = in_place(book, top, was, wanted.origins)
+            || beside_own(book, top, |nth| kept.added.contains_key(&nth));
+        // 标记盖着的字，看得见的都要圈着。只圈着插进来的字的，导入时扩成了旁边那个字，盖着的不是它才算。
+        // 有一截位置待确认的，记号留在原处，不照标记。有一半在文本框里的，标记只盖着正文里那一半旁边的字。
+        let sited = marks_of(book, top).count() == spans(book, top).count()
+            && !found.boxed.contains_key(name);
+        if sited
+            && (kept.more || spans(book, top).any(|one| !one.2))
+            && !marks.loosened.contains(&top)
+            && let Some((from, to)) = spot(found, name)
+        {
+            let mut marked = spans(book, top).flat_map(|(current, range, _)| {
+                range.filter_map(move |at| wanted.place((current, at)))
+            });
+            if marked.any(|at| !(from..to).contains(&at)) {
+                let paragraph = wanted.owner(from.min(sorts.len().saturating_sub(1)));
+                return Err(book.mismatch(BlockedWhy::Comments, "批注圈着的字", paragraph));
+            }
+        }
+        if marks.replaced.contains(&top) && !stays {
+            continue;
+        }
+        // 只圈着插进来的字的，标记盖着的是导入时扩成的旁边那个字。
+        let beside: Vec<usize> = match kept.more || marks.replaced.contains(&top) {
+            true => Vec::new(),
+            false => covered(book, top)
+                .filter_map(|at| wanted.place(at))
+                .collect(),
+        };
+        let known = (marks, &circled.splits);
+        let gone = match kept.more {
+            true => {
+                // 编辑换到删掉的字上去的，换上的字在它前面、后面都行。
+                let marked = spans(book, top).flat_map(|(current, range, same)| {
+                    let gone = range.filter(move |&at| wanted.place((current, at)).is_none());
+                    gone.flat_map(move |at| {
+                        let (low, high) = wanted.bounds((current, at), Side::Start);
+                        let struck = wanted.struck(book, known, (current, at));
+                        if same { [struck; 2] } else { [low, high] }
+                    })
+                });
+                wanted
+                    .removed(book, known, was)
+                    .into_iter()
+                    .chain(marked)
+                    .collect()
+            }
+            false => Vec::new(),
+        };
+        let new = answers.get(name).into_iter().flatten();
+        for id in new.map(|one| &**one).chain([name]) {
+            let Some((from, to)) = spot(found, id) else {
+                continue;
+            };
+            let to = to.max(from);
+            let paragraph = wanted.owner(from.min(sorts.len().saturating_sub(1)));
+            let wrong =
+                || book.mismatch(BlockedWhy::Comments, "批注圈着的作者插进来的字", paragraph);
+            let missing = circled.all(kept).any(|at| !(from..to).contains(&at));
+            if missing && !marks.loosened.contains(&top) {
+                return Err(wrong());
+            }
+            let other = |at: &usize| circled.mine(kept, *at) == Some(false);
+            // 只圈着插进来的字的，别的字一个也不能有。
+            if !kept.more {
+                let new = |at: &usize| {
+                    matches!(sorts.get(*at), None | Some(Sort::New)) && !beside.contains(at)
+                };
+                if (from..to).any(|at| other(&at) && !new(&at)) {
+                    return Err(wrong());
+                }
+                continue;
+            }
+            // 没圈着的，只能夹在圈着的字中间。
+            let real = |at: &usize| {
+                let pending = matches!(sorts.get(*at), Some(Sort::Added(_, _, false)));
+                !pending && !matches!(found.text.get(*at), Some('\0' | '\n'))
+            };
+            let (first, last) = ((from..to).find(real), (from..to).rfind(real));
+            // 原来圈着、作者又建议删掉的字，接受以后看不见，也算。
+            let ends = first.into_iter().chain(last).chain(gone.iter().copied());
+            // 原来圈着的注号和图也算：两段并起来，后一段段首插的字会落在前一段末尾的图前面。正好在圈的末尾的，
+            // 说不出在里头还是外头，列给编辑了才算。
+            let end = to + usize::from(marks.loosened.contains(&top));
+            let held = found.fixed.iter();
+            let held = held.filter(|one| (from..end).contains(&one.at));
+            let held = held.filter(|one| {
+                let mut all = original.fixed.iter();
+                all.any(|two| two.key == one.key && (was.0..=was.1).contains(&two.at))
+            });
+            let ends = ends.chain(held.map(|one| one.at));
+            let within = ends.clone().min().zip(ends.max());
+            let within = within.map_or(0..0, |(one, two)| one..two);
+            if (from..to).any(|at| circled.beyond(kept, at) && !within.contains(&at)) {
+                return Err(wrong());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 标记还盖着原来圈着的字（一个字也没有的，是旁边那一个），字也没有挪过：编辑没有给它换过地方。
+fn in_place(
+    book: &Book<'_>,
+    comment: usize,
+    (from, to): (usize, usize),
+    origins: &Origins<'_>,
+) -> bool {
+    let stream = origins.stream;
+    let around = match stream.backward(to) <= from {
+        true => stream.backward(from).saturating_sub(1)..stream.forward(to) + 1,
+        false => from..to,
+    };
+    covered(book, comment).any(|(current, at)| {
+        let from_here = origins.letters[current][at];
+        origins.stays[current][at] && from_here.is_some_and(|one| around.contains(&one))
+    })
+}
+
+/// 标记还盖着导入时的那几个字，也还挨着圈着的哪一笔建议。`own`：第几条建议的字圈着。
+fn beside_own(book: &Book<'_>, comment: usize, own: impl Fn(usize) -> bool) -> bool {
+    let mine = book.request.marks.iter().filter(|mark| {
+        let which = mark.imported.map(|one| one.which);
+        mark.placed && matches!(which, Some(Which::Suggestion(nth)) if own(nth as usize))
+    });
+    let mine: Vec<_> = mine.collect();
+    spans(book, comment)
+        .filter(|one| one.2)
+        .any(|(current, range, _)| {
+            mine.iter().any(|mark| {
+                let text = &book.paragraph(current).text;
+                let [from, to] = [mark.start, mark.end].map(|at| characters(text, at));
+                book.index.get(&mark.paragraph) == Some(&current)
+                    && from <= range.end
+                    && range.start <= to
+            })
+        })
+}
+
+/// 一条批注的标记现在盖着哪几个字：现稿第几段的第几个到第几个，和导入时是不是那几个字。位置待确认的没有。
+fn spans(book: &Book<'_>, comment: usize) -> impl Iterator<Item = (usize, Range<usize>, bool)> {
+    marks_of(book, comment).filter_map(|(mark, note)| {
+        let current = *book.index.get(&mark.paragraph).filter(|_| mark.placed)?;
+        let text = &book.paragraph(current).text;
+        let range = characters(text, mark.start)..characters(text, mark.end);
+        let quote = text.chars().take(range.end).skip(range.start);
+        let same = quote.eq(note.quote.chars());
+        Some((current, range, same))
+    })
+}
+
+/// 其中字没有变的那几截：字也变了的，是编辑换过地方的。
+fn covered(book: &Book<'_>, comment: usize) -> impl Iterator<Item = (usize, usize)> {
+    let same = spans(book, comment).filter(|one| one.2);
+    same.flat_map(|(current, range, _)| range.map(move |at| (current, at)))
+}
+
 /// 批注的起、止、引用各写了一处，先后没有颠倒，圈着该圈的字。
 fn comments(
     book: &Book<'_>,
@@ -1832,6 +2385,16 @@ fn comments(
         true => Vec::new(),
         false => untouched(book, marks, wanted.origins)?,
     };
+    let circled = book.marked.then(|| Circled::new(book, marks, wanted));
+    // 圈着插进来的字的，圈到那几个字为止也对；没圈着的，不算一定得圈着的。
+    let known = circled.iter().flat_map(|all| {
+        let each = all.circles.iter();
+        each.filter_map(move |one| {
+            let loose = marks.loosened.contains(one.0);
+            Some((&**all.names.get(one.0)?, (all, one.1, loose)))
+        })
+    });
+    let known: HashMap<&str, (&Circled, &Kept, bool)> = known.collect();
     let placed = marks.placed.iter();
     let placed = placed.map(|one| (one, (one.from, one.to)));
     let originals = originals.iter().map(|one| (&one.0, one.1));
@@ -1856,8 +2419,19 @@ fn comments(
             return wrong();
         }
         // 一定得圈着的头一个、末一个：起点最晚到哪里，终点最早到哪里。
-        let latest = wanted.bounds(held.0, Side::Start).1;
-        let earliest = wanted.bounds(held.1, Side::End).0;
+        let (least, mut latest) = wanted.bounds(held.0, Side::Start);
+        let (mut earliest, most) = wanted.bounds(held.1, Side::End);
+        let own = known.get(&*one.id);
+        // 列着圈不准的，隔在外面的插进来的字原来圈着也不算。
+        let apart = |at: usize| {
+            own.is_some_and(|&(all, kept, loose)| all.beyond(kept, at) || loose && all.pending(at))
+        };
+        while earliest > least && apart(earliest - 1) {
+            earliest -= 1;
+        }
+        while latest < most && apart(latest) {
+            latest += 1;
+        }
         // 圈着的字还在，却一个也没圈着。
         let some = latest < earliest;
         if from == to && some && !one.point {
@@ -1876,18 +2450,24 @@ fn comments(
             }
             continue;
         }
+        let own = own.and_then(|(all, kept, _)| all.reach(kept));
         let low = wanted.bounds(one.from, Side::Start).0;
+        let low = own.map_or(low, |own| low.min(own.0));
         let first = found.forward(from);
         if first < found.forward(low) || first > found.forward(latest) {
             return wrong();
         }
         let high = wanted.bounds(one.to, Side::End).1;
+        let high = own.map_or(high, |own| high.max(own.1));
         let last = found.backward(to);
         if last < found.backward(earliest) || last > found.backward(high) {
             return wrong();
         }
     }
-    Ok(())
+    match &circled {
+        Some(circled) => insertions(book, marks, original, found, (wanted, circled)),
+        None => Ok(()),
+    }
 }
 
 /// 写出来的两种读法都对得上。`original` 是原件一处也不采纳的读法。`told`：原样照抄的一份，作者自己

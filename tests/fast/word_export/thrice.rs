@@ -76,7 +76,16 @@ fn place(book: &mut Book, mark: usize, paragraph: usize) {
 /// 走三遍：改字、拆并挪段、加批注和回复、处置。更多的在 `extended` 里。
 #[test]
 fn a_few_books_go_out_and_come_back_three_times() {
-    rounds([0, 223, 531], play);
+    rounds([0, 223, 531], |seed| play(seed, false));
+}
+
+/// 批注多半圈着作者插进来的字。几个都是认错过的。
+#[test]
+fn a_few_books_with_circled_insertions_come_back_three_times() {
+    let seeds = [
+        2_001_283, 2_002_048, 2_002_486, 2_003_199, 2_003_297, 2_003_590, 2_003_628,
+    ];
+    rounds(seeds, |seed| play(seed, true));
 }
 
 /// 作者的批注只圈着插入的字、只圈着段落标记、停在一个点上：书库里扩成了旁边一个字，文件里它还在

@@ -241,6 +241,8 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
         return Ok(());
     }
     let (mut ledger, mut typed) = (Vec::new(), Vec::new());
+    let mut failed = None;
+    let gone = ErrorKind::NotFound(NotFound::Mark);
     let books = job.books.clone();
     'books: for shelf in [BookShelf::InUse, BookShelf::Removed] {
         let mut asked = ReadBooks {
@@ -256,25 +258,36 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                 if !job.alive() {
                     return Err(cancelled());
                 }
-                // 有一本书打不开，不耽误读这一份。
-                let found = books.wait(one.id).and_then(|using| {
+                // 有一本书打不开，不耽误读这一份：只在那本书里记着的，认不出是从这里导出去的，照作者的原话收，
+                // 末尾的短号也留着。一直打不开的书，不能让带短号的稿子从此都收不进来。
+                let Ok(using) = books.wait(one.id) else {
+                    continue;
+                };
+                let found = (|| {
                     let store = using.store();
                     let reader = store.read()?;
                     let all = exports::comments(&reader, one.manuscript)?.into_iter();
                     let all = all.filter_map(|row| {
                         let written = row.comment.filter(|one| digests.contains(&one.digest))?;
                         // 回复都不是说明。标记已经删掉了的，说不清是谁写的，当作不知道。
-                        let typed = row.reply.is_some()
-                            || row.mark.is_some_and(|mark| {
-                                let mark = ai7_marks::get(&reader, mark);
-                                let author = |one| matches!(one, MarkSource::Author { .. });
-                                mark.is_ok_and(|mark| !author(mark.source))
-                            });
-                        Some((written, typed))
+                        let typed = match row.mark.filter(|_| row.reply.is_none()) {
+                            None => Ok(row.reply.is_some()),
+                            Some(mark) => match ai7_marks::get(&reader, mark) {
+                                Ok(mark) => Ok(!matches!(mark.source, MarkSource::Author { .. })),
+                                Err(error) if error.kind == gone => Ok(false),
+                                Err(error) => Err(error),
+                            },
+                        };
+                        Some(typed.map(|typed| (written, typed)))
                     });
-                    Ok(all.collect::<Vec<_>>())
+                    all.collect::<Result<Vec<_>, ServiceError>>()
+                })();
+                // 查的时候出了错，不当成没有来源。别的书里都查得到的，用不着它。
+                let found = found.unwrap_or_else(|error| {
+                    failed.get_or_insert(error);
+                    Vec::new()
                 });
-                for (row, by_editor) in found.into_iter().flatten() {
+                for (row, by_editor) in found {
                     let row = Exported {
                         number: Some(row.number),
                         para_id: Some(row.para_id),
@@ -293,6 +306,9 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                 break;
             }
         }
+    }
+    if let Some(error) = failed.filter(|_| !left.is_empty()) {
+        return Err(error);
     }
     preview.mark_own(&ledger, |row| typed[row], comment_digest);
     Ok(())

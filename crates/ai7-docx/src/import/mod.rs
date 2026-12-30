@@ -34,6 +34,7 @@ pub use ai7_protocol::{
 };
 pub(crate) use combine::composed;
 pub use image::image;
+pub(crate) use marks::moved_out;
 pub use marks::{Annotation, Concealed, Manuscript, Opening, Reply, Suggestion};
 pub use own::{Exported, old_reply, own_mark, own_reply, without_code};
 pub use preview::{NoSuchParagraph, Preview};

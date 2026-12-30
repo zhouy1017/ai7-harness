@@ -1782,14 +1782,20 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
     /// `current`：它现在收着现稿的第几段。
     fn keeps_mark(&self, paragraph: usize, bare: bool, current: Option<usize>) -> (bool, bool) {
         let book = self.book;
+        let units = &book.units;
+        let unit = units.partition_point(|one| one.paragraphs.end <= paragraph);
+        // 收着的是别的段。
+        let other =
+            |current: usize| book.places[current].is_none_or(|laid| book.unit_of[laid] != unit);
         if !book.marked {
-            return (book.track, book.track && !book.settled.contains(&paragraph));
+            // 作者删掉的，原来后面没有段可连，现在收着编辑拆出来的前一截：留着就把后一截连上来了。
+            let front = book.breaks(paragraph) && current.is_some_and(other);
+            let gone = book.track && !front && !book.settled.contains(&paragraph);
+            return (book.track && !book.apart.contains(&paragraph), gone);
         }
         if book.strip.is_some() {
             return (false, false);
         }
-        let units = &book.units;
-        let unit = units.partition_point(|one| one.paragraphs.end <= paragraph);
         if units[unit].laids.is_empty() {
             return (true, true);
         }
@@ -1801,13 +1807,9 @@ impl<'w, 'a, 'x> Writer<'w, 'a, 'x> {
         let live = live.contains_key(&(unit, revision)) || live.contains_key(&(unit + 1, revision));
         let open = live || !self.worded.contains(&revision);
         // 收着的是别的段，或者和后一段中间没有空段隔着了：拒绝以后会把两段连起来。
-        let other =
-            |current: usize| book.places[current].is_none_or(|laid| book.unit_of[laid] != unit);
         let joins = bare || current.is_some_and(other);
-        (
-            book.track || open && !joins && !book.settled.contains(&paragraph),
-            false,
-        )
+        let keeps = book.track || open && !joins && !book.settled.contains(&paragraph);
+        (keeps && !book.apart.contains(&paragraph), false)
     }
 
     /// 这个段落样式是不是标题。

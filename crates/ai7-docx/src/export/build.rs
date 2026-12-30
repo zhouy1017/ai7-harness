@@ -13,7 +13,7 @@ use super::{
     leaves::{Kind, Leaves, is_deletion, is_insertion},
     marks::{Marks, Pointed, unit_with},
     package::{self, Package, Rel},
-    plan::{Ed, What},
+    plan::{Ed, Item, What},
     said::{self, Remarks},
     seen::Seen,
     write::{Ids, Source, Writer},
@@ -205,17 +205,44 @@ fn build_with(
         book.renew(renewed);
         (marks, leaves, regions) = arrange(&book, original, &settled)?;
     }
-    if marks.strayed() {
-        claimed(&book, &leaves, &marks, &mut regions);
-        marks.trace(&book, &leaves, &regions);
-        // 建议换上的字也来认以后，认准了的不改；那时才认出来的，说不上是搬来的。
-        for item in regions.iter_mut().flat_map(|region| &mut region.items) {
-            if matches!(item.what, What::New(_)) && (item.chance || item.from.is_none()) {
-                (item.from, item.look, item.chance) = (None, None, true);
+    loop {
+        if marks.strayed() {
+            claimed(&book, &leaves, &marks, &mut regions);
+            marks.trace(&book, &leaves, &regions);
+            // 建议换上的字也来认以后，认准了的不改；那时才认出来的，说不上是搬来的。
+            for item in regions.iter_mut().flat_map(|region| &mut region.items) {
+                if matches!(item.what, What::New(_)) && (item.chance || item.from.is_none()) {
+                    (item.from, item.look, item.chance) = (None, None, true);
+                }
+            }
+        }
+        if marks.ringed() {
+            let mut all = regions.clone();
+            claimed(&book, &leaves, &marks, &mut all);
+            let known = |one: &Item| match one.chance && one.from.is_some() {
+                true => Err(()),
+                false => Ok(one.from),
+            };
+            let all = all.iter().map(|one| one.items.iter().map(known).collect());
+            marks.claims = all.collect();
+        }
+        marks.write(&book, &leaves, &mut regions)?;
+        // 跨着几段的一条批注要另圈，那几段都得重写；旁边又可能有要补上的。
+        let count = settled.len();
+        settled.extend(std::mem::take(&mut marks.wants));
+        if settled.len() == count {
+            break;
+        }
+        (marks, leaves, regions) = arrange(&book, original, &settled)?;
+        if let Some(loose) = &loose {
+            let (more, all) = loose.units(&book, &regions);
+            sent = all;
+            if !more.is_empty() {
+                settled.extend(more);
+                (marks, leaves, regions) = arrange(&book, original, &settled)?;
             }
         }
     }
-    marks.write(&book, &leaves, &mut regions)?;
     claimed(&book, &leaves, &marks, &mut regions);
     // 退回作者新敲的回车会露的：我们重写的几段都补上了；照抄的几段原件自己就这样，另外说一声。
     let mut touched: HashSet<usize> = HashSet::new();
@@ -486,6 +513,7 @@ fn origins_of<'s>(
         letters: Vec::new(),
         stays: Vec::new(),
         chance: Vec::new(),
+        typed: Vec::new(),
         added: HashMap::new(),
     };
     for (one, laid) in paragraphs {
@@ -497,6 +525,7 @@ fn origins_of<'s>(
         origins.letters.push(letters);
         origins.stays.push(vec![laid.is_some(); count]);
         origins.chance.push(vec![false; count]);
+        origins.typed.push(vec![false; count]);
     }
     for item in regions.iter().flat_map(|region| &region.items) {
         // 认出了是从哪里搬来的新字也算。
@@ -512,6 +541,7 @@ fn origins_of<'s>(
             if let Some(one) = origins.letters[current].get_mut(at) {
                 *one = Some(nth[tok as usize]);
                 origins.chance[current][at] = item.chance;
+                origins.typed[current][at] = matches!(item.what, What::New(_));
                 origins.stays[current][at] =
                     matches!(item.what, What::Orig(_)) && item.ed == Ed::Kept && item.sg.is_none();
             }
@@ -1097,9 +1127,9 @@ fn verify(
     let styles = texts.styles(&mut package, &rels)?;
     let seen = texts.seen(styles.as_ref());
     check::check(book, marks, original, (document, &seen), &elements, told)?;
-    // 批注里藏着的字，写出去、引出来都不能露。
-    if !marks.comments.is_empty() || !marks.told.is_empty() {
-        let (old, new) = (remarks(book.request.original)?, remarks(bytes)?);
+    // 批注里藏着的字，写出去、引出来都不能露；留着的一条不少，一个字不差。
+    let (old, new) = (remarks(book.request.original)?, remarks(bytes)?);
+    if old.comments.is_some() || new.comments.is_some() || !marks.comments.is_empty() {
         said::sound(marks, book, &old, &new)?;
     }
     Ok(document
@@ -2035,6 +2065,62 @@ mod tests {
                 assert!(failed.is_err(), "{old} {said}");
             }
         }
+    }
+
+    /// 没有新写的批注、也没有引话的，留下来的作者批注照样一条条核：少一个字、藏着的露出来、整条没了，都不交。
+    #[test]
+    fn a_comment_left_alone_is_still_checked() {
+        let hide = "<w:rPr><w:vanish/></w:rPr>";
+        let body = format!(
+            "<w:p>{START}{}{END}{POINT}{}</w:p><w:p>{}</w:p>",
+            word("", "前面"),
+            word("", "后面。"),
+            word("", "末段。")
+        );
+        let said = word("", "甲") + &word(hide, "乙");
+        // 什么也不改、只改正文、只改“已解决”。
+        for (choice, way) in [
+            (AsMarks, 0),
+            (AsMarks, 1),
+            (AsMarks, 2),
+            (IntoText, 0),
+            (IntoText, 1),
+        ] {
+            let name = format!("{choice:?} {way}");
+            let mut book = open_with(remarked_with(&body, "", &said), choice);
+            match way {
+                1 => book.paragraphs[1].text = "末段改。".into(),
+                2 => book.marks[0].state = MarkState::Resolved,
+                _ => {}
+            }
+            let request = book.request(SHOWN);
+            let built = build(&request, &|| false).unwrap_or_else(|why| panic!("{name}：{why:?}"));
+            assert_eq!(built.comments, 0, "{name}");
+            assert!(built.lost.is_empty(), "{name}");
+            let mut parts = zip::ZipArchive::new(Cursor::new(&built.bytes[..])).unwrap();
+            let mut xml = String::new();
+            let mut part = parts.by_name("word/comments.xml").unwrap();
+            part.read_to_string(&mut xml).unwrap();
+            let from = xml.find("<w:comment ").unwrap();
+            let to = xml.find("</w:comment>").unwrap() + "</w:comment>".len();
+            for (old, new) in [
+                ("<w:t>甲</w:t>", "<w:t></w:t>"),
+                ("<w:t>乙</w:t>", "<w:t></w:t>"),
+                ("<w:rPr><w:vanish/></w:rPr><w:t>乙", "<w:t>乙"),
+                (&xml[from..to], ""),
+            ] {
+                let broken = |bytes: Vec<u8>| tampered_in(&bytes, "word/comments.xml", old, new);
+                let failed = build_with(&request, &|| false, broken).map(|one| one.number);
+                assert!(failed.is_err(), "{name} {old}");
+            }
+        }
+        // 说了不带批注的，去掉是有意的。
+        let book = open_with(remarked_with(&body, "", &said), AsMarks);
+        let without = ExportOptions {
+            comments: false,
+            ..SHOWN
+        };
+        assert!(build(&book.request(without), &|| false).is_ok());
     }
 
     /// 批注的记号少了一半：说清是哪一条标记、在哪一段，不只说一句“不成一套”。

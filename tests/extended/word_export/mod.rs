@@ -21,6 +21,9 @@ mod returned;
 #[path = "../../fast/word_export/veils.rs"]
 #[allow(dead_code)]
 mod veils;
+#[path = "../../fast/word_export/wrote.rs"]
+#[allow(dead_code)]
+mod wrote;
 
 use std::time::Instant;
 
@@ -240,8 +243,15 @@ fn moved_words_stay_hidden_in_four_hundred_books() {
     veils::play_all(0..400, veils::Kind::Moved);
 }
 
+/// 批注圈着作者插进来的字的稿子。
+#[test]
+fn circled_insertions_stay_circled_in_four_hundred_books() {
+    veils::play_all(0..400, veils::Kind::Inserted);
+    dice::rounds(0..400, |seed| returned::play(seed, true));
+}
+
 /// 导出、收回来、再导出，走三遍。
 #[test]
 fn four_hundred_books_go_out_and_come_back_three_times() {
-    dice::rounds(0..400, returned::play);
+    dice::rounds(0..400, |seed| returned::play(seed, false));
 }

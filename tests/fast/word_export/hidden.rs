@@ -481,6 +481,36 @@ fn a_mark_deleted_at_the_end_of_a_cell_joins_nothing() {
 }
 
 #[test]
+fn a_paragraph_split_before_a_table_stays_split_though_its_mark_was_deleted() {
+    // 作者删了表格前面那一段的段落标记，后面没有段可并。编辑在段末拆开、接着往下写：两段还是两段。
+    let table = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>";
+    let table = format!("{table}{}</w:tc></w:tr></w:tbl>", plain("格里。"));
+    let body = plain("头一段。") + &torn(1, "", &dress("", "表前一段")) + &table + &plain("末尾。");
+    for choice in [IntoText, AsMarks] {
+        let book = Book::open(docx(&body, &[]), choice);
+        for kept in [Half::Front, Half::Rear] {
+            for at in [2, 4] {
+                all_ways(&book, |desk| {
+                    let one = desk.paragraphs()[1].id;
+                    let new = ParagraphId::random();
+                    desk.edit(vec![EditChange::Split {
+                        paragraph: one,
+                        at,
+                        new,
+                        kept,
+                        before_anchors: false,
+                    }])
+                    .unwrap();
+                    let rear = desk.paragraphs()[2].id;
+                    let end = Book::units(&desk.paragraphs()[2].text);
+                    desk.edit(vec![text(rear, 0, end, "的年了")]).unwrap();
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn deleted_words_look_as_before_once_the_deletion_is_rejected() {
     // 三段，前两段的回车是作者新敲的：全部拒绝以后并成一段，在黑底上。头一段并到藏着的第二段里，原处记成
     // 删掉的字不能照第二段另写成黑字：拒绝以后就看不见了。
@@ -616,6 +646,73 @@ fn one_letter_moved_by_hand_keeps_its_bold() {
 }
 
 #[test]
+fn a_new_paragraph_before_a_table_does_not_hide_the_one_above_once_rejected() {
+    // 作者新敲的回车在表格前面，后面没有段可并。编辑在它后面添了一段，段落样式又不一样：全部退回以后，前一段的字
+    // 还是原件里的样子。
+    let who = "w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"";
+    let table = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>";
+    let table = format!("{table}{}</w:tc></w:tr></w:tbl>", plain("格里。"));
+    let shut = "<w:pStyle w:val=\"Unseen\"/>";
+    for (own, other) in [("", shut), (shut, "")] {
+        let typed = para(&format!(
+            "<w:pPr>{own}<w:rPr><w:ins w:id=\"1\" {who}/></w:rPr></w:pPr>{}",
+            dress("", "表前一段")
+        ));
+        let moved = para(&format!("<w:pPr>{other}</w:pPr>{}", dress("", "搬来的字")));
+        let body = plain("头一段。") + &moved + &typed + &table + &plain("末尾。");
+        for choice in [IntoText, AsMarks] {
+            let book = Book::open(docx(&body, &[("styles", STYLES)]), choice);
+            all_ways(&book, |desk| {
+                let now = desk.paragraphs();
+                let (paragraph, after) = (now[1].id, Some(now[2].id));
+                desk.edit(vec![EditChange::Move { paragraph, after }])
+                    .unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn a_suggestion_turned_into_a_comment_does_not_mix_up_the_rest() {
+    // 注音拆不开，第二条建议改成了批注。后面几条照自己换上的字核粗体、斜体，不能错开一条。
+    let base = "<w:r><w:t>天地玄黄</w:t></w:r>";
+    let ruby = format!(
+        "<w:r><w:ruby><w:rt><w:r><w:t>yin</w:t></w:r></w:rt><w:rubyBase>{base}</w:rubyBase></w:ruby></w:r>"
+    );
+    let body = para(&ruby) + &plain("宇宙洪荒。") + &para(&dress("<w:i/>", "子丑寅卯辰巳"));
+    for choice in [IntoText, AsMarks] {
+        let book = Book::open(docx(&body, &[]), choice);
+        let library = stock(&book);
+        let desk = library.desk();
+        for (nth, start, end, words) in [
+            (0, 0, 1, "甲"),
+            (0, 2, 3, "乙"),
+            (1, 1, 2, "丙"),
+            (2, 0, 1, "子议"),
+            (2, 3, 4, "宙议"),
+        ] {
+            let position = Position {
+                paragraph: desk.paragraphs()[nth].id,
+                start,
+                end,
+            };
+            let new = NewMark {
+                id: MarkId::random(),
+                kind: MarkKind::Suggestion,
+                position,
+                replacement: Some(words.into()),
+                body: None,
+            };
+            desk.add(vec![new], None);
+        }
+        let now = desk.book(&book, None);
+        let built = check(&now, ALL[2]).unwrap_or_else(|why| panic!("{choice:?}\n{why}"));
+        assert_eq!(built.left_out.len(), 1, "{choice:?}");
+        desk.close();
+    }
+}
+
+#[test]
 fn hidden_words_stay_hidden_however_the_book_was_edited() {
     // 弄坏了会红的几个。四百个种子的在扩展里。
     play_all([4, 71, 358, 614, 868], Kind::Alike);
@@ -624,4 +721,9 @@ fn hidden_words_stay_hidden_however_the_book_was_edited() {
 #[test]
 fn bold_and_italic_follow_their_words_however_the_book_was_edited() {
     play_all([78, 91, 799], Kind::Unique);
+}
+
+#[test]
+fn circled_insertions_stay_circled_in_books_with_tables_and_hidden_words() {
+    play_all(0..6, Kind::Inserted);
 }

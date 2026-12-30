@@ -156,7 +156,7 @@ fn runs(paragraph: &Paragraph) -> impl Iterator<Item = &Run> {
 /// 哪几处移动在移走的地方留着原来的字，稿件里就照原处放、挂一条说明。
 ///
 /// 移走的字里有后来插入的，原处的底稿没有它们，这样的移动按删一处、插一处算。
-fn moved_out(document: &Document) -> Vec<bool> {
+pub(crate) fn moved_out(document: &Document) -> Vec<bool> {
     let mut original = vec![false; document.revisions.len()];
     let mut added = original.clone();
     for paragraph in &document.paragraphs {

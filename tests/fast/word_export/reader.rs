@@ -1186,7 +1186,7 @@ fn name_of<'a>(
 }
 
 /// 找得到另一头的移动，移来的那几处：转成标记的，那一份不写，也不成建议。
-fn paired(part: &Node) -> BTreeSet<*const Node> {
+pub fn paired(part: &Node) -> BTreeSet<*const Node> {
     let mut named = BTreeMap::new();
     names(part, &mut BTreeMap::new(), &mut named);
     let name = |one: &Node| named.get(&std::ptr::from_ref(one)).copied();
@@ -1197,64 +1197,46 @@ fn paired(part: &Node) -> BTreeSet<*const Node> {
     to.map(std::ptr::from_ref).collect()
 }
 
-/// 全部接受以后的字，一段一行，[`paired`] 的不读。
-pub fn settled(docx: &[u8]) -> String {
-    fn pruned(element: &Node, away: &BTreeSet<*const Node>) -> Node {
-        let kids = element.kids.iter();
-        let kids = kids.filter(|one| !away.contains(&std::ptr::from_ref(*one)));
-        Node {
-            name: element.name.clone(),
-            attrs: element.attrs.clone(),
-            text: element.text.clone(),
-            kids: kids.map(|one| pruned(one, away)).collect(),
-        }
-    }
-    let parts = unzip(docx);
-    let mut out = String::new();
-    for name in ["document", "footnotes", "endnotes"] {
-        let Some(part) = parts.get(&format!("word/{name}.xml")) else {
-            continue;
-        };
-        let part = parse(part);
-        for line in paragraphs(&pruned(&part, &paired(&part)), View::Accept) {
-            out += &line;
-            out.push('\n');
-        }
-    }
-    out
-}
-
 /// 算不准的表格里直接写着隐藏的字，一格一格分开。格子套着格子的，各算各的。
 #[derive(Default)]
 pub struct Forced {
     pub cells: Vec<BTreeMap<char, usize>>,
+    /// 其中写在删掉、移走的里面的。
+    pub gone: Vec<BTreeMap<char, usize>>,
+    /// 说不清的几格：字从一张表并进套着的另一张、两张一张算得准一张算不准的，并过去的那一格单看文件说不清
+    /// 是谁动的。
+    pub crossed: BTreeSet<usize>,
     /// 正文、脚注、尾注里的第几段的字在哪一格，不在格子里的没有。段落标记没了的，照并过去的那一格。
     pub of: [Vec<Option<usize>>; 3],
 }
 
 /// 算不准的表格里，直接写着隐藏的字各有几个，删掉的也算。换行和注音的上一行不算。`view`：修订先照这样处置过；没有的，
 /// 是转成标记的稿子：两头配得上的移动，移来的那一份不写。
-/// 字从一张表并进套着的另一张、两张一张算得准一张算不准的，单看文件说不清是谁动的，不给数。
-pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
-    type Count = BTreeMap<char, usize>;
+pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Forced {
+    /// 一共几个，删掉、移走的几个。
+    type Count = BTreeMap<char, [usize; 2]>;
     type Skip<'a> = &'a dyn Fn(&Node) -> bool;
-    fn letters(element: &Node, hidden: bool, skip: Skip<'_>, out: &mut Count) {
+    fn letters(element: &Node, (hidden, gone): (bool, bool), skip: Skip<'_>, out: &mut Count) {
+        let add = |letter: char, out: &mut Count| {
+            let count = out.entry(letter).or_default();
+            count[0] += 1;
+            count[1] += usize::from(gone);
+        };
         for one in &element.kids {
             match one.name.as_str() {
                 "w:pPr" | "w:rPr" | "w:rt" | "w:txbxContent" | "mc:Fallback" | "w:tbl"
                 | "w:instrText" | "w:delInstrText" => {}
                 _ if skip(one) => {}
                 "w:t" | "w:delText" if hidden => {
-                    one.text
-                        .chars()
-                        .for_each(|one| *out.entry(one).or_default() += 1);
+                    one.text.chars().for_each(|one| add(one, out));
                 }
-                "w:tab" if hidden => *out.entry(' ').or_default() += 1,
+                "w:tab" if hidden => add(' ', out),
                 "w:r" => {
                     let look = one.child("w:rPr").and_then(|one| one.child("w:vanish"));
-                    letters(one, look.is_some_and(switched), skip, out);
+                    letters(one, (look.is_some_and(switched), gone), skip, out);
                 }
-                _ => letters(one, hidden, skip, out),
+                "w:del" | "w:moveFrom" => letters(one, (hidden, true), skip, out),
+                _ => letters(one, (hidden, gone), skip, out),
             }
         }
     }
@@ -1265,7 +1247,6 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
         (sheet, around): (&Sheet, &Around),
         (waiting, pending, out): (&mut Count, &mut Vec<usize>, &mut Forced),
         (part, here): (usize, Option<usize>),
-        crossed: &mut bool,
     ) {
         let mut all = Vec::new();
         blocks(element, &mut all);
@@ -1273,25 +1254,28 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
         let mut all = all.into_iter().peekable();
         while let Some(one) = all.next() {
             if one.name == "w:tbl" {
-                let (unsure, joined) = (around.unsure, std::mem::take(&mut joined));
+                let (unsure, mut joined) = (around.unsure, std::mem::take(&mut joined));
                 cells(one, sheet, around, &mut |cell, around| {
-                    *crossed |= joined && around.unsure != unsure;
+                    // 只并进头一格。
+                    if std::mem::take(&mut joined) && around.unsure != unsure {
+                        out.crossed.insert(out.cells.len());
+                    }
                     let here = (part, Some(out.cells.len()));
-                    out.cells.push(Count::new());
+                    out.cells.push(BTreeMap::new());
+                    out.gone.push(BTreeMap::new());
                     walk(
                         cell,
                         (view, skip),
                         (sheet, around),
                         (waiting, pending, out),
                         here,
-                        crossed,
                     );
                 });
                 continue;
             }
             out.of[part].push(None);
             pending.push(out.of[part].len() - 1);
-            letters(one, false, skip, waiting);
+            letters(one, (false, false), skip, waiting);
             let mark = one.child("w:pPr").and_then(|one| one.child("w:rPr"));
             let mut mark = mark.iter().flat_map(|mark| &mark.kids);
             let gone = view.is_some_and(|view| mark.any(|one| gone(&one.name, view)));
@@ -1304,9 +1288,10 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
             for one in pending.drain(..) {
                 out.of[part][one] = here;
             }
-            for (letter, count) in std::mem::take(waiting) {
+            for (letter, [count, gone]) in std::mem::take(waiting) {
                 if let Some(here) = here.filter(|_| around.unsure) {
                     *out.cells[here].entry(letter).or_default() += count;
+                    *out.gone[here].entry(letter).or_default() += gone;
                 }
             }
         }
@@ -1315,7 +1300,7 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
     let (only, view) = (view, view.or(marked.then_some(View::Reject)));
     let parts = unzip(docx);
     let sheet = sheet(&parts);
-    let (mut out, mut crossed) = (Forced::default(), false);
+    let mut out = Forced::default();
     for (nth, name) in ["document", "footnotes", "endnotes"].iter().enumerate() {
         let Some(part) = parts.get(&format!("word/{name}.xml")) else {
             continue;
@@ -1335,11 +1320,10 @@ pub fn forced(docx: &[u8], view: Option<View>, marked: bool) -> Option<Forced> {
                 around,
                 (&mut waiting, &mut Vec::new(), &mut out),
                 (nth, None),
-                &mut crossed,
             );
         }
     }
-    (!crossed).then_some(out)
+    out
 }
 
 /// 这张表的每一格，和格子里的字照什么算。

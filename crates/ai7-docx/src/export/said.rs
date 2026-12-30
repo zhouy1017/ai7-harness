@@ -260,8 +260,8 @@ pub(super) struct Remarks {
 type Letters = Vec<(char, bool)>;
 
 impl Remarks {
-    /// 每条批注里照先后的字，各看不看得见。空白看不出来，不算。
-    fn read(&self) -> HashMap<&str, Letters> {
+    /// 照部件里的先后，每条批注的编号和它的字，各看不看得见。空白看不出来，不算。
+    fn read(&self) -> Vec<(&str, Letters)> {
         let styles = self.styles.as_ref().map(|part| &part.root);
         let part = self.comments.as_ref().map(|part| &part.root);
         let seen = Seen::new(styles, part.into_iter());
@@ -370,14 +370,23 @@ pub(super) fn sound(
     new: &Remarks,
 ) -> Result<(), Failed> {
     let (old, new) = (old.read(), new.read());
-    let was = |at: usize| old.get(&*book.doc.comments[at].id);
-    // 留在文件里、没有另写的，和原件一个字不差，藏着的还藏着。
-    let written = marks.comments.iter().map(|one| one.number.to_string());
-    let written: HashSet<String> = written.collect();
-    let mut kept = old.iter().filter(|one| !written.contains(*one.0));
-    if kept.any(|(id, was)| new.get(id).is_some_and(|now| now != was)) {
+    // 没有打算去掉的，照原件的编号一条条都在，一个字不差，藏着的还藏着。什么也不带的净稿没有批注。
+    let options = book.request.options;
+    let bare = !options.show_edits && !options.suggestions && !options.comments && !options.notes;
+    let gone = marks.dropped.iter();
+    let gone: HashSet<&str> = gone.map(|&at| &*book.doc.comments[at].id).collect();
+    let stays = old.iter().filter(|one| !bare && !gone.contains(one.0));
+    let stays: Vec<_> = stays.collect();
+    let ids: HashSet<&str> = stays.iter().map(|one| one.0).collect();
+    if !stays
+        .into_iter()
+        .eq(new.iter().filter(|one| ids.contains(one.0)))
+    {
         return Err(Failed::broken("没有动过的批注和原件里的不一样"));
     }
+    let (old, new): (HashMap<_, _>, HashMap<_, _>) =
+        (old.into_iter().collect(), new.into_iter().collect());
+    let was = |at: usize| old.get(&*book.doc.comments[at].id);
     let traces = Traces::new(book);
     for comment in &marks.comments {
         let now = new.get(&*comment.number.to_string());

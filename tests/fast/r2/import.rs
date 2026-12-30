@@ -1860,6 +1860,60 @@ fn note_sent(dir: &Path, book: BookId, ledger: Vec<word::Exported>) {
     shelf.close(|_| Ok(())).unwrap();
 }
 
+/// 查来源的时候出了错，不能当成没有来源悄悄收下：报错。别的书里都查到了的，不耽误；整本书打不开的，也照旧收，
+/// 查不到来源的照作者的原话。
+#[tokio::test]
+async fn a_failed_look_into_the_ledger_is_not_taken_for_no_source() {
+    // 出错的那一本先查到、后查到都一样。
+    for (bad, good) in [(0, 1), (1, 0)] {
+        let dir = ai7_tests::new_data_dir();
+        look_into(&dir, bad, good).await;
+    }
+}
+
+/// 两本书里，`bad` 那本的账查了会出错，`good` 那本查得到。
+async fn look_into(dir: &Path, bad: usize, good: usize) {
+    let books = seed(dir, &[("自拟", "秋夜"), ("另一本", "春晨")]);
+    let (bytes, ledger) = said::returned();
+    let file = dir.join("收回来.docx");
+    fs::write(&file, &bytes).unwrap();
+    // 账里记着的那几条标记，写成这一版读不懂的。
+    let spoil = |book: BookId| {
+        let held = Arc::new(DataDir::lock(dir).unwrap());
+        let shelf = Shelf::open(held, |_| Ok(()));
+        let put = "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, format)
+                   SELECT e.mark, p.manuscript, 'comment', p.id, 0, 0, '', 9999
+                   FROM export_entries AS e, paragraphs AS p";
+        let store = shelf.book(book);
+        store
+            .run(move |write| Ok(write.execute(put, []).unwrap()))
+            .unwrap();
+        shelf.close(|_| Ok(())).unwrap();
+    };
+    note_sent(dir, books[bad], ledger.clone());
+    spoil(books[bad]);
+    let mut client = Client::open(options(dir)).await;
+    assert!(open(&mut client, &file).await.is_err());
+    client.close().await;
+
+    // 另一本书里也有同样的账，查得到。
+    note_sent(dir, books[good], ledger);
+    let mut client = Client::open(options(dir)).await;
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 3));
+    client.close().await;
+
+    // 两本都打不开。
+    for book in books {
+        let path = dir.join("books").join(format!("{book}.sqlite"));
+        fs::write(path, "坏了".repeat(4096)).unwrap();
+    }
+    let mut client = Client::open(options(dir)).await;
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 0));
+    client.close().await;
+}
+
 /// 同一份收回来的稿子收进两本书：批注和回复各编各的号，不会撞；从哪一本导出去，都还认得哪几个字原来藏着，
 /// 改写过的整条藏着。
 #[tokio::test]

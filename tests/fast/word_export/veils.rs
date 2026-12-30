@@ -8,7 +8,7 @@ use std::{
 };
 
 use ai7_docx::{
-    export::{Built, ExportOptions, Lost, Mark, Which},
+    export::{Built, ExportOptions, LeftOut, Lost, Mark, Which},
     import::{
         HiddenWhy,
         RevisionChoice::{AsMarks, IntoText},
@@ -29,6 +29,8 @@ use super::{
     library::{Desk, stock},
     make::{docx, para},
     reader::{self, Dressed, Shows, View, dressed, forced, framed, merged},
+    returned::carried,
+    wrote::Wrote,
 };
 
 pub const EDITS: ExportOptions = ExportOptions {
@@ -107,33 +109,8 @@ fn seen(one: &ai7_docx::export::Paragraph) -> Vec<(char, char)> {
     letters.collect()
 }
 
-/// 第几个 UTF-16 码元以前，是第几个字节以前。
-fn byte(text: &str, units: u32) -> usize {
-    let mut at = 0;
-    let mut all = text.char_indices();
-    let found = all.find(|one| {
-        let here = at >= units;
-        at += one.1.len_utf16() as u32;
-        here
-    });
-    found.map_or(text.len(), |one| one.0)
-}
-
-/// 照稿面排好。作者插在同一处的几条，照原件里的先后：收进来编的号和回车合在一起算，不一定是字的先后，
-/// 照哪个先后接起来在原件里读得到，就是哪个。
+/// 照稿面排好。作者插在同一处的几条，照原件里写着的先后：收进来编的号和回车合在一起算，不一定是字的先后。
 pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
-    /// `at` 以后的几条怎么接，`words` 是前面已经接好的，`tail` 是最后还要接上的。
-    fn chain(original: &str, marks: &mut [&Mark], at: usize, words: &str, tail: &str) -> bool {
-        for next in at..marks.len() {
-            marks[at..=next].rotate_right(1);
-            let words = words.to_string() + marks[at].replacement.as_deref().unwrap();
-            if original.contains(&words) && chain(original, marks, at + 1, &words, tail) {
-                return true;
-            }
-            marks[at..=next].rotate_left(1);
-        }
-        at == marks.len() && original.contains(&(words.to_string() + tail))
-    }
     let nth = |one: &Mark| match one.imported.map(|one| one.which) {
         Some(Which::Suggestion(nth)) => nth,
         _ => u32::MAX,
@@ -144,32 +121,13 @@ pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
     if !marks.windows(2).any(|two| meet(&two[0], &two[1])) {
         return;
     }
-    let original = reader::settled(&book.original);
-    // 照刚收进来的时候排：夹在中间的后来处置了、挪走了，两头就接不上。
-    let fresh = Book::open(book.original.clone(), book.choice);
-    let mut turns = Vec::new();
-    for paragraph in &fresh.paragraphs {
-        let here = |one: &&Mark| one.paragraph == paragraph.id && nth(one) != u32::MAX;
-        let mut mine: Vec<&Mark> = fresh.marks.iter().filter(here).collect();
-        mine.sort_by_key(|one| (one.start, one.end, nth(one)));
-        for all in mine.chunk_by_mut(meet) {
-            // 字少的稿子，不照原来的先后接也可能碰巧读得到：先连前后的字一起接，接不上（旁边另有改动）
-            // 的再单接。回车不算字，另敲的回车不一定在稿子里。
-            let (front, rear) = paragraph.text.split_at(byte(&paragraph.text, all[0].start));
-            let start = front.char_indices().rev().take(3).last();
-            let front = start.map_or("", |one| &front[one.0..]);
-            let rear: String = rear.chars().take(3).collect();
-            let flat = original.replace('\n', "");
-            // 空段前后没有字可连，直接认带回车的：抹掉回车，会和下一段的字接错。
-            let beside = !front.is_empty() || !rear.is_empty();
-            let _ = beside && chain(&flat, all, 0, front, &rear)
-                || chain(&original, all, 0, "", "")
-                || chain(&flat, all, 0, "", "");
-            turns.extend(all.iter().map(|one| nth(one)));
-        }
-    }
-    let turn = |one: &Mark| turns.iter().position(|&two| two == nth(one));
-    marks.sort_by_key(|one| (one.start, one.end, turn(one).unwrap_or(usize::MAX)));
+    let wrote = Wrote::read(book);
+    let first = |one: &Mark| Some(wrote.added.get(&nth(one))?.first()?.turn);
+    // 插在一处的几条，每一条都要在原件里找得到。
+    marks.sort_by_key(|one| {
+        let turn = point(one).map(|_| first(one).expect("作者插的字，原件里有"));
+        (one.start, one.end, turn)
+    });
 }
 
 /// 该读出来的：现在的稿子，带建议的连建议一起用上。几条建议挤在一处、先后说不准的没有。
@@ -474,9 +432,7 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
         book.choice == AsMarks,
     );
     let now = forced(&built.bytes, None, false);
-    let Some((was, now)) = was.zip(now) else {
-        return Ok(());
-    };
+    let crossed = &was.crossed | &now.crossed;
     // 编辑不能添格、删格，头一份的第几格就是这一份的第几格。
     assert_eq!(was.cells.len(), now.cells.len());
     let mut said = vec![0; was.cells.len()];
@@ -491,7 +447,8 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
     }
     // 格子里换上了新字的，新字照的可能是旁边直接写着隐藏的，那几个不用列；原来就直接写着隐藏的字
     // 整串换掉时另抄一份，也不用。一格一格、一个字一个字对，用掉一个少一个：别的格里、套着的表里
-    // 少列了，不能拿它来抵；换上的看得见的字，也不能拿来抵藏着的。
+    // 少列了，不能拿它来抵；换上的看得见的字，也不能拿来抵藏着的。原来就藏着的，这次删掉了几个，才可能
+    // 另抄了几份。
     type Count = HashMap<char, usize>;
     let first = Book::open(book.original.clone(), book.choice);
     let hidden = |book: &Book| -> Vec<Count> {
@@ -562,7 +519,13 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
         }
     }
     let rest = said.into_iter().zip(fresh.iter().zip(dropped));
-    for ((was, now), (said, (fresh, dropped))) in was.cells.iter().zip(&now.cells).zip(rest) {
+    let away = was.gone.iter().zip(&now.gone);
+    let cells = was.cells.iter().zip(&now.cells).zip(away).zip(rest);
+    for (nth, (((was, now), away), (said, (fresh, dropped)))) in cells.enumerate() {
+        // 两张表并在一起、说不清的，只放过那一格。
+        if crossed.contains(&nth) {
+            continue;
+        }
         let added = now.iter().map(|(letter, count)| {
             let was = was.get(letter).copied().unwrap_or_default();
             (letter, count.saturating_sub(was))
@@ -571,7 +534,9 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
         let spare = added.iter().map(|(letter, count)| {
             let fresh = fresh.get(letter).copied().unwrap_or_default();
             let was = was.get(letter).copied().unwrap_or_default();
-            (fresh + was).min(*count)
+            let [before, after] =
+                [away.0, away.1].map(|one| one.get(letter).copied().unwrap_or_default());
+            (fresh + was.min(after.saturating_sub(before))).min(*count)
         });
         let spare: usize = spare.sum();
         let added: usize = added.iter().map(|one| one.1).sum();
@@ -871,11 +836,14 @@ pub enum Kind {
     Unique,
     /// 另外有移动，批注里有藏着的字，套着的表前面紧挨着一段。
     Moved,
+    /// 批注多半圈着作者插进来的字，挨着的两笔只圈一笔。
+    Inserted,
 }
 
 /// 拼一份稿子时手里拿着的。
 struct Maker<'d> {
     moved: bool,
+    inserted: bool,
     /// 还没有放下的：移动的另一头。
     ends: Vec<String>,
     dice: &'d mut Dice,
@@ -927,6 +895,9 @@ impl Maker<'_> {
             if self.moved && !inner && self.dice.under(3) == 0 {
                 out += &self.shift();
             }
+            if self.inserted && !inner && open.is_none() && self.dice.under(3) == 0 {
+                out += &self.circled();
+            }
             let words = self.words();
             out += &match self.dice.under(10) {
                 0 if !inner => format!("<w:ins {}>{words}</w:ins>", self.who()),
@@ -942,6 +913,8 @@ impl Maker<'_> {
                     self.notes += &format!("<w:footnote w:id=\"{id}\">{note}</w:footnote>");
                     words + &format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
                 }
+                // 圈到注音、文本框的，要连整个词、整个框一起圈，圈着哪几笔就不好逐条核了。
+                3 | 4 if self.inserted => words,
                 3 if !inner && self.dice.under(2) == 0 => {
                     let framed = self.line(true);
                     words
@@ -969,6 +942,24 @@ impl Maker<'_> {
             out += &self.close(id);
         }
         para(&format!("<w:pPr>{shape}{mark}</w:pPr>{out}"))
+    }
+
+    /// 作者插的一笔、挨着的两笔，有的旁边还有稿子的字：批注从哪一笔圈到哪一笔。
+    fn circled(&mut self) -> String {
+        let mut all: Vec<String> = Vec::new();
+        for _ in 0..2 + self.dice.under(3) {
+            let words = self.words();
+            all.push(match self.dice.under(4) {
+                0 => words,
+                _ => format!("<w:ins {}>{words}</w:ins>", self.who()),
+            });
+        }
+        let id = self.id();
+        let from = self.dice.under(all.len());
+        let to = from + self.dice.under(all.len() - from) / 2;
+        all[to] += &self.close(id);
+        all[from].insert_str(0, &format!("<w:commentRangeStart w:id=\"{id}\"/>"));
+        all.concat()
     }
 
     /// 移动的一头，或者先前那一处的另一头：字一样，格式不一定一样。有的找不到另一头。
@@ -1053,6 +1044,7 @@ fn original(dice: &mut Dice, kind: Kind) -> Vec<u8> {
     let unique = kind == Kind::Unique;
     let mut maker = Maker {
         moved: kind == Kind::Moved,
+        inserted: kind == Kind::Inserted,
         ends: Vec::new(),
         dice,
         letters: Letters { unique, next: 0 },
@@ -1276,9 +1268,26 @@ pub fn play(seed: u64, kind: Kind) -> Result<(), String> {
             let one = check(&now, options);
             let one = one.and_then(|built| secrets(&built).map(|()| built));
             let one = one.and_then(|built| match unique {
-                true => keeps_style(&now, &built),
-                false => Ok(()),
+                true => keeps_style(&now, &built).map(|()| built),
+                false => Ok(built),
             });
+            // 记着修订、带着建议的那一种，圈着哪几笔逐条照原件核。只读得出正文里圈着什么，注文里也有批注的不核；
+            // 写不成修订、改成批注的，换上的字藏着时说法不一样，也不核。
+            let odd = |built: &Built| {
+                let mut lines = now.paragraphs.iter().filter(|one| one.part != Part::Body);
+                let noted = lines.any(|line| {
+                    let mut marks = now.marks.iter();
+                    marks.any(|one| one.kind == MarkKind::Comment && one.paragraph == line.id)
+                });
+                noted || built.left_out.iter().any(|one| one.1 == LeftOut::AsComment)
+            };
+            let one = one.and_then(|built| match kind {
+                Kind::Inserted if choice == AsMarks && options == SHOWN && !odd(&built) => {
+                    carried(&now, &built, &BTreeSet::new()).map(|()| built)
+                }
+                _ => Ok(built),
+            });
+            let one = one.map(drop);
             let old = version.is_some();
             // 几个文本框的叫法一样，旁边的字又差不多的，分不清挪去了哪里：按定好的不猜，不导。
             if !unique && matches!(&one, Err(why) if why.contains("分不清是哪一个")) {
