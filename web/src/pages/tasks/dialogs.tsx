@@ -51,7 +51,7 @@ import {
   useStarts,
   useTurns,
 } from "./starts";
-import { TIERS } from "./words";
+import { chaptersWords, TIERS } from "./words";
 
 interface Props {
   task: TaskSummary;
@@ -662,6 +662,7 @@ export function FillDialog({
             范围：《{now.value!.book_title}》全书里没查到的{" "}
             {preview.review?.gaps ?? now.value!.gaps} 处。
           </p>
+          {preview.review && <p>{chaptersWords(preview.review)}</p>}
           <OnlyThisTime
             others={preview.others}
             picked={picked}

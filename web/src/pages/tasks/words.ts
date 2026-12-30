@@ -1,4 +1,5 @@
 import type { ModelTier } from "../../generated/ModelTier";
+import type { ReviewScope } from "../../generated/ReviewScope";
 import type { TaskGroup } from "../../generated/TaskGroup";
 import type { Track } from "../../generated/Track";
 import type { UsageKind } from "../../generated/UsageKind";
@@ -15,6 +16,12 @@ export const TIERS: Record<ModelTier, string> = {
   medium: "中档",
   high: "高档",
 };
+
+/** 这一次要读几章，写在开始审阅和补查的确认框里。 */
+export const chaptersWords = (scope: ReviewScope): string =>
+  scope.first
+    ? `这本书还没有审过，要读 ${scope.reread} 章。`
+    : `按改动更新 ${scope.updated} 章，重读 ${scope.reread} 章，其余 ${scope.kept} 章沿用。`;
 
 export const TRACKS: Record<Track, string> = {
   direct: "用密钥接入",

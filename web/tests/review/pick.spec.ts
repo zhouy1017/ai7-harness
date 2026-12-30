@@ -140,6 +140,66 @@ test("没复核的低把握一键补查：全书的，只补这一种；一条�
   await expect(button(page, "一键补查没复核的低把握")).toHaveCount(0);
 });
 
+test("补查的框写明几处缺口，也写明按改动更新、重读、沿用各几章；稿件改动很大时跟着选的变，没读回来不能开始", async ({
+  page,
+}) => {
+  await mount(page);
+  // 两种问法缺口一样多，章数不一样。
+  await page.evaluate(() => {
+    const { preview } = window.served;
+    window.fake.on("tasks.preview", ({ request }) => {
+      const book = request.kind === "review" && request.reread === "book";
+      return {
+        ...preview,
+        review: {
+          ...preview.review!,
+          first: false,
+          major: true,
+          gaps: 2,
+          updated: book ? 2 : 1,
+          reread: book ? 3 : 2,
+          kept: book ? 5 : 7,
+        },
+      };
+    });
+  });
+  await button(page, "覆盖与缺口").click();
+  await button(page, "一键补查没复核的低把握").click();
+  const box = dialog(page);
+  const start = box.getByRole("button", { name: "开始补查" });
+  const reused = "按改动更新 1 章，重读 2 章，其余 7 章沿用。";
+  const through = "按改动更新 2 章，重读 3 章，其余 5 章沿用。";
+  await expect(box).toContainText("补 2 处缺口。");
+  await expect(box).toContainText(reused);
+  await expect(start).toBeDisabled();
+
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await expect(box).not.toContainText(reused);
+  await expect(start).toBeDisabled();
+  await start.evaluate((one: HTMLButtonElement) => one.click());
+  await page.evaluate(() => window.fake.release("tasks.preview"));
+  await expect(box).toContainText(through);
+  await expect(box).toContainText("补 2 处缺口。");
+  await box.getByRole("radio", { name: /标明没有复核/ }).check();
+  await expect(box).toContainText(reused);
+  await expect(box).toContainText("补 2 处缺口。");
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await expect(box).toContainText(through);
+  await expect(box).toContainText("补 2 处缺口。");
+  expect(await sent(page, "tasks.start")).toEqual([]);
+
+  await start.click();
+  await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  await expect(box).toHaveCount(0);
+  const [only, ...more] = await sent(page, "tasks.start");
+  expect(more).toEqual([]);
+  expect(only!.params.request).toMatchObject({ reread: "book" });
+  expect((await sent(page, "tasks.preview")).at(-1)!.params.request).toEqual(
+    only!.params.request,
+  );
+});
+
 const suggestion = (id: string, over: Partial<Mark>): Mark => ({
   ...MARK,
   id: id as never,

@@ -3706,3 +3706,75 @@ test("补查选了重新通读，重读出来不再是改动很大的：选的�
     reread: "reuse",
   });
 });
+
+test("补查的框写明没查到的几处，也写明按改动更新、重读、沿用各几章；稿件改动很大时跟着选的变，没读回来不能开始", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    const now = fake.reply("tasks.preview", "review_after_a_big_change");
+    // 两种问法缺口一样多，章数不一样。
+    fake.on("tasks.preview", ({ request }) => {
+      const book = request.kind === "review" && request.reread === "book";
+      return {
+        ...now,
+        review: {
+          ...now.review!,
+          first: false,
+          major: true,
+          gaps: 2,
+          updated: book ? 2 : 1,
+          reread: book ? 3 : 2,
+          kept: book ? 5 : 7,
+        },
+      };
+    });
+  });
+  const box = await openFill(page);
+  const reused = "按改动更新 1 章，重读 2 章，其余 7 章沿用。";
+  const through = "按改动更新 2 章，重读 3 章，其余 5 章沿用。";
+  await expect(box).toContainText("没查到的 2 处");
+  await expect(box).toContainText(reused);
+  await expect(start(page)).toBeDisabled();
+
+  await page.evaluate(() => window.fake.hold("tasks.preview"));
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await expect(box).not.toContainText(reused);
+  await expect(start(page)).toBeDisabled();
+  await start(page).evaluate((one: HTMLButtonElement) => one.click());
+  await page.evaluate(() => window.fake.release("tasks.preview"));
+  await expect(box).toContainText(through);
+  await expect(box).toContainText("没查到的 2 处");
+  await box.getByRole("radio", { name: /标明没有复核/ }).check();
+  await expect(box).toContainText(reused);
+  await expect(box).toContainText("没查到的 2 处");
+  await box.getByRole("radio", { name: "重新通读全书" }).check();
+  await expect(box).toContainText(through);
+  await expect(box).toContainText("没查到的 2 处");
+  expect(await calls(page, "tasks.start")).toEqual([]);
+
+  await expect(start(page)).toBeEnabled();
+  const asked = await lastAsked(page);
+  await start(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+  await expect(box).toHaveCount(0);
+  const [only, ...more] = await calls(page, "tasks.start");
+  expect(more).toEqual([]);
+  expect(only!.params.request).toEqual(asked);
+  expect(only!.params.request).toMatchObject({ reread: "book" });
+});
+
+test("补查，服务没说要做多少章：只写没查到的几处，照样能开始", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const { fake } = window;
+    const now = fake.reply("tasks.preview", "review_after_a_big_change");
+    fake.on("tasks.preview", () => ({ ...now, review: null }));
+  });
+  const box = await openFill(page);
+  await expect(box).toContainText(/没查到的 \d+ 处/);
+  await expect(box).not.toContainText("按改动更新");
+  await start(page).click();
+  await expect.poll(() => calls(page, "tasks.start")).toHaveLength(1);
+});

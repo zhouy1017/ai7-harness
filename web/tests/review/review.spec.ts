@@ -3760,6 +3760,62 @@ test("开始审阅交以前那一次查出变了，框里重问又读回原来�
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
 });
 
+for (const got of ["查出变了", "没读成", "读成一样的"] as const) {
+  test(`开始审阅交以前那一次${got}，正好又打了字：先说字没存好；存好以后${got === "查出变了" ? "旧勾不算，要重新勾" : "勾还在，照旧交一次"}`, async ({
+    page,
+  }) => {
+    await ticked(page);
+    // 只有交以前问的那一次不一样，框里重问的始终是原来的两处。
+    await page.evaluate((got) => {
+      const { fake, served } = window;
+      let once = true;
+      fake.on("tasks.preview", () => {
+        const first = once;
+        once = false;
+        if (first && got === "没读成") {
+          throw window.failure({
+            code: "STORAGE_FAILED",
+            reason: { kind: "nothing_written" },
+          });
+        }
+        return {
+          ...served.preview,
+          restored: first && got === "查出变了" ? 7 : 2,
+        };
+      });
+      fake.hold("tasks.preview");
+    }, got);
+    await begin(page).click();
+    await expect(dialog(page)).toContainText("正在核对做多少、用哪个模型…");
+    await page.evaluate(() =>
+      window.app.open(window.fake.books[0]!.summary, "manuscript"),
+    );
+    await typeUnsaved(page)();
+    await toReview(page);
+    await releasePreview(page);
+    await expect(dialog(page)).toContainText("还有字没有存好，先没有开始");
+    expect(await sent(page, "tasks.start")).toEqual([]);
+    await saveNow(page);
+    await expect(page.getByText("已保存", { exact: true })).toBeVisible();
+    await expect(agreeOf(page)).toBeEnabled();
+    if (got === "查出变了") {
+      await unticked(page);
+      await begin(page).evaluate((button: HTMLButtonElement) => button.click());
+      await page.waitForTimeout(200);
+      expect(await sent(page, "tasks.start")).toEqual([]);
+      await tick(page);
+    } else {
+      for (const one of [agreeOf(page), known(page)]) {
+        await expect(one).toBeChecked();
+      }
+    }
+    await begin(page).click();
+    await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await sent(page, "tasks.start")).toHaveLength(1);
+  });
+}
+
 test("开始审阅没有要认的，在等手头的字存好时预览变了：不拦，照旧交", async ({
   page,
 }) => {

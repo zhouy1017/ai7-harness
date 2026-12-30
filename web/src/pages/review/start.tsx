@@ -42,6 +42,7 @@ import {
   useStarts,
   useTurns,
 } from "../tasks/starts";
+import { chaptersWords } from "../tasks/words";
 import type { Act } from "./act";
 import { type Chapters, progressWords, titlesOf } from "./data";
 import { type Got, inHand, type Review, useFresh } from "./reads";
@@ -321,6 +322,9 @@ export function StartBox(props: Props) {
           { seen, agreed, used: (now) => (only ? pick(now) : now.routes) },
         );
         setAsking(false);
+        // 画面上变过又变回来的，勾已经掉了，也算变过。查出变过的先记下，后面不管先说哪一样，认过的都作废。
+        const now = moved ?? (agreed && latest.current !== turns && "changed");
+        if (typeof now === "string") setOutdated((times) => times + 1);
         // 问的这会儿又打了字。
         if (session.unsaved) {
           setUnsaved(true);
@@ -333,11 +337,8 @@ export function StartBox(props: Props) {
           return undefined;
         }
         if (!same()) return undefined;
-        // 画面上变过又变回来的，勾已经掉了，也算变过。
-        const now = moved ?? (agreed && latest.current !== turns && "changed");
         if (now) {
           setStale(now);
-          if (typeof now === "string") setOutdated((times) => times + 1);
           return undefined;
         }
         return op;
@@ -598,11 +599,8 @@ function Seen({
     <>
       {scope && (
         <p>
-          {range === "gaps"
-            ? `补 ${scope.gaps} 处缺口。`
-            : scope.first
-              ? `这本书还没有审过，要读 ${scope.reread} 章。`
-              : `按改动更新 ${scope.updated} 章，重读 ${scope.reread} 章，其余 ${scope.kept} 章沿用。`}
+          {range === "gaps" && `补 ${scope.gaps} 处缺口。`}
+          {chaptersWords(scope)}
         </p>
       )}
       {scope?.standard && (
