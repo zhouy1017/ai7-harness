@@ -40,6 +40,8 @@ pub struct ImportPreview {
     /// 哪些东西会变样或者进不来。
     pub items: Vec<ImportItem>,
     /// 查批注是不是从本机导出去的时候，有几条导出记录读不出来。都读得出就没有这一项。
+    ///
+    /// 只在预览里说，不写进回执：回执存在这一本的库里，会随单书包带走，而读不出来的可能是别的书的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unread_sources: Option<UnreadSources>,
@@ -53,8 +55,8 @@ pub struct UnreadSources {
     pub first: Vec<UnreadSource>,
 }
 
-/// 一次至多逐条列出多少条读不出来的导出记录。
-pub const UNREAD_SOURCES_SHOWN: usize = 20;
+/// 至多逐条列出多少条读不出来的导出记录。再多就是整个库坏了，不靠一条一条看。
+pub const UNREAD_SOURCES_SHOWN: usize = 200;
 
 /// 哪一条读不出来、为什么。不带批注和稿件里的字。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -64,6 +66,8 @@ pub struct UnreadSource {
     pub title: String,
     /// 哪一次导出的，1970 年起的秒数。连这个也读不出来就没有。
     pub exported_at: Option<i64>,
+    /// 那一次的导出号，同一分钟导出过几次的靠它分。读不出来就没有。
+    pub number: Option<String>,
     /// 那一次导出里的第几条，从 1 数起。读不出来就没有。
     pub entry: Option<u32>,
     pub why: UnreadSourceWhy,
@@ -291,10 +295,6 @@ pub struct ImportReceipt {
     pub suggestions: u32,
     pub comments: u32,
     pub items: Vec<ImportItem>,
-    /// 和 [`ImportPreview::unread_sources`] 一样，跟着稿次存下来。以前存的回执里没有。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub unread_sources: Option<UnreadSources>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

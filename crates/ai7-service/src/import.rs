@@ -669,7 +669,6 @@ impl Draft {
                 suggestions: 0,
                 comments: 0,
                 items: summary.items,
-                unread_sources: summary.unread_sources,
             },
         };
         for (paragraph, laid) in draft.paragraphs.iter().zip(&stored.paragraphs) {

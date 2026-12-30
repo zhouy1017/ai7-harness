@@ -33,5 +33,7 @@ own_comments: number, issues: number,
 items: Array<ImportItem>, 
 /**
  * 查批注是不是从本机导出去的时候，有几条导出记录读不出来。都读得出就没有这一项。
+ *
+ * 只在预览里说，不写进回执：回执存在这一本的库里，会随单书包带走，而读不出来的可能是别的书的。
  */
 unread_sources?: UnreadSources, };

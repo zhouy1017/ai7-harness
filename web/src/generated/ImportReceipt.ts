@@ -3,7 +3,6 @@ import type { BookId } from "./BookId";
 import type { ImportItem } from "./ImportItem";
 import type { ManuscriptId } from "./ManuscriptId";
 import type { RoundId } from "./RoundId";
-import type { UnreadSources } from "./UnreadSources";
 
 /**
  * 导入的回执。存在稿次里，以后还能看。
@@ -12,8 +11,4 @@ export type ImportReceipt = { book: BookId, manuscript: ManuscriptId, round: Rou
 /**
  * 转成了几条修改建议、几条批注。
  */
-suggestions: number, comments: number, items: Array<ImportItem>, 
-/**
- * 和 [`ImportPreview::unread_sources`] 一样，跟着稿次存下来。以前存的回执里没有。
- */
-unread_sources?: UnreadSources, };
+suggestions: number, comments: number, items: Array<ImportItem>, };

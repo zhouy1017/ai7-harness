@@ -15,6 +15,10 @@ title: string,
  */
 exported_at: number | null, 
 /**
+ * 那一次的导出号，同一分钟导出过几次的靠它分。读不出来就没有。
+ */
+number: string | null, 
+/**
  * 那一次导出里的第几条，从 1 数起。读不出来就没有。
  */
 entry: number | null, why: UnreadSourceWhy, };
