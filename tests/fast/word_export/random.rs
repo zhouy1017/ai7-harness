@@ -19,6 +19,7 @@ use ai7_protocol::{
 
 use super::{
     AT, Book,
+    dice::Dice,
     make::{bold, docx, para, plain, run},
     moved::{join, paste, split, write},
     places::formula,
@@ -32,29 +33,6 @@ type Read = fn(&[u8], View) -> Vec<Line>;
 const PARTS: [(Part, Read); 2] = [(Part::Body, body), (Part::Footnote, notes)];
 /// 带注音的字只用这几个，别处不出现：圈着半个词的批注，写出来圈着整个词。
 const RUBY: [char; 3] = ['鼋', '鼍', '亳'];
-
-/// 固定种子的小随机数。
-pub(super) struct Dice(u64);
-
-impl Dice {
-    pub(super) fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-
-    pub(super) fn under(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 11) as usize) % n.max(1)
-    }
-
-    pub(super) fn words(&mut self, count: usize) -> String {
-        let all: Vec<char> = "潮水记得每一条船灯塔建于光绪年间雾散很慢的是了，。"
-            .chars()
-            .collect();
-        (0..count).map(|_| all[self.under(all.len())]).collect()
-    }
-}
 
 /// 随机拼一份：批注、脚注、图、公式、文本框、空行、挨着的两个人的修订、作者并过和拆过的段。
 struct Maker {
@@ -456,6 +434,7 @@ fn mark(book: &mut Book, dice: &mut Dice) {
             0 | 1 => one.state = MarkState::Rejected,
             2 => one.state = MarkState::Resolved,
             3 => one.replies.push(Reply {
+                id: ai7_protocol::ids::ReplyId::random(),
                 author: String::new(),
                 body: "知道了。".into(),
                 at: AT,

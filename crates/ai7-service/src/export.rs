@@ -13,7 +13,7 @@ use std::{
 };
 
 use ai7_docx::{
-    export::{self, Built, Failed, LeftOut, Request, Which},
+    export::{self, Built, Failed, LeftOut, OPENING, Request, Which},
     import,
     model::PARSER,
 };
@@ -50,9 +50,6 @@ use crate::{
     trial::Trial,
 };
 
-/// 带不出去的标记，原文给编辑看几个字。
-const OPENING: usize = 40;
-
 /// 跟着没有了的批注，一次预览里一共说这么多字：一次应答要装进一条 8 MB 的消息。平时远远用不完，
 /// 条数实在多，才每条只给开头。
 const LOST: usize = 500_000;
@@ -77,7 +74,10 @@ pub(crate) fn preview(job: &mut Job, asked: &PreviewExport) -> Result<ExportPrev
                 mark: mark.id,
                 paragraph: mark.position.paragraph,
                 kind: mark.kind,
-                quote: mark.quote.chars().take(OPENING).collect(),
+                quote: match built.unsaid.get(&mark.id) {
+                    Some(said) => said.clone(),
+                    None => mark.quote.chars().take(OPENING).collect(),
+                },
                 why: match why {
                     LeftOut::AsComment => LeftOutWhy::AsComment,
                     LeftOut::Overlapping => LeftOutWhy::Overlapping,
@@ -292,6 +292,7 @@ impl Gathered {
     fn request(&self, options: ExportOptions, offset: i32) -> Request<'_> {
         Request {
             original: &self.original,
+            source: self.source.id,
             parser: PARSER,
             choice: self.choice,
             paragraphs: &self.paragraphs,
@@ -467,12 +468,16 @@ fn marks(
         }
         let replies = every(|after| ai7_marks::replies(connection, mark.id, after))?;
         let ids = replies.iter().map(|one| one.id.parse());
-        let ids = ids.collect::<Result<_, _>>().map_err(|_| corrupt())?;
-        let replies = replies.into_iter().map(|one| export::Reply {
-            author: one.author,
-            body: one.body,
-            at: one.at.unwrap_or(mark.created_at),
-        });
+        let ids: Vec<ReplyId> = ids.collect::<Result<_, _>>().map_err(|_| corrupt())?;
+        let replies = replies
+            .into_iter()
+            .zip(&ids)
+            .map(|(one, &id)| export::Reply {
+                id,
+                author: one.author,
+                body: one.body,
+                at: one.at.unwrap_or(mark.created_at),
+            });
         // 只有作者的标记在原件里有对应的一条；编辑和模型的填了号，整份都导不出去。
         let imported = match &mark.source {
             MarkSource::Author { .. } => ai7_marks::from_word(connection, mark.id)?.imported,

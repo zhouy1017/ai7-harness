@@ -8,7 +8,7 @@ use ai7_protocol::ops::marks::MarkSource;
 
 use super::{
     AT, Book,
-    make::{para, plain, run},
+    make::{para, plain, run, zipped},
     places::{ALL, HIDDEN, SHOWN, comments, ins, noted, open},
     reader,
 };
@@ -68,13 +68,7 @@ fn anything_else_is_another_file() {
         .unwrap()
         .replace("末段", "尾段")
         .into_bytes();
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (name, content) in files {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut zip, &content).unwrap();
-    }
-    let saved = zip.finish().unwrap().into_inner();
+    let saved = zipped(&files);
     assert_eq!(found(&old, SHOWN, &saved), None);
     for other in [&b""[..], b"PK", b"hello", &old.original] {
         assert_eq!(found(&old, SHOWN, other), None);

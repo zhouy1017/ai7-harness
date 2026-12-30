@@ -18,6 +18,7 @@ mod own;
 mod package;
 mod preview;
 mod read;
+mod sight;
 mod split;
 mod styles;
 mod xml;
@@ -31,10 +32,12 @@ pub use ai7_protocol::{
         manuscript::{ImageType, NotShownWhy as ImageNotShown, OriginalImage, Part},
     },
 };
+pub(crate) use combine::composed;
 pub use image::image;
 pub use marks::{Annotation, Concealed, Manuscript, Opening, Reply, Suggestion};
-pub use own::Exported;
+pub use own::{Exported, old_reply, own_mark, own_reply, without_code};
 pub use preview::{NoSuchParagraph, Preview};
+pub(crate) use sight::{Fix, Ground, Sight, Stress, Want};
 
 /// 交进来的文件最大多少。初值。
 pub const MAX_FILE_MB: u32 = 512;
