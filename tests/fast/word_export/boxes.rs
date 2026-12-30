@@ -16,13 +16,13 @@ use ai7_protocol::ops::{
 
 use super::{
     AT, Book,
+    dice::Dice,
     make::{para, plain, run},
     moved::{join, paste, select, split, type_over, write},
     places::{
         ALL, BODY, HIDDEN, SHOWN, comments, del, export, formula, image, ins, named, note, noted,
         open, part,
     },
-    random::Dice,
     reader::{self, Node, View},
     stuck::table,
 };
@@ -109,8 +109,9 @@ fn boxes(built: &Built, view: View) -> Vec<(String, Vec<String>)> {
         fn find<'a>(one: &'a Node, view: View, out: &mut Vec<&'a Node>) {
             for kid in &one.kids {
                 let gone = match view {
-                    View::Accept => "w:del",
-                    View::Reject => "w:ins",
+                    View::Back => "不去掉",
+                    View::Accept | View::Stay => "w:del",
+                    View::Reject | View::Apart => "w:ins",
                 };
                 match kid.name.as_str() {
                     "w:txbxContent" => out.push(kid),
@@ -139,6 +140,7 @@ fn only(built: &Built, view: View, at: usize, words: &str) {
 
 fn answer(book: &mut Book, mark: usize, body: &str) {
     book.marks[mark].replies.push(Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: body.into(),
         at: AT,

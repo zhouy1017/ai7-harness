@@ -130,6 +130,7 @@ fn a_mark_with_such_a_letter_is_written_again() {
     ];
     let bad = "看\u{b}看";
     let reply = || Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: bad.into(),
         at: AT,
@@ -189,6 +190,7 @@ fn a_bad_reply_names_its_mark_even_when_half_the_place_is_gone() {
     assert_eq!(book.marks.len(), 2);
     book.remove(1);
     book.marks[0].replies = vec![Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "看\u{b}看".into(),
         at: AT,

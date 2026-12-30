@@ -304,25 +304,34 @@ const COMMENTS: &str = concat!(
 
 /// 一次导出的每一行，照记的先后。
 pub fn entries(connection: &Connection, export: ExportId) -> Result<Vec<Entry>, ServiceError> {
-    listed(connection, ENTRIES, &export.to_string())
+    listed(connection, ENTRIES, &export.to_string())?
+        .into_iter()
+        .collect()
 }
 
 /// 这部稿件历次导出带出去的批注，先导的在前。导入时拿它认出哪些批注是自己写的。
 ///
-/// 同一稿本导出过两次的，同一条批注就有两行，编号和摘要都一样。
+/// 同一稿本导出过两次的，同一条批注就有两行，编号和摘要都一样。坏了、再读也读不懂的一行跳过，别的照样给出：
+/// 一行坏账不能让这本书导出过的都认不回来。库一时读不成的照样报错。
 pub fn comments(
     connection: &Connection,
     manuscript: ManuscriptId,
 ) -> Result<Vec<Entry>, ServiceError> {
-    listed(connection, COMMENTS, &manuscript.to_string())
+    let all = listed(connection, COMMENTS, &manuscript.to_string())?;
+    Ok(all.into_iter().filter_map(Result::ok).collect())
 }
 
-fn listed(connection: &Connection, sql: &str, of: &str) -> Result<Vec<Entry>, ServiceError> {
+/// 外面一层的错是库读不成，里面一层的是这一行读不懂。
+fn listed(
+    connection: &Connection,
+    sql: &str,
+    of: &str,
+) -> Result<Vec<Result<Entry, ServiceError>>, ServiceError> {
     let mut query = connection.prepare_cached(sql).map_err(unreadable)?;
     let mut rows = query.query([of]).map_err(unreadable)?;
     let mut all = Vec::new();
     while let Some(row) = rows.next().map_err(unreadable)? {
-        all.push(read(row)?);
+        all.push(read(row));
     }
     Ok(all)
 }

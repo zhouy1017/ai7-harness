@@ -15,6 +15,8 @@ use super::{
     reader::{self, View, laid},
 };
 
+pub(super) use super::make::image;
+
 pub(super) const BODY: &str = "word/document.xml";
 pub(super) const SHOWN: ExportOptions = ExportOptions {
     suggestions: true,
@@ -45,12 +47,6 @@ pub(super) fn del(id: u32, name: &str, text: &str) -> String {
 
 pub(super) fn note(id: u32) -> String {
     format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
-}
-
-pub(super) fn image(id: u32) -> String {
-    format!(
-        "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
-    )
 }
 
 pub(super) fn formula(text: &str) -> String {
@@ -355,6 +351,7 @@ fn of_two_equal_comments_the_deleted_one_goes() {
     // 只回复后一条：回复圈着后一条的字。
     let mut book = open(&body, &parts, AsMarks);
     book.marks[1].replies.push(Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "核过了。".into(),
         at: AT,
@@ -697,6 +694,7 @@ fn a_reply_keeps_its_own_time_and_files_show_local_time() {
     (mark.at, mark.replies) = (
         AT - 1000,
         vec![Reply {
+            id: ai7_protocol::ids::ReplyId::random(),
             author: "编辑".into(),
             body: "核过了。".into(),
             at: AT - 500,
