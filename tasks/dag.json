@@ -1771,7 +1771,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-216",
-        "T-226"
+        "T-226",
+        "T-230"
       ],
       "allowed_write_paths": [
         "crates/ai7-docx/src/export/**",
