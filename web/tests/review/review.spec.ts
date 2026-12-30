@@ -148,6 +148,8 @@ test("缺口点得开，只补那一处，改动后未查的单列", async ({ pa
     kind: "review",
     range: { kind: "gaps", chapters: ["c2"], states: ["unchecked"] },
   });
+  // 等这一笔有了回话、框收起来，再开下一处。
+  await expect(dialog(page)).toHaveCount(0);
 
   await rest.getByRole("button", { name: "复核把握不大的" }).click();
   await dialog(page).getByRole("button", { name: "开始补查" }).click();
@@ -622,6 +624,8 @@ test("页面还没来得及变灰就点了第二下：接着做、改标准也�
     });
   await twice("接着做");
   await expect.poll(() => sent(page, "tasks.change")).toHaveLength(1);
+  // 有了回话，才又点得动；没有以前别的也交不出去。
+  await expect(button(page, "接着做")).toBeEnabled();
   await page.getByRole("button", { name: /^审阅标准：/ }).click();
   await twice("存下");
   await expect.poll(() => sent(page, "brief.set_standard")).toHaveLength(1);

@@ -2035,12 +2035,15 @@ const resendElsewhere = async (page: Page, done = false) => {
     window.app.go({ page: "tasks" });
   }, done);
   const tasks = page.locator(".ai7-tasks");
-  await tasks.getByRole("button", { name: "看说明，再决定重发" }).click();
+  const resend = tasks.getByRole("button", { name: "看说明，再决定重发" });
+  await resend.click();
   await page.getByRole("button", { name: "看过了，重发这 1 次" }).click();
   const held = tasks.getByRole("status").filter({ hasText: "还没查清" });
-  if (done)
+  if (done) {
     await expect.poll(() => calls(page, "tasks.change")).toHaveLength(1);
-  else await expect(held).toHaveCount(1);
+    // 有了回话，这一条才又点得动。
+    await expect(resend).toBeEnabled();
+  } else await expect(held).toHaveCount(1);
   return held;
 };
 const sentBefore = (page: Page) =>

@@ -812,6 +812,8 @@ test("确认框开着“全书”，再点一处缺口的补查：换成只补�
   await expect(dialog(page)).toContainText("只补《二　渡口》");
   await dialog(page).getByRole("button", { name: "开始补查" }).click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
+  // 等这一笔有了回话、框收起来，再开下一处。
+  await expect(dialog(page)).toHaveCount(0);
   // 开着的是一处缺口，点另一处，也要换过去。
   await rest.getByRole("button", { name: "复核把握不大的" }).click();
   await expect(dialog(page)).toContainText("只补《二　渡口》");
