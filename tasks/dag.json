@@ -1780,6 +1780,7 @@
         "crates/ai7-docx/src/model/mod.rs",
         "crates/ai7-service/src/import.rs",
         "crates/ai7-service/src/export.rs",
+        "crates/ai7-manuscript/src/exports.rs",
         "tests/fast/word_export/**",
         "tests/fast/word_import/**",
         "tests/extended/word_export/**",
