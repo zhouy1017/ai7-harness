@@ -92,9 +92,14 @@ jobs:
           cargo test --locked --workspace --exclude ai7-tests --doc
 
       - name: 一层：前端
-        # 同一套用例分成两半，两台各跑一半，合起来正好是全部。
+        # 同一套用例分成两半，两台各跑一半，加上下面那一步，合起来正好是全部。
         if: startsWith(matrix.part, '网页')
-        run: pnpm --dir web exec playwright test --project=chromium --shard=${{ matrix.part == '网页一' && '1/2' || '2/2' }}
+        run: pnpm --dir web exec playwright test --project=chromium --grep-invert '@timing' --shard=${{ matrix.part == '网页一' && '1/2' || '2/2' }}
+
+      # 量耗时的要机器空着才准：等这台别的跑完，再一条一条跑。上面红了也照跑。
+      - name: 一层：前端计时
+        if: matrix.part == '网页一' && !cancelled()
+        run: pnpm --dir web exec playwright test --project=chromium --grep '@timing' --workers=1
 
       # 和包内测试分开两台：放在一起，Windows 上要跑满 45 分钟。
       - name: 快集
