@@ -29,20 +29,20 @@ use super::{
 
 const BODY: &str = "word/document.xml";
 
-fn start(id: usize) -> String {
+pub fn start(id: usize) -> String {
     format!("<w:commentRangeStart w:id=\"{id}\"/>")
 }
 
-fn end(id: usize) -> String {
+pub fn end(id: usize) -> String {
     format!("<w:commentRangeEnd w:id=\"{id}\"/>")
 }
 
-fn cite(id: usize) -> String {
+pub fn cite(id: usize) -> String {
     format!("<w:r><w:commentReference w:id=\"{id}\"/></w:r>")
 }
 
 /// 正文带着几条批注，第几条的话就是“批几”。
-fn with(body: &str, count: usize) -> Vec<u8> {
+pub fn with(body: &str, count: usize) -> Vec<u8> {
     let one = |id: usize| {
         let said = plain(&format!("批{id}"));
         format!("<w:comment w:id=\"{id}\" w:author=\"甲\">{said}</w:comment>")
@@ -52,7 +52,7 @@ fn with(body: &str, count: usize) -> Vec<u8> {
 }
 
 /// 每条批注圈着哪几个字，起止写在段落之间的也算，照它的话记。`gone`：删掉的字算不算。没有引用的不算。
-fn circled(built: &Built, gone: bool) -> HashMap<String, String> {
+pub fn circled(built: &Built, gone: bool) -> HashMap<String, String> {
     type All = HashMap<String, String>;
     fn walk(one: &Node, gone: bool, open: &mut All, all: &mut All) {
         let id = one.attr("w:id").unwrap_or_default().to_string();
@@ -84,14 +84,14 @@ fn circled(built: &Built, gone: bool) -> HashMap<String, String> {
     said.collect()
 }
 
-fn joined(desk: &Desk, front: usize, kept: Half) {
+pub fn joined(desk: &Desk, front: usize, kept: Half) {
     let all = desk.paragraphs();
     let (front, rear) = (all[front].id, all[front + 1].id);
     desk.edit(vec![EditChange::Merge { front, rear, kept }])
         .unwrap();
 }
 
-fn moved(desk: &Desk, after: Option<usize>) {
+pub fn moved(desk: &Desk, after: Option<usize>) {
     let all = desk.paragraphs();
     let (paragraph, after) = (all[1].id, after.map(|at| all[at].id));
     desk.edit(vec![EditChange::Move { paragraph, after }])
@@ -414,7 +414,7 @@ fn a_comment_goes_with_a_sentence_cut_and_pasted() {
 }
 
 /// 批注里头照先后是什么：插进来的（几号修订、什么字）、稿子里的字。删掉的不算。`None`：批注不在文件里。
-fn inside(bytes: &[u8], said: &str) -> Option<Vec<(Option<String>, String)>> {
+pub fn inside(bytes: &[u8], said: &str) -> Option<Vec<(Option<String>, String)>> {
     type All = Vec<(Option<String>, String)>;
     fn walk(one: &Node, id: &str, new: Option<&str>, open: &mut bool, all: &mut All) {
         let mine = one.attr("w:id") == Some(id);
@@ -450,19 +450,19 @@ fn inside(bytes: &[u8], said: &str) -> Option<Vec<(Option<String>, String)>> {
 }
 
 /// 说着 `said` 的那条批注圈着的字，照先后接起来。
-fn circle_of(built: &Built, said: &str) -> String {
+pub fn circle_of(built: &Built, said: &str) -> String {
     let all = inside(&built.bytes, said).unwrap();
     all.into_iter().map(|one| one.1).collect()
 }
 
 /// 作者插进来的一笔。
-fn added(id: usize, words: &str) -> String {
+pub fn added(id: usize, words: &str) -> String {
     let who = "w:author=\"甲\" w:date=\"2026-01-01T00:00:00Z\"";
     format!("<w:ins w:id=\"{id}\" {who}>{}</w:ins>", run(words))
 }
 
 /// 在 Word 里接受带着 `kept` 的那几笔插入，别的插入都退回。
-fn settled_in_word(bytes: &[u8], kept: &str) -> Vec<u8> {
+pub fn settled_in_word(bytes: &[u8], kept: &str) -> Vec<u8> {
     let mut files = unzip(bytes);
     let body = String::from_utf8(files.remove(BODY).unwrap()).unwrap();
     let mut out = String::new();
@@ -1706,7 +1706,7 @@ fn play_inserted(seed: u64) -> Result<(), String> {
             let loose = built
                 .lost
                 .iter()
-                .any(|one| one.body.contains("圈不准") && one.body.contains(&name));
+                .any(|one| one.body.contains("圈的地方可能") && one.body.contains(&name));
             let known = |one: &char| new.contains(*one) || old.contains(*one);
             let line: String = all.iter().map(|one| one.0).filter(known).collect();
             let accepted = circle

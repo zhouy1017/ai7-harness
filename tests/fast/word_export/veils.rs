@@ -263,6 +263,42 @@ pub fn taken(docx: &[u8]) -> Vec<(usize, Taken)> {
     out.into_iter().collect()
 }
 
+/// 退回新敲的一个回车，几个本来看得见的字会看不见：照还要先处置什么。
+type Faded = [usize; 4];
+
+/// 一处一处的，照先后：在第几个段落末尾。
+pub fn faded(docx: &[u8]) -> Vec<(usize, Faded)> {
+    let mut out: BTreeMap<usize, Faded> = BTreeMap::new();
+    let all = merged(docx).into_iter();
+    let all = all.filter(|one| !['\n', '\u{fffc}'].contains(&one.own.letter));
+    for (at, needs) in all.filter_map(|one| one.faded) {
+        out.entry(at).or_default()[needs] += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// 提醒里一处一处说的。
+pub fn told_faded(built: &Built) -> Vec<Faded> {
+    const ALL: [&str; 4] = [
+        "回车：退回这个回车",
+        "连着前后别的段落标记一起处置",
+        "先退回前面另外删掉的字",
+        "先退回前面移走的字",
+    ];
+    let mine = built.lost.iter();
+    let mine = mine.filter(|one| one.body.contains("有一处记着修订的回车"));
+    let mine = mine.map(|one| {
+        assert!(one.author.is_empty() && one.body.ends_with("请在 Word 里核对。"));
+        ALL.map(|place| {
+            let said = one.body.split_once(place).map_or("", |one| one.1);
+            let said = said.split_once("原来看得见的 ").map_or("", |one| one.1);
+            let said = said.split_once(" 个字会和底色一样或者藏起来，看不见。");
+            said.map_or(0, |one| one.0.parse().unwrap_or_default())
+        })
+    });
+    mine.collect()
+}
+
 /// 提醒里一处一处说的。
 fn told_taken(built: &Built) -> Vec<Taken> {
     const ALL: [&str; 4] = [
@@ -610,6 +646,15 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     if !taken.iter().map(|one| one.1).eq(said.iter().copied()) {
         let said: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
         return Err(format!("退回新敲的回车会露的 {taken:?}，说的是 {said:?}"));
+    }
+    // 退回哪几个回车会有字看不见，一处不差地说出来；照抄的一份，原件自己是什么样就是什么样，不说。
+    let copied = texts(&built.bytes) == texts(&book.original);
+    let mut fading = faded(&built.bytes);
+    fading.retain(|_| !copied);
+    let said = told_faded(&built);
+    if !fading.iter().map(|one| one.1).eq(said.iter().copied()) {
+        let said: Vec<_> = built.lost.iter().map(|one| &*one.body).collect();
+        return Err(format!("退回回车会看不见的 {fading:?}，说的是 {said:?}"));
     }
     listed_right(book, options, &built)?;
     if let Some(wanted) = wanted(book, options, &built).map(flat)

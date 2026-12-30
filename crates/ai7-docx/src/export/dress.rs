@@ -16,7 +16,7 @@ use crate::import::{Fix, Ground, HiddenWhy, Sight, Stress, Want};
 pub(super) struct Grounds {
     here: Ground,
     later: Vec<Ground>,
-    /// 新敲的回车退回以后，又会并到的那几段。只管藏着的字：到了那里也得藏着。
+    /// 新敲的回车退回以后，又会并到的那几段：到了那里，藏着的也得藏着，看得见的也得看得见。
     back: Vec<Ground>,
     /// 收在原件哪一段的段落标记上。别的段来的字是并过来的。
     own: Option<usize>,
@@ -116,16 +116,17 @@ impl Grounds {
         if homes.is_none() && self.back.is_empty() {
             return fix;
         }
-        // 移来的：退回移动，这一份放回原处去，原处和它后面是什么样的段都要藏着。新敲的回车退回以后并过去的也是。
+        // 移来的：退回移动，这一份放回原处去，原处和它后面是什么样的段都要藏着（看得见的都要看得见）。新敲的回车
+        // 退回以后并过去的也是。
         let homes = homes.unwrap_or_default();
         let find = |name: &str, key: &str| look?.child(name).map(|one| one.attr(key));
         let origin = sight.ground(own.0 as usize, None, true);
         let veil = sight.sees(&origin, &find);
-        if veil.is_none() {
-            return fix;
-        }
         let far = homes.iter().chain(&self.later).chain(&self.back);
-        let far: Vec<&Ground> = far.chain([&origin]).collect();
+        // 记成删掉的那一份照原样：原来的写法到了那里就看不见的，不替他补。
+        let still =
+            |one: &&Ground| gone == Gone::No || veil.is_some() || sight.sees(one, &find).is_none();
+        let far: Vec<&Ground> = far.filter(still).chain([&origin]).collect();
         let want = Want {
             veil,
             stress: Stress::default(),
@@ -223,7 +224,7 @@ impl Grounds {
                 plainly,
             };
             let fix = sight.fix(here, &others, &find, want);
-            if want.veil.is_none() || back.is_empty() {
+            if back.is_empty() {
                 return fix;
             }
             // 粗体、斜体不跟着到那里去。

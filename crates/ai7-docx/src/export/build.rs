@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
     Built, ExportFailed, Failed, Lost, Request,
-    check::{self, Join, Origins, Stream},
+    check::{self, Join, Origins, Stream, Taken},
     claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
@@ -427,13 +427,15 @@ fn build_with(
     }
     let taken = accepted.as_ref().map(|one| taken(&book, one, &joins));
     marks.lost.extend(taken.into_iter().flatten());
-    let digests = verify(
+    let (digests, faded) = verify(
         &bytes,
         &book,
         &marks,
         (&before, &origins),
         (nested, (told, &joins)),
     )?;
+    // 照抄的一份，原件自己是什么样就是什么样。
+    marks.lost.extend(fading(faded).filter(|_| !untouched));
     go_on(cancelled)?;
 
     let mut ledger = std::mem::take(&mut marks.ledger);
@@ -558,7 +560,7 @@ fn origins_of<'s>(
 }
 
 /// 原件的哪一段。脚注、尾注里的段落另外数，不说清楚会当成正文的。
-fn numbered(book: &Book<'_>, paragraph: usize) -> String {
+pub(super) fn numbered(book: &Book<'_>, paragraph: usize) -> String {
     let one = &book.doc.paragraphs[paragraph];
     let part = match one.part {
         Part::Body => "",
@@ -609,6 +611,35 @@ fn place(book: &Book<'_>, paragraph: usize, after: &str) -> String {
         true => format!("{}末尾", numbered(book, paragraph)),
         false => format!("“{after}”前面"),
     }
+}
+
+/// 退回新敲的回车以后，本来看得见的几个字会看不见：一处一处怎么说。段落写出去以后可能多了、少了，不说第几段。
+fn fading(all: Vec<Taken>) -> impl Iterator<Item = Lost> {
+    all.into_iter().map(|one| {
+        let how = [
+            "退回这个回车（全部拒绝也一样）以后",
+            "连着前后别的段落标记一起处置（全部拒绝也一样）以后",
+            "先退回前面另外删掉的字，再退回这个回车以后",
+            "先退回前面移走的字，再退回这个回车以后",
+        ];
+        let said = how.iter().zip(&one.counts).filter(|one| one.1[0] > 0);
+        let said = said.map(|(how, count)| {
+            format!(
+                "{how}，原来看得见的 {} 个字会和底色一样或者藏起来，看不见。",
+                count[0]
+            )
+        });
+        let said: String = said.collect();
+        let place = match (&*one.after, &*one.before) {
+            ("", "") => "没有字的一段末尾".to_string(),
+            ("", before) => format!("“{before}”后面"),
+            (after, _) => format!("“{after}”前面"),
+        };
+        Lost {
+            author: String::new(),
+            body: format!("{place}有一处记着修订的回车：{said}交出去以前请在 Word 里核对。"),
+        }
+    })
 }
 
 /// 作者新敲的回车退回以后会露的，一处一处怎么说。`joins` 是照抄的那几段里的。
@@ -1090,14 +1121,17 @@ fn remarks(bytes: &[u8]) -> Result<Remarks, Failed> {
     })
 }
 
-/// 自检。返回写出来的每条批注按导入读出来的摘要。
+/// 每条批注的摘要，按它的号。
+type Digests = HashMap<String, Vec<u8>>;
+
+/// 自检。返回写出来的每条批注按导入读出来的摘要，和退回哪几个回车会有字看不见。
 fn verify(
     bytes: &[u8],
     book: &Book<'_>,
     marks: &Marks<'_>,
     original: (&Stream, &Origins<'_>),
     (was_nested, told): (bool, (Option<&Stream>, &[&Join])),
-) -> Result<HashMap<String, Vec<u8>>, Failed> {
+) -> Result<(Digests, Vec<Taken>), Failed> {
     let written =
         import::open("导出.docx", bytes).map_err(|_| Failed::broken("写出来的文件读不回来"))?;
     let document = written.document();
@@ -1126,17 +1160,17 @@ fn verify(
     let elements: Vec<_> = located.iter().map(|one| (one.element, one.outer)).collect();
     let styles = texts.styles(&mut package, &rels)?;
     let seen = texts.seen(styles.as_ref());
-    check::check(book, marks, original, (document, &seen), &elements, told)?;
+    let faded = check::check(book, marks, original, (document, &seen), &elements, told)?;
     // 批注里藏着的字，写出去、引出来都不能露；留着的一条不少，一个字不差。
     let (old, new) = (remarks(book.request.original)?, remarks(bytes)?);
     if old.comments.is_some() || new.comments.is_some() || !marks.comments.is_empty() {
         said::sound(marks, book, &old, &new)?;
     }
-    Ok(document
+    let digests = document
         .comments
         .iter()
-        .map(|one| (one.id.clone(), super::comment_digest(&one.text)))
-        .collect())
+        .map(|one| (one.id.clone(), super::comment_digest(&one.text)));
+    Ok((digests.collect(), faded))
 }
 
 #[cfg(test)]

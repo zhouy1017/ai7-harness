@@ -401,7 +401,8 @@ pub(super) fn hidden(look: &Look, around: Option<&str>, text: &str) -> Option<Hi
     } else if look.size.is_some_and(|size| size < TINY) {
         Some(HiddenWhy::TooSmall)
     } else {
-        let same = look.color.as_deref() == Some(background) && !text.trim().is_empty();
+        let same = look.color.as_deref() == Some(background) || look.blotted();
+        let same = same && !text.trim().is_empty();
         same.then_some(HiddenWhy::SameColour)
     }
 }

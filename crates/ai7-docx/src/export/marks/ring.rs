@@ -3,12 +3,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Known, Marks, Overlay, Placed, brackets, characters, counts, said, token, unit_with};
+use super::{
+    Known, Marks, Overlay, Placed, brackets, characters, counts,
+    kept::{Fate, fates},
+    said, token, unit_with,
+};
 use crate::{
     export::{
-        Lost, Mark, Which,
+        Lost, Mark, Which, build,
         compose::{Book, Live, Place, Region},
         leaves::{Kind, Leaves, Role, model_key},
+        pair,
         plan::{At, Ed, Item, What},
     },
     import::Annotation,
@@ -31,25 +36,79 @@ pub(super) struct Ring {
 }
 
 impl Ring {
-    /// 作者插进来的一个字圈着没有。建议改写过、说不出是第几个的：圈着过一部分就都算。
-    fn has(&self, leaves: &Leaves<'_>, edges: Edges, one: &Letter) -> bool {
+    /// 作者插进来的一个字圈着没有。没有的是编辑改写时新写的，圈不圈都行。
+    fn has(
+        &self,
+        (leaves, sight): (&Leaves<'_>, &Sight),
+        edges: Edges,
+        one: &Letter,
+    ) -> Option<bool> {
         let Whose::Added(base, at) = one.whose else {
-            return false;
+            return Some(false);
         };
         if let Some(tok) = one.tok.filter(|_| one.alive) {
-            return edges.within(leaves, tok);
+            return Some(edges.within(leaves, tok));
         }
-        self.added.get(&base).is_some_and(|all| match at {
-            Some(at) => all.get(at) == Some(&true),
-            None => all.contains(&true),
-        })
+        let Some(all) = self.added.get(&base) else {
+            return Some(false);
+        };
+        match at {
+            Nth::Old(at) => Some(all.get(at) == Some(&true)),
+            Nth::Whole => Some(all.contains(&true)),
+            Nth::Anew(at) => match sight.fates(base, all) {
+                Fates::All(own) => Some(own),
+                Fates::Each(all) => {
+                    let one = all.get(at).copied().unwrap_or_default();
+                    match (one.mine, one.other) {
+                        (true, _) => Some(true),
+                        (_, true) => Some(false),
+                        _ => None,
+                    }
+                }
+                Fates::Unknown => None,
+            },
+        }
     }
+
+    /// 圈着一部分的那几条建议里，有没有改写以后认不出还剩哪几个字的。
+    fn unsure(&self, sight: &Sight) -> bool {
+        self.added
+            .iter()
+            .any(|(base, all)| match sight.fates(*base, all) {
+                Fates::All(_) => false,
+                Fates::Unknown => true,
+                Fates::Each(all) => {
+                    let gone = !all.iter().any(|one| one.mine) && all.iter().any(|one| one.fresh);
+                    gone || all.iter().any(|one| one.unsure())
+                }
+            })
+    }
+}
+
+/// 改写过的一条建议，换上的字圈不圈。
+enum Fates {
+    /// 原来整个圈着的，照样整个圈着；原来一个也没圈着的，一个也不圈。没有改写过的也在这里，不看它。
+    All(bool),
+    Each(Vec<Fate>),
+    /// 太长，不认。
+    Unknown,
+}
+
+/// 是建议插的第几个字。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nth {
+    /// 原件里的第几个。
+    Old(usize),
+    /// 编辑改写过，是现在的第几个。
+    Anew(usize),
+    /// 整个一起算。
+    Whole,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Whose {
     /// 作者的第几条建议插的第几个字，采纳了的也算。
-    Added(usize, Option<usize>),
+    Added(usize, Nth),
     /// 原件里本来就有的。
     Old,
     /// 编辑写的。
@@ -151,6 +210,43 @@ struct Sight {
     ends: [HashMap<String, [Option<Turn>; 2]>; 2],
     /// 第几条建议的字采纳了，现在在稿子里的哪里却认不准。
     lost: HashSet<usize>,
+    /// 编辑改写过、还写出去的第几条建议：原来插的是什么，现在是什么。
+    anew: HashMap<usize, [Vec<char>; 2]>,
+}
+
+impl Sight {
+    /// `circled`：第 `base` 条建议原来的每个字圈着没有。
+    fn fates(&self, base: usize, circled: &[bool]) -> Fates {
+        let one = self.anew.get(&base).filter(|_| {
+            // 整个圈着的、整个不圈的，不用一个一个认。
+            circled.iter().any(|one| *one != circled[0])
+        });
+        match one {
+            None => Fates::All(circled.contains(&true)),
+            Some([old, new]) => fates(old, new, circled).map_or(Fates::Unknown, Fates::Each),
+        }
+    }
+}
+
+/// 圈得不准，不准在哪一头。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Off {
+    Less,
+    More,
+    Astray,
+    Unsure,
+}
+
+impl Off {
+    /// 说给编辑听的。
+    fn said(self) -> &'static str {
+        match self {
+            Self::Less => "圈的地方可能少了几个字",
+            Self::More => "圈的地方可能多了几个字",
+            Self::Astray => "圈的地方可能跟错了",
+            Self::Unsure => "圈的地方可能不准",
+        }
+    }
 }
 
 impl<'a> Marks<'a> {
@@ -311,6 +407,7 @@ impl<'a> Marks<'a> {
             };
             // 圈着的字还在、标记却不盖着了：编辑把圈缩小了，不再长回去。
             let shrunk = site.placed && !ring.hollow && !same(book, comment);
+            let known = (leaves, &sight);
             let class = |nth: usize| {
                 let one = &letters[nth];
                 let inside = (first..last).contains(&nth);
@@ -319,8 +416,11 @@ impl<'a> Marks<'a> {
                     _ if void && pending(one) => Class::Bad,
                     _ if void && inside && marked(one) => Class::Core,
                     _ if void => Class::Free,
-                    Whose::Added(..) if ring.has(leaves, edges, one) => Class::Mine,
-                    Whose::Added(..) => Class::Bad,
+                    Whose::Added(..) => match ring.has(known, edges, one) {
+                        Some(true) => Class::Mine,
+                        Some(false) => Class::Bad,
+                        None => Class::Free,
+                    },
                     // 标记还盖着的，和原来就圈着的，才算圈着的字。
                     _ if inside && !ring.hollow && (own || marked(one)) => Class::Core,
                     // 导入时扩成的旁边那个字，认不出来历也不是圈着的。
@@ -341,7 +441,8 @@ impl<'a> Marks<'a> {
             let mut mine: Vec<usize> = Vec::new();
             for &nth in ring.added.keys() {
                 let there = sight.added.get(&nth).into_iter().flatten();
-                mine.extend(there.filter(|at| ring.has(leaves, edges, &letters[**at])));
+                let own = |at: &&usize| ring.has(known, edges, &letters[**at]) == Some(true);
+                mine.extend(there.filter(own));
             }
             mine.sort_unstable();
             let mut core = (first..last).filter(|&nth| class(nth) == Class::Core);
@@ -464,20 +565,26 @@ impl<'a> Marks<'a> {
                 let mut added = (one..ends.0).chain(ends.1..two + 1);
                 added.any(|nth| letters[nth].chance && class(nth) == Class::Free)
             };
-            let short = left
-                || wedged
-                || bare
-                || strayed && !mine.is_empty()
-                || target.is_some_and(doubt)
-                || target.is_some_and(|(one, two)| mine.iter().any(|at| !(one..=two).contains(at)))
-                    && !mine.is_empty();
+            let fewer =
+                target.is_some_and(|(one, two)| mine.iter().any(|at| !(one..=two).contains(at)));
+            let offs = [
+                (left || ring.unsure(&sight), Off::Unsure),
+                (bare || fewer, Off::Less),
+                (wedged || target.is_some_and(doubt), Off::More),
+                (strayed && !mine.is_empty(), Off::Astray),
+            ];
+            let mut offs = offs.into_iter().filter(|one| one.0).map(|one| one.1);
+            // 几样都沾的，说不准是哪一头。
+            let short = offs
+                .next()
+                .map(|one| offs.next().map_or(one, |_| Off::Unsure));
             let right = match target {
                 Some((one, two)) => (one, two + 1) == (first, last),
                 None => !(first..last).any(|nth| class(nth) == Class::Bad),
             };
             // 另写过的，没有重写的那几个单元里有没有该圈着的看不见，也要一起重写。
             let hidden = site.moved && !ring.added.is_empty();
-            if !right || short || hidden {
+            if !right || short.is_some() || hidden {
                 let missing = units.clone().filter(|one| !done.contains_key(one));
                 let before = self.wants.len();
                 self.wants.extend(missing);
@@ -485,9 +592,8 @@ impl<'a> Marks<'a> {
                     continue;
                 }
             }
-            if short {
-                self.loosened.insert(comment);
-                self.loose(book, comment);
+            if let Some(off) = short {
+                self.loose(book, comment, off);
             }
             if !mine.is_empty() {
                 self.circled.insert(comment);
@@ -617,8 +723,10 @@ impl<'a> Marks<'a> {
         let parts = parts_of(book, ring.comment);
         let mine = sight.letters.iter().filter(|one| covers(&parts, one));
         // 采纳了的插入字原来没圈着，标记却盖着：是编辑放上去的。
-        let placed =
-            |one: &Letter| matches!(one.whose, Whose::Added(..)) && !ring.has(leaves, edges, one);
+        let known = (leaves, sight);
+        let placed = |one: &Letter| {
+            matches!(one.whose, Whose::Added(..)) && ring.has(known, edges, one) == Some(false)
+        };
         if mine.clone().any(placed) {
             return false;
         }
@@ -633,7 +741,7 @@ impl<'a> Marks<'a> {
                 || near && same(book, ring.comment)
                 || mine.any(|one| match one.tok {
                     Some(tok) => edges.within(leaves, tok),
-                    None => ring.has(leaves, edges, one) || same(book, ring.comment),
+                    None => ring.has(known, edges, one) == Some(true) || same(book, ring.comment),
                 });
         }
         // 导入时扩成的旁边那个字。看标记自己盖着的：写的时候可能又扩成了整个注音。
@@ -739,23 +847,36 @@ impl<'a> Marks<'a> {
         let alive: HashMap<(usize, usize), _> = (self.suggested.iter())
             .filter_map(|one| Some((one.alive?, one)))
             .collect();
-        let mut taken: HashMap<At, (usize, Option<usize>)> = HashMap::new();
+        let mut anew = HashMap::new();
+        for one in &self.suggested {
+            if let Some(base) = born(one.mark).filter(|&base| rewritten(book, one.mark, base)) {
+                anew.insert(base, words(book, one.mark, base));
+            }
+        }
+        let mut taken: HashMap<At, (usize, Nth)> = HashMap::new();
         let mut lost = HashSet::new();
         for mark in book.request.marks {
-            let Some(Which::Suggestion(at)) = mark.imported.map(|one| one.which) else {
+            let Some(at) = born(mark).filter(|_| mark.state == MarkState::Accepted) else {
                 continue;
             };
-            if mark.state != MarkState::Accepted {
-                continue;
+            let changed = rewritten(book, mark, at);
+            if changed {
+                anew.insert(at, words(book, mark, at));
             }
             match accepted(book, mark) {
                 Some((current, from)) => {
                     let count = mark.replacement.iter().flat_map(|one| one.chars()).count();
-                    let all =
-                        (0..count).map(|nth| ((current, from + nth), (at as usize, Some(nth))));
+                    let nth = |nth: usize| {
+                        if changed {
+                            Nth::Anew(nth)
+                        } else {
+                            Nth::Old(nth)
+                        }
+                    };
+                    let all = (0..count).map(|one| ((current, from + one), (at, nth(one))));
                     taken.extend(all);
                 }
-                None => _ = lost.insert(at as usize),
+                None => _ = lost.insert(at),
             }
         }
         let gone = self.suggested.iter();
@@ -803,7 +924,8 @@ impl<'a> Marks<'a> {
                     };
                     if let Some(one) = alive.get(&key) {
                         let place = (one.paragraph, one.end);
-                        let whose = one.base.map_or(Whose::New, |base| Whose::Added(base, None));
+                        let whose = |base| Whose::Added(base, Nth::Whole);
+                        let whose = one.base.map_or(Whose::New, whose);
                         push(whose, own, place, place);
                     }
                     continue;
@@ -859,12 +981,17 @@ impl<'a> Marks<'a> {
                 let length = one.replacement.chars().count();
                 let own = at.checked_sub(one.around.0).filter(|at| *at < length);
                 let place = (one.paragraph, one.end);
-                let whose = match (one.base, own) {
+                let whose = match (one.base.or(born(one.mark)), own) {
                     // 连着整个换掉的元素里没盖到的字，不是换上的。
                     (_, None) => Whose::Old,
                     (Some(base), Some(at)) => {
                         let same = book.base.suggestions[base].replacement == one.replacement;
-                        Whose::Added(base, same.then_some(at))
+                        let nth = match anew.contains_key(&base) {
+                            true => Nth::Anew(at),
+                            false if same => Nth::Old(at),
+                            false => Nth::Whole,
+                        };
+                        Whose::Added(base, nth)
                     }
                     (None, Some(_)) => Whose::New,
                 };
@@ -895,19 +1022,76 @@ impl<'a> Marks<'a> {
             added,
             ends,
             lost,
+            anew,
         }
     }
 
-    /// 圈不准的，说一声。
-    fn loose(&mut self, book: &Book<'_>, comment: usize) {
-        let author = book.doc.comments[comment].author.clone();
-        let body = said::quoted(book, comment);
-        self.told.push((comment, body.clone()));
+    /// 圈不准的，说一声：在哪里、是谁的、哪一头可能不准。批注还在，不署名：署了名就成了“批注没有了”。
+    fn loose(&mut self, book: &Book<'_>, comment: usize, off: Off) {
+        let author = book.doc.comments[comment].author.as_deref();
+        let author = author.filter(|one| !one.is_empty());
+        let whose = author.map_or("作者".to_string(), |one| format!("“{one}”"));
+        let quote = said::quoted(book, comment);
+        let place = build::numbered(book, self.circles[&comment].from);
+        let near = match near(book, comment, self.circles[&comment].from) {
+            near if near.is_empty() => near,
+            near => format!("“{near}”那里"),
+        };
+        let body = format!(
+            "{place}{near}，{whose}写的一条批注还在，{}，请在 Word 里核对。批注：{quote}",
+            off.said()
+        );
+        self.told.push((comment, quote));
         self.lost.push(Lost {
-            author: author.unwrap_or_default(),
-            body: format!("{LOOSE}{body}"),
+            author: String::new(),
+            body: body.clone(),
         });
+        self.loosened.insert(comment, body);
     }
+}
+
+/// 原件第 `paragraph` 段里，批注圈起的地方后面看得见的头几个字；后面没有的，前面的末几个。
+fn near(book: &Book<'_>, comment: usize, paragraph: usize) -> String {
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    let mut open = false;
+    for inline in &book.doc.paragraphs[paragraph].content {
+        match inline {
+            Inline::Anchor(Anchor::CommentStart(one)) => open |= *one == comment,
+            Inline::Text(run) if run.hidden.is_none() && run.revised.deleted.is_none() => {
+                let letters = run.text.chars().filter(|one| !one.is_control());
+                match open {
+                    true => after.extend(letters),
+                    false => before.extend(letters),
+                }
+            }
+            _ => {}
+        }
+    }
+    match after.is_empty() {
+        true => before[before.len().saturating_sub(12)..].iter().collect(),
+        false => after.into_iter().take(12).collect(),
+    }
+}
+
+/// 一条标记是原件里的第几条建议。
+fn born(mark: &Mark) -> Option<usize> {
+    match mark.imported?.which {
+        Which::Suggestion(at) => Some(at as usize),
+        Which::Comment(_) => None,
+    }
+}
+
+/// 编辑改写过这条建议。导入时补成了整个字的不算。
+fn rewritten(book: &Book<'_>, mark: &Mark, base: usize) -> bool {
+    let now = mark.replacement.as_deref().unwrap_or_default();
+    now != book.base.suggestions[base].replacement
+        && pair::whole(book.base, base).is_none_or(|whole| whole.words != now)
+}
+
+/// 原来插的是什么，现在是什么。
+fn words(book: &Book<'_>, mark: &Mark, base: usize) -> [Vec<char>; 2] {
+    let now = mark.replacement.as_deref().unwrap_or_default();
+    [&book.base.suggestions[base].replacement, now].map(|one| one.chars().collect())
 }
 
 /// 原件的一条批注收成了哪几条标记，编辑自己的收回来的也算；各是收下的哪一条。
@@ -1043,7 +1227,3 @@ pub(super) fn key(book: &Book<'_>, region: &Region) -> (usize, i8) {
         Place::Note(nth) => (usize::MAX, nth as i8),
     }
 }
-
-/// 圈不准时说的话。
-const LOOSE: &str =
-    "这条批注原来还圈着作者插进来的字，稿子动过以后圈不准了，请在 Word 里核对。批注：";

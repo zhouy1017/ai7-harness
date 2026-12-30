@@ -5,7 +5,7 @@
 use super::{
     HiddenWhy,
     read::hidden,
-    styles::{Look, Shade, Styles},
+    styles::{AUTO, Look, Shade, Styles, measured},
     xml::on,
 };
 
@@ -127,6 +127,7 @@ impl Fix {
             italic: self.italic,
             color: self.color.clone(),
             fill: self.fill.clone(),
+            lit: false,
             size: self.size,
         });
         look
@@ -208,6 +209,14 @@ impl Sight {
     ) -> Option<Fix> {
         let look = self.look(here, find);
         let mut fix = Fix::default();
+        // 要看得见，写什么颜色。字自己带着底色的，到哪里都压在那上面；别的写成自动颜色：接受、拒绝修订以后落到
+        // 深底、浅底上都看得见，写死了黑的白的就不一定。没有量过的底色上，原来不是自动颜色的，不拿它去猜。
+        let sure = |ground: &&Ground| {
+            let look = self.look(ground, find);
+            look.automatic() || measured(&ground.under(&look))
+        };
+        let sure = look.fill.is_none() && others.iter().chain([&here]).all(sure);
+        let clear = |ground: &str| if sure { AUTO } else { clear(ground) };
         for ground in others.iter().chain([&here]) {
             let look = self.look(ground, find);
             fix.bold = fix
@@ -231,11 +240,12 @@ impl Sight {
                     let usual = here.look.size.filter(|&size| size >= TINY).unwrap_or(21);
                     fix.size = small(&look).then_some(usual);
                     let ground = here.under(&look);
-                    let same = look.color.as_ref() == Some(&ground);
+                    let same = look.color.as_ref() == Some(&ground) || look.blotted();
                     if want.is_some() {
                         fix.color = (!same).then_some(ground);
                     } else if same {
                         let usual = here.look.color.clone().filter(|one| *one != ground);
+                        let usual = usual.filter(|one| one != AUTO || !look.lit);
                         fix.color = Some(usual.unwrap_or_else(|| clear(&ground).into()));
                     }
                 }
@@ -253,7 +263,12 @@ impl Sight {
             let ground = here.under(&now);
             let elsewhere = |other: &&Ground| other.under(&self.look(other, find)) != ground;
             let fill = others.iter().any(elsewhere).then(|| ground.clone());
-            let color = now.color.unwrap_or_else(|| clear(&ground).into());
+            // 为了看得见换上的颜色，到了那边又和底色一样：也写成自动颜色。
+            let kept = now
+                .color
+                .clone()
+                .filter(|_| fix.color.is_none() || want.is_some());
+            let color = kept.unwrap_or_else(|| clear(&ground).into());
             // 哪里也不藏着的，不多写一个“不隐藏”：头一行、头一列的条件里带隐藏的表格，多写了它，Word 导成
             // PDF 反而没有字。
             let veiled = |ground: &&Ground| self.look(ground, find).vanish == Some(true);

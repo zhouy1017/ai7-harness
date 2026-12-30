@@ -2,8 +2,15 @@
 
 use std::collections::HashMap;
 
-use super::xml::{Element, on, switched};
+use super::{
+    sight::PAPER,
+    xml::{Element, on, switched},
+};
 use crate::model::Style;
+
+/// 写明了用自动颜色：盖得掉样式里的颜色。没有写颜色的一路找到头，也是它。真 Word 里量过：段落、格子的底色和字的
+/// 底纹是深的，它显示成白的，浅的显示成黑的；只有黑色的突出显示上，它还是黑的。
+pub(super) const AUTO: &str = "auto";
 
 /// 一处格式里和“看不看得见”、粗斜体、排章节有关的几样。没写的不盖掉上一层。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -11,15 +18,38 @@ pub(super) struct Look {
     pub vanish: Option<bool>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
-    /// 字的颜色，六位十六进制，大写。
+    /// 字的颜色，六位十六进制，大写；或者 [`AUTO`]。
     pub color: Option<String>,
     /// 底色：高亮或者底纹。
     pub fill: Option<String>,
+    /// 底色是高亮给的。
+    pub lit: bool,
     /// 字号，单位是半磅。
     pub size: Option<u32>,
 }
 
+/// 自动颜色的字落在这几种底色上，在真 Word 里量过，都看得见。
+const MEASURED: [&str; 11] = [
+    PAPER, "000000", "202020", "333333", "0000FF", "000080", "3C3C3C", "404040", "606060",
+    "808080", "FF0000",
+];
+
+/// 在这个底色上，自动颜色的字看不看得清量过没有。
+pub(super) fn measured(ground: &str) -> bool {
+    MEASURED.contains(&ground)
+}
+
 impl Look {
+    /// 照自动颜色显示的。
+    pub(super) fn automatic(&self) -> bool {
+        self.color.as_deref().is_none_or(|one| one == AUTO)
+    }
+
+    /// 自动颜色的字压在黑色的突出显示上，看不见。
+    pub(super) fn blotted(&self) -> bool {
+        self.automatic() && self.lit && self.fill.as_deref() == Some("000000")
+    }
+
     pub(super) fn read(run_properties: Option<&Element>) -> Self {
         let Some(rpr) = run_properties else {
             return Self::default();
@@ -34,15 +64,17 @@ impl Look {
             let value = value?.to_ascii_uppercase();
             (value != "AUTO").then_some(value)
         };
+        let lit = value("w:highlight", "w:val").and_then(highlight);
         Self {
             vanish: find("w:vanish", "w:val").map(on),
             bold: find("w:b", "w:val").map(on),
             italic: find("w:i", "w:val").map(on),
-            color: colour(value("w:color", "w:val")),
-            fill: value("w:highlight", "w:val")
-                .and_then(highlight)
+            color: value("w:color", "w:val")
+                .map(|one| colour(Some(one)).unwrap_or_else(|| AUTO.into())),
+            fill: lit
                 .map(str::to_string)
                 .or_else(|| colour(value("w:shd", "w:fill"))),
+            lit: lit.is_some(),
             size: value("w:sz", "w:val").and_then(|size| size.parse().ok()),
         }
     }
@@ -52,6 +84,9 @@ impl Look {
         self.bold = over.bold.or(self.bold);
         self.italic = over.italic.or(self.italic);
         self.color = over.color.clone().or(self.color.take());
+        if over.fill.is_some() {
+            self.lit = over.lit;
+        }
         self.fill = over.fill.clone().or(self.fill.take());
         self.size = over.size.or(self.size);
     }

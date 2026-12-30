@@ -754,7 +754,7 @@ pub fn carried(book: &Book, built: &Built, placed: &BTreeSet<MarkId>) -> Result<
         let body = id.and_then(|id| origin.get(id));
         let loose = body.is_some_and(|body| {
             let mut all = built.lost.iter();
-            all.any(|one| one.body.contains("圈不准") && one.body.contains(body))
+            all.any(|one| one.body.contains("圈的地方可能") && one.body.contains(body))
         });
         let words = match &exact {
             Some((words, Reach::Sure)) => words.clone(),

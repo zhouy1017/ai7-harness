@@ -20,6 +20,7 @@ mod random;
 pub mod reader;
 mod refusals;
 pub mod returned;
+mod reworded;
 mod round_trip;
 pub mod said;
 mod stuck;

@@ -566,6 +566,8 @@ struct Look {
     size: Option<u32>,
     color: Option<String>,
     fill: Option<String>,
+    /// 底色是黑色的突出显示。
+    blot: bool,
     /// 段落样式绕成了一圈，圈里有写着隐藏的。
     ring: bool,
 }
@@ -586,8 +588,21 @@ impl Look {
         }
         let size = value("w:sz", "w:val").map(|one| one.parse().unwrap());
         self.size = size.or(self.size);
-        self.color = value("w:color", "w:val").or(self.color);
-        self.fill = value("w:shd", "w:fill").or(self.fill);
+        // 写明了用自动颜色的，盖得掉样式里的。
+        let color = properties
+            .child("w:color")
+            .and_then(|one| one.attr("w:val"));
+        self.color = color.map(str::to_ascii_uppercase).or(self.color);
+        if let Some(fill) = value("w:shd", "w:fill") {
+            (self.fill, self.blot) = (Some(fill), false);
+        }
+        // 稿子里的突出显示只用这几种。
+        match value("w:highlight", "w:val").as_deref() {
+            None | Some("NONE") => {}
+            Some("BLACK") => (self.fill, self.blot) = (Some("000000".into()), true),
+            Some("YELLOW") => (self.fill, self.blot) = (Some("FFFF00".into()), false),
+            Some(other) => panic!("没有写怎么认的突出显示：{other}"),
+        }
         self
     }
 
@@ -598,6 +613,8 @@ impl Look {
             _ if self.size.is_some_and(|size| size < 4) => '小',
             // 空白和底色一样不一样都看不出来。
             _ if letter.is_whitespace() => '见',
+            // 自动颜色在什么底色上都看得见，只有黑色的突出显示上看不见：真 Word 里量的。
+            _ if self.blot && self.color.as_deref().is_none_or(|one| one == "AUTO") => '色',
             _ if self.color.as_deref() == Some(ground) => '色',
             _ => '见',
         }
@@ -870,6 +887,8 @@ pub struct Merged {
     /// 退回作者新敲的一个回车会露的：那个回车在第几个段落末尾，还要先处置什么（不用、别的段落标记、退回删掉的
     /// 字、退回移走的字），露不露。
     pub joined: Option<(usize, usize, Shows)>,
+    /// 退回新敲的一个回车，本来看得见的到了后面会看不见：那个回车在第几个段落末尾，还要先处置什么。
+    pub faded: Option<(usize, usize)>,
     /// 在自己那一段里，和接受以后会并到的各段里：连着几个标记都删掉了的，只接受前面几处也算。
     pub own: Dressed,
     pub later: Vec<Dressed>,
@@ -1085,6 +1104,7 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                     _ if now.loose.is_some() && now.loose != from.loose => Shows::Maybe,
                     _ => Shows::No,
                 };
+                let mut back_of = None;
                 let away = moved(one).then(|| {
                     let (at, _) = gone.next().unwrap();
                     let name = name(one.cut);
@@ -1110,6 +1130,7 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                             all.map(|&at| came[at]).chain([(nth, *one)]).collect()
                         }
                     };
+                    back_of = paired.then(|| back[0].1);
                     let shows = |places: &[usize]| {
                         let each = back.iter().flat_map(|(at, one)| {
                             let from = look(one, *at);
@@ -1138,6 +1159,22 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                         each.collect()
                     }
                 };
+                // 看得见的到了后面还看不看得见。移走的照放回来的那一份，对不上的不算。
+                let faded = || {
+                    let from = match moved(one) {
+                        true => back_of.filter(|back| look(back, nth).sight == '见')?,
+                        false => *one,
+                    };
+                    let fades = |at: usize| look(&from, at).sight != '见';
+                    let at = ahead.iter().position(|one| fades(one.0))?;
+                    let needs = match one.cut {
+                        Some(cut) if cut.name == "w:moveFrom" => 3,
+                        Some(_) => 2,
+                        None => usize::from((at, ahead[at].1) != (0, Some(nth))),
+                    };
+                    Some((ahead[at].1?, needs))
+                };
+                let faded = (own.sight == '见' && place < along).then(faded).flatten();
                 let away = away.map(|one| one.0);
                 // 不用退回回车就露的，算在别处。
                 let free = |one: &(&(usize, Option<usize>), &Shows)| {
@@ -1156,7 +1193,11 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                     };
                     (typed, needs, each[at])
                 });
-                if joined.is_none() && away.is_none() && (mark.is_none() || place >= along) {
+                if faded.is_none()
+                    && joined.is_none()
+                    && away.is_none()
+                    && (mark.is_none() || place >= along)
+                {
                     continue;
                 }
                 out.push(Merged {
@@ -1168,6 +1209,7 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                     },
                     away,
                     joined,
+                    faded,
                     own,
                 });
             }

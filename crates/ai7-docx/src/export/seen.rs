@@ -59,8 +59,10 @@ struct Layer {
     /// 照 [`TURNS`] 的先后。
     turns: [Option<bool>; 3],
     size: Option<u32>,
+    /// 字的颜色，写明了自动颜色的记着 `AUTO`。
     ink: Option<String>,
-    fill: Option<String>,
+    /// 高亮或者底纹；是不是高亮。
+    fill: Option<(String, bool)>,
     /// 段落的底色。
     shade: Option<String>,
     /// 表格样式里头一行、头一列这些条件，有没有写藏的、有没有写不藏的。
@@ -79,7 +81,10 @@ impl Layer {
             size: look
                 .child("w:sz")
                 .and_then(|one| one.attr("w:val")?.parse().ok()),
-            ink: colour(look.child("w:color"), "w:val"),
+            // 写明了用自动颜色的，盖得掉样式里的。
+            ink: look
+                .child("w:color")
+                .and_then(|one| Some(one.attr("w:val")?.to_ascii_uppercase())),
             fill: fill(look),
             ..Self::default()
         }
@@ -221,14 +226,14 @@ fn colour(one: Option<&El>, key: &str) -> Option<String> {
     (value != "AUTO").then_some(value)
 }
 
-fn fill(look: &El) -> Option<String> {
+fn fill(look: &El) -> Option<(String, bool)> {
     let bright = look
         .child("w:highlight")
         .and_then(|one| one.attr("w:val"))
         .and_then(|name| BRIGHT.iter().find(|one| one.0 == name));
     match bright {
-        Some(one) => Some(one.1.to_string()),
-        None => colour(look.child("w:shd"), "w:fill"),
+        Some(one) => Some((one.1.to_string(), true)),
+        None => Some((colour(look.child("w:shd"), "w:fill")?, false)),
     }
 }
 
@@ -411,8 +416,13 @@ impl<'a> Seen<'a> {
         if all.size.is_some_and(|size| size < TINY) {
             return look(Some(HiddenWhy::TooSmall));
         }
-        let ground = all.fill.as_deref().or(back.around.as_deref());
-        let same = all.ink.as_deref() == Some(ground.unwrap_or(PAPER));
+        let ground = all.fill.as_ref().map(|one| &*one.0);
+        let ground = ground.or(back.around.as_deref()).unwrap_or(PAPER);
+        // 没写颜色的也是自动颜色：什么底色上都看得见，只有黑色的突出显示盖得住它。真 Word 里量的。
+        let same = match all.ink.as_deref() {
+            None | Some("AUTO") => all.fill == Some(("000000".into(), true)),
+            Some(ink) => ink == ground,
+        };
         look(same.then_some(HiddenWhy::SameColour))
     }
 }

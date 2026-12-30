@@ -1005,6 +1005,172 @@ fn changing_only_the_next_paragraph_does_not_uncover_the_one_before() {
     }
 }
 
+/// 只退回新敲的第几个回车；没给的全部退回。
+fn typed_back(bytes: &[u8], nth: usize) -> Vec<u8> {
+    let xml = body(bytes);
+    let at = xml.match_indices("<w:rPr><w:ins ").nth(nth);
+    let Some((at, open)) = at else {
+        return bytes.to_vec();
+    };
+    let xml = [&xml[..at], "<w:rPr><w:del ", &xml[at + open.len()..]].concat();
+    with_body(bytes, join(&xml))
+}
+
+const BLACK: &str = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"/>";
+
+/// 头一段没有写颜色，第二段的样式是白字，第三段是黑底，前两个回车都是作者新敲的。编辑把前两段并起来，头一段的
+/// 字落在白字样式里，要写明颜色才看得见；作者再把回车退回去，它又到黑底上：怎么处置都得看得见。没有并的照旧。
+#[test]
+fn words_we_kept_readable_stay_readable_wherever_the_breaks_go() {
+    let second = line(WHITE, "ins", &dress("", "白字")).replace("w:id=\"50\"", "w:id=\"51\"");
+    let file = plain("头一段。")
+        + &line("", "ins", &dress("", "明处"))
+        + &second
+        + &line(BLACK, "", &dress("", "后一段"))
+        + &plain("末段。");
+    let file = docx(&file, &[("styles", STYLES)]);
+    let ways = |bytes: &[u8]| {
+        let all = [View::Stay, View::Accept, View::Reject].map(|view| (bytes.to_vec(), view));
+        let one = [0, 1].map(|nth| (typed_back(bytes, nth), View::Accept));
+        let all = all.into_iter().chain(one);
+        let all = all.map(|(bytes, view)| sights(&bytes, view, "明处"));
+        all.collect::<Vec<_>>()
+    };
+    // 原件只退回头一个回车，字落到白字那一段，本来就看不见；别的几种都看得见。
+    let before = ways(&file);
+    assert_eq!(before[3], "色色", "{before:?}");
+    assert!([0, 1, 2, 4].iter().all(|&at| before[at] == "见见"));
+    let book = Book::open(file, IntoText);
+    for joins in [false, true] {
+        for kept in [Half::Front, Half::Rear] {
+            let all = edited(&book, |desk| {
+                let now = desk.paragraphs();
+                let (front, rear) = (now[1].id, now[2].id);
+                match joins {
+                    true => desk.edit(vec![EditChange::Merge { front, rear, kept }]),
+                    false => desk.edit(vec![text(front, 1, "新")]),
+                }
+                .unwrap();
+            });
+            for built in &all[1..3] {
+                let found = ways(&built.bytes);
+                let clear = found.iter().all(|one| one == "见见");
+                assert!(clear, "{joins} {kept:?} {found:?}\n{}", body(&built.bytes));
+                let told = said(built).concat();
+                assert!(!told.contains("看不见"), "{told}");
+            }
+        }
+    }
+}
+
+/// 没有量过的底色上，自动颜色显示成什么不去猜：原件里那儿另有颜色的，写死颜色、连底色一起写上，怎么处置都看得见。
+#[test]
+fn an_unmeasured_ground_is_not_left_to_automatic_colour() {
+    let auto = "<w:color w:val=\"auto\"/>";
+    for (ground, guessed) in [("123456", true), ("202020", false)] {
+        let ground = BLACK.replace("000000", ground);
+        let file = [
+            plain("头一段。"),
+            line("", "ins", &dress("", "明处")),
+            line(WHITE, "ins", &dress("", "白字")).replace("w:id=\"50\"", "w:id=\"51\""),
+            line(&(WHITE.to_string() + &ground), "", &dress("", "后一段")),
+            plain("末段。"),
+        ];
+        let book = Book::open(docx(&file.concat(), &[("styles", STYLES)]), IntoText);
+        let all = edited(&book, |desk| {
+            let now = desk.paragraphs();
+            let (front, rear) = (now[1].id, now[2].id);
+            let kept = Half::Front;
+            desk.edit(vec![EditChange::Merge { front, rear, kept }])
+                .unwrap();
+        });
+        for built in &all[1..3] {
+            let xml = body(&built.bytes);
+            assert_eq!(xml.contains(auto), !guessed, "{xml}");
+            for view in [View::Stay, View::Accept, View::Reject] {
+                assert_eq!(sights(&built.bytes, view, "明处"), "见见", "{xml}");
+            }
+        }
+    }
+}
+
+/// 黑色突出显示上的白字靠段落样式才是白的：搬到别的段里，自动颜色在那上面是黑的，看不见，要写明白色。照抄的一段，
+/// 退回回车以后才碰上的，列着。
+#[test]
+fn white_words_on_a_black_highlight_stay_white() {
+    let lit = "<w:highlight w:val=\"black\"/>";
+    let file = plain("头一段。")
+        + &line(WHITE, "ins", &dress(lit, "明处"))
+        + &plain("后一段。")
+        + &plain("末段。");
+    let book = Book::open(docx(&file, &[("styles", STYLES)]), IntoText);
+    let fades = |built: &Built| {
+        let found = sights(&untyped(&built.bytes), View::Accept, "明处");
+        let told = said(built);
+        assert_eq!(found == "色色", told.len() == 1, "{told:?}");
+        found == "色色" && told[0].contains("原来看得见的 2 个字会和底色一样")
+    };
+    // 只改头一段：照抄的那一段不动。
+    for built in &edited(&book, first_line)[1..3] {
+        assert!(fades(built), "{}", body(&built.bytes));
+    }
+    let joins = |desk: &Desk| {
+        let now = desk.paragraphs();
+        let (front, rear, kept) = (now[1].id, now[2].id, Half::Rear);
+        desk.edit(vec![EditChange::Merge { front, rear, kept }])
+            .unwrap();
+    };
+    for built in &edited(&book, joins) {
+        assert_eq!(sights(&built.bytes, View::Accept, "明处"), "见见");
+        assert!(!fades(built), "{:?}", said(built));
+    }
+}
+
+/// 字原来就写着颜色，编辑没有动它，动的是后面那一段：作者再退回回车，字落到同一个颜色的底上。照抄的那一段不去改，
+/// 要在清单里说清楚哪一处、几个字、退回什么以后，不把看不见的字摘出来。
+#[test]
+fn words_that_would_fade_when_a_break_is_taken_back_are_listed() {
+    let red = "<w:color w:val=\"C00000\"/>";
+    let ground = BLACK.replace("000000", "C00000");
+    let after = |ground: &str| {
+        plain("头一段。")
+            + &line("", "ins", &dress(red, "明处"))
+            + &line(ground, "", &dress("", "后一段。"))
+            + &plain("末段。")
+    };
+    for (ground, wanted) in [(&*ground, true), ("", false)] {
+        let file = docx(&after(ground), &[("styles", STYLES)]);
+        let book = Book::open(file.clone(), IntoText);
+        // 一个字没有动过的一份照抄，原件自己就这样，不说。
+        let built = check(&book, EDITS).unwrap();
+        assert_eq!(body(&built.bytes), body(&file));
+        assert!(said(&built).is_empty(), "{:?}", said(&built));
+        for at in [0, 1, 2] {
+            let all = edited(&book, |desk| {
+                let one = desk.paragraphs()[at].id;
+                desk.edit(vec![text(one, 1, "新")]).unwrap();
+            });
+            for built in &all[1..3] {
+                let found = sights(&untyped(&built.bytes), View::Accept, "明处");
+                // 动到了那一段的，顺手写明白，退回了也看得见。
+                let fades = wanted && at != 1;
+                assert_eq!(found, if fades { "色色" } else { "见见" }, "{at}");
+                let next = if at == 2 {
+                    "后新一段。"
+                } else {
+                    "后一段。"
+                };
+                let told = format!(
+                    "“{next}”前面有一处记着修订的回车：退回这个回车（全部拒绝也一样）以后，原来看得见的 2 个\
+                     字会和底色一样或者藏起来，看不见。交出去以前请在 Word 里核对。"
+                );
+                let told: &[&str] = if fades { &[&told] } else { &[] };
+                assert_eq!(said(built), told, "{at}");
+            }
+        }
+    }
+}
+
 /// 后一段我们自己要补写（它的段落标记作者删掉了，并到再后一段去会变样子），写出去就和原件不一样了：前一段靠样式
 /// 藏着的字也要直接写明，不能只提醒。编辑改的是不相干的末段。
 #[test]

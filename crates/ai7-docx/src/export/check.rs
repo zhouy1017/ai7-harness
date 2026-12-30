@@ -17,7 +17,7 @@ use ai7_protocol::{
 use ai7_text::{diff, fingerprint, utf16_len};
 
 use super::{
-    BlockedWhy, Failed, Which,
+    BlockedWhy, Failed, Mark, Which,
     compose::{Book, rank},
     flatten::is_run,
     leaves::{
@@ -28,6 +28,7 @@ use super::{
         Marks, Placed,
         ring::{accepted, marks_of},
     },
+    pair,
     plan::{At, characters},
     seen::{Backdrop, Look, Seen, Setting, Stress},
     veil::{Veil, alike},
@@ -123,7 +124,7 @@ pub(super) struct Shift {
     sure: bool,
 }
 
-/// 作者新敲的一个回车退回以后，会露出来的一个字。
+/// 新敲的一个回车退回以后，会露出来的一个字，或者会看不见的一个字。
 #[derive(Clone)]
 pub(super) struct Join {
     /// 在第几个字以前，是什么字。
@@ -158,7 +159,7 @@ impl Join {
     }
 }
 
-/// 段落标记也许会没有的一段里，藏着的一个字。
+/// 段落标记也许会没有的一段里的一个字。
 struct Veiled<'a> {
     paragraph: usize,
     at: usize,
@@ -204,12 +205,14 @@ pub(super) struct Turn {
     pub after: String,
 }
 
-/// 作者新敲的一个回车退回以后，几个字会露出来。
+/// 新敲的一个回车退回以后，几个字会露出来，或者会看不见。
 pub(super) struct Taken {
     /// 在原件哪一段的末尾。
     pub paragraph: usize,
     /// 照 [`Needs`] 的先后，一定会露的、说不定会露的各几个。
     pub counts: [[usize; 2]; 4],
+    /// 这个回车前面、后面看得见的几个字。
+    pub before: String,
     pub after: String,
 }
 
@@ -258,6 +261,8 @@ pub(super) struct Stream {
     pub(super) sent: BTreeSet<(usize, usize)>,
     /// 退回作者新敲的回车会露出来的字；段落标记也许会没有、又有藏着的字的是哪几段。
     pub(super) joins: Vec<Join>,
+    /// 退回新敲的回车，本来看得见的、到了后一段会看不见的字。
+    fades: Vec<Join>,
     pub(super) held: BTreeSet<usize>,
     /// 其中移走的字，牵着的另一头在哪一段。
     pub(super) ties: BTreeSet<(usize, usize)>,
@@ -390,14 +395,80 @@ fn ahead(document: &Document, backs: &[Backdrop]) -> Vec<Ahead> {
     out
 }
 
+/// 新敲的回车退回以后，`all` 里的字并到后面去会不会变：`held` 是藏着的露不露，不然是看得见的还看不看得见。
+/// 接受作者的删除就会变的，另外说过了。
+fn joined(
+    seen: &Seen<'_>,
+    (backs, ahead): (&[Backdrop], &[Ahead]),
+    all: &[Veiled<'_>],
+    held: bool,
+) -> Vec<Join> {
+    let mut out = Vec::new();
+    for one in all {
+        let own = &backs[one.paragraph];
+        let Ahead { into, mark } = &ahead[one.paragraph];
+        let Some(mark) = *mark else { continue };
+        let turns = |at: usize| {
+            let now = seen.word(&backs[at], one.look);
+            let clear = alike(one.letter, now.veil, None);
+            let doubt = held && now.bare && backs[at].setting().parts(&own.setting());
+            (clear == held).then_some(true).or(doubt.then_some(false))
+        };
+        let found = into.iter().filter_map(|&at| Some((at, turns(at)?)));
+        let found: Vec<(usize, bool)> = found.collect();
+        if found.iter().any(|one| one.0 <= mark) {
+            continue;
+        }
+        let sure = found.iter().find(|one| one.1);
+        if let Some(&(into, sure)) = sure.or(found.first()) {
+            out.push(Join {
+                at: one.at,
+                letter: one.letter,
+                paragraph: one.paragraph,
+                mark,
+                needs: match (mark == one.paragraph && into == mark + 1, one.gone) {
+                    (_, true) => Needs::Deletion,
+                    (true, false) => Needs::Nothing,
+                    (false, false) => Needs::Marks,
+                },
+                sure,
+            });
+        }
+    }
+    out
+}
+
+/// 移走的一个看得见的字：退回移动，放回来的是移到那边的那一份，再退回新敲的回车会不会看不见。连着段落标记一起
+/// 移走的不算。
+fn faded(
+    one: &Sent<'_>,
+    there: &Sent<'_>,
+    veil: &dyn Fn(&Sent<'_>, usize) -> Look,
+    Ahead { into, mark }: &Ahead,
+) -> Option<Join> {
+    let mark = mark.filter(|_| !one.along)?;
+    let clear = |at: usize| alike(one.letter, veil(there, at).veil, None);
+    // 退回移动就看不见的，不是这个回车的事。
+    let fine = clear(one.paragraph);
+    let into = *into.iter().find(|&&at| !clear(at)).filter(|_| fine)?;
+    (into > mark).then_some(Join {
+        at: one.at,
+        letter: one.letter,
+        paragraph: one.paragraph,
+        mark,
+        needs: Needs::Move,
+        sure: true,
+    })
+}
+
 pub(super) type Elements<'a> = [(&'a El, (bool, bool))];
 
 impl Stream {
     /// `breaks`：作者插的段落标记里，哪几个照样算断开。`seen`：字是什么样子照它算，并段以后的也看一遍。
     /// `read`：藏不藏照导入读出来的，不照它。
-    pub(super) fn read(
+    pub(super) fn read<'e>(
         document: &Document,
-        elements: &Elements<'_>,
+        elements: &Elements<'e>,
         view: View,
         breaks: &dyn Fn(usize) -> bool,
         (seen, read): (&Seen<'_>, bool),
@@ -420,6 +491,8 @@ impl Stream {
         let mut cuts = 0;
         let mut ends: Ends<'_> = Default::default();
         let mut held: Vec<Veiled<'_>> = Vec::new();
+        // 看得见的字，退回回车以后也许看不见。
+        let mut plain: Vec<Veiled<'_>> = Vec::new();
         let mut backs: Vec<(Backdrop, usize)> = Vec::new();
         for (at, paragraph) in document.paragraphs.iter().enumerate() {
             let same = |before: usize| {
@@ -507,7 +580,11 @@ impl Stream {
                             None => seen.word(&back, look),
                         };
                         last = Some((run, mine));
-                        if loose && run.is_some() && !alike(one, mine.veil, None) {
+                        if loose && run.is_some() {
+                            let held = match alike(one, mine.veil, None) {
+                                true => &mut plain,
+                                false => &mut held,
+                            };
                             held.push(Veiled {
                                 paragraph: at,
                                 at: out.text.len(),
@@ -611,15 +688,20 @@ impl Stream {
                     let mut mine = Vec::new();
                     letters(leaf.el, leaves.look(leaf.run), &mut mine);
                     let place = out.text.len();
-                    // 本来就看得见的，露不露没有分别。
-                    mine.retain(|one| !alike(one.0, seen.word(&back, one.1).veil, None));
-                    held.extend(mine.iter().map(|&(letter, look)| Veiled {
+                    let veiled = |one: &(char, Option<&'e El>)| Veiled {
                         paragraph: at,
                         at: place,
-                        letter,
-                        look,
+                        letter: one.0,
+                        look: one.1,
                         gone: true,
-                    }));
+                    };
+                    let clear = |one: &(char, Option<&El>)| {
+                        alike(one.0, seen.word(&back, one.1).veil, None)
+                    };
+                    plain.extend(mine.iter().filter(|one| clear(one)).map(veiled));
+                    // 本来就看得见的，露不露没有分别。
+                    mine.retain(|one| !clear(one));
+                    held.extend(mine.iter().map(veiled));
                     if who.is_some() {
                         cut.extend(mine.into_iter().map(|one| (place, one.0, one.1, at)));
                     }
@@ -644,55 +726,15 @@ impl Stream {
         if let Some(at) = open {
             out.end(document, at, fixed, before);
         }
-        if !ends[0].is_empty() || !held.is_empty() {
+        if !ends[0].is_empty() || !held.is_empty() || !plain.is_empty() {
             let backs: Vec<Backdrop> = elements.iter().map(|one| seen.paragraph(one.0)).collect();
             let ahead = ahead(document, &backs);
-            out.join(seen, (&backs, &ahead), &held);
+            out.held = held.iter().map(|one| one.paragraph).collect();
+            out.joins = joined(seen, (&backs, &ahead), &held, true);
+            out.fades = joined(seen, (&backs, &ahead), &plain, false);
             out.shift(document, seen, (&backs, &ahead), &ends);
         }
         Ok(out)
-    }
-
-    /// 作者新敲的回车退回以后，藏着的字并到后面去会不会露。接受他的删除就会露的，另外说过了。
-    fn join(
-        &mut self,
-        seen: &Seen<'_>,
-        (backs, ahead): (&[Backdrop], &[Ahead]),
-        held: &[Veiled<'_>],
-    ) {
-        self.held = held.iter().map(|one| one.paragraph).collect();
-        for one in held {
-            let own = &backs[one.paragraph];
-            let Ahead { into, mark } = &ahead[one.paragraph];
-            let Some(mark) = *mark else { continue };
-            let shows = |at: usize| {
-                let now = seen.word(&backs[at], one.look);
-                let doubt = now.bare && backs[at].setting().parts(&own.setting());
-                alike(one.letter, now.veil, None)
-                    .then_some(true)
-                    .or(doubt.then_some(false))
-            };
-            let found = into.iter().filter_map(|&at| Some((at, shows(at)?)));
-            let found: Vec<(usize, bool)> = found.collect();
-            if found.iter().any(|one| one.0 <= mark) {
-                continue;
-            }
-            let sure = found.iter().find(|one| one.1);
-            if let Some(&(into, sure)) = sure.or(found.first()) {
-                self.joins.push(Join {
-                    at: one.at,
-                    letter: one.letter,
-                    paragraph: one.paragraph,
-                    mark,
-                    needs: match (mark == one.paragraph && into == mark + 1, one.gone) {
-                        (_, true) => Needs::Deletion,
-                        (true, false) => Needs::Nothing,
-                        (false, false) => Needs::Marks,
-                    },
-                    sure,
-                });
-            }
-        }
     }
 
     /// 移走的字退回来是什么样子。两头的字一样的，一个对一个；对不上的、找不到另一头的，那边藏着的几个
@@ -749,13 +791,15 @@ impl Stream {
             }
             for (at, one) in from.iter().enumerate() {
                 nth += 1;
-                if !hidden(one) {
-                    continue;
-                }
                 let there = match paired {
                     true => &to[at],
                     false => one,
                 };
+                if !hidden(one) {
+                    self.fades
+                        .extend(faded(one, there, &veil, &ahead[one.paragraph]));
+                    continue;
+                }
                 // 在那边本来就看得见的，不是退回来才露。
                 if !hidden(there) {
                     continue;
@@ -812,7 +856,12 @@ impl Stream {
         }
     }
 
-    /// 作者新敲的哪几个回车退回以后有字会露出来，各有几个。`joins` 是其中要说的。
+    /// 退回新敲的哪几个回车，本来看得见的字会看不见。
+    fn faded(&self) -> Vec<Taken> {
+        self.taken(self.fades.iter())
+    }
+
+    /// 新敲的哪几个回车退回以后有字会露出来（会看不见），各有几个。`joins` 是其中要说的。
     pub(super) fn taken<'j>(&self, joins: impl Iterator<Item = &'j Join>) -> Vec<Taken> {
         let mut all: BTreeMap<usize, [[usize; 2]; 4]> = BTreeMap::new();
         for one in joins {
@@ -822,9 +871,19 @@ impl Stream {
         let all = all.into_iter().map(|(paragraph, counts)| Taken {
             paragraph,
             counts,
+            before: self.before_line(paragraph),
             after: self.after_line(paragraph),
         });
         all.collect()
+    }
+
+    /// 第 `paragraph` 段末尾，看得见的最后几个字。
+    fn before_line(&self, paragraph: usize) -> String {
+        let end = self.begins.get(paragraph + 1).copied();
+        let mine = self.begins[paragraph]..end.unwrap_or(self.text.len());
+        let mine = mine.filter(|&at| self.text[at] != '\0' && self.veils[at].is_none());
+        let mine: Vec<char> = mine.map(|at| self.text[at]).collect();
+        mine[mine.len().saturating_sub(12)..].iter().collect()
     }
 
     /// 原件第 `paragraph` 段后面，看得见的头几个字。
@@ -1329,10 +1388,17 @@ impl<'s> Expected<'s> {
         for (nth, range) in &self.swapped {
             let mark = marks.suggested[*nth].mark;
             if let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which) {
-                let same = book.base.suggestions[base as usize].replacement
+                let base = base as usize;
+                let same = book.base.suggestions[base].replacement
                     == mark.replacement.as_deref().unwrap_or_default();
+                let changed = anew(book, mark, base);
                 for (at, place) in range.clone().enumerate() {
-                    out[place] = Sort::Added(base as usize, same.then_some(at), false);
+                    let nth = match (changed, same) {
+                        (true, _) => Nth::Anew(at),
+                        (false, true) => Nth::Old(at),
+                        (false, false) => Nth::Whole,
+                    };
+                    out[place] = Sort::Added(base, nth, false);
                 }
             }
         }
@@ -1341,10 +1407,13 @@ impl<'s> Expected<'s> {
                 && mark.state == MarkState::Accepted
                 && let Some((current, from)) = accepted(book, mark)
             {
+                let base = base as usize;
+                let changed = anew(book, mark, base);
                 let count = mark.replacement.iter().flat_map(|one| one.chars()).count();
                 for at in 0..count {
                     if let Some(place) = self.place((current, from + at)) {
-                        out[place] = Sort::Added(base as usize, Some(at), true);
+                        let nth = if changed { Nth::Anew(at) } else { Nth::Old(at) };
+                        out[place] = Sort::Added(base, nth, true);
                     }
                 }
             }
@@ -1871,16 +1940,108 @@ struct Kept {
 }
 
 impl Kept {
-    /// 第几条建议的第几个字圈着没有。`None`：建议改写过，原来又只圈着一部分，说不准。
-    fn has(&self, base: usize, at: Option<usize>) -> Option<bool> {
+    /// 第几条建议的第几个字圈着没有。`None`：建议改写过，原来又只圈着一部分，这个字是新写的，或者说不准。
+    /// `anew`：改写过的，现在的每个字是原来的哪几个之一，见 [`left`]。
+    fn has(&self, anew: &Anew, base: usize, at: Nth) -> Option<bool> {
         let Some(all) = self.added.get(&base) else {
             return Some(false);
         };
         match at {
-            Some(at) => Some(all.get(at) == Some(&true)),
-            None => all.iter().all(|one| *one == all[0]).then(|| all[0]),
+            Nth::Old(at) => Some(all.get(at) == Some(&true)),
+            _ if all.iter().all(|one| *one == all[0]) => Some(all[0]),
+            Nth::Whole => None,
+            Nth::Anew(at) => {
+                let left = anew.get(&base)?.as_ref()?.get(at)?;
+                let mut mine = left.old.iter().map(|&one| all[one]);
+                let first = mine.next()?;
+                (!left.fresh && mine.all(|one| one == first)).then_some(first)
+            }
         }
     }
+
+    /// 只圈着一部分的一条建议改写过，认不出还剩哪几个字：得列给编辑。
+    fn unsure(&self, anew: &Anew) -> bool {
+        self.added.iter().any(|(base, all)| {
+            let Some(left) = anew.get(base).filter(|_| all.contains(&!all[0])) else {
+                return false;
+            };
+            let Some(left) = left else { return true };
+            let mine = |one: &Origin| one.old.iter().any(|&one| all[one]);
+            let both = |one: &Origin| one.fresh || one.old.iter().any(|&one| !all[one]);
+            left.iter().any(|one| mine(one) && both(one))
+                || !left.iter().any(mine) && left.iter().any(|one| one.fresh)
+        })
+    }
+}
+
+/// 改写过、还写出去的建议。
+type Anew = HashMap<usize, Option<Vec<Origin>>>;
+
+/// 改写以后的一个字：可能是原来的第几个，也可能是新写的。
+#[derive(Default, Clone)]
+struct Origin {
+    old: Vec<usize>,
+    fresh: bool,
+}
+
+/// 不问写的一方，另认一遍：从末尾往回走，凡是不少留一个字的走法都走到。太长的不认。
+fn left(old: &str, new: &str) -> Option<Vec<Origin>> {
+    let [old, new] = [old, new].map(|one| one.chars().collect::<Vec<char>>());
+    let (rows, columns) = (old.len(), new.len());
+    if (rows + 1) * (columns + 1) > 4_000_000 {
+        return None;
+    }
+    let mut kept = vec![vec![0_u32; columns + 1]; rows + 1];
+    for (row, one) in old.iter().enumerate() {
+        for (column, two) in new.iter().enumerate() {
+            let skipped = kept[row][column + 1].max(kept[row + 1][column]);
+            kept[row + 1][column + 1] = skipped.max(kept[row][column] + u32::from(one == two));
+        }
+    }
+    let mut out = vec![Origin::default(); columns];
+    let mut open = vec![vec![false; columns + 1]; rows + 1];
+    open[rows][columns] = true;
+    for row in (0..=rows).rev() {
+        for column in (0..=columns).rev() {
+            if !open[row][column] {
+                continue;
+            }
+            let now = kept[row][column];
+            if row > 0 && kept[row - 1][column] == now {
+                open[row - 1][column] = true;
+            }
+            if column > 0 && kept[row][column - 1] == now {
+                open[row][column - 1] = true;
+                out[column - 1].fresh = true;
+            }
+            if row > 0
+                && column > 0
+                && old[row - 1] == new[column - 1]
+                && kept[row - 1][column - 1] + 1 == now
+            {
+                open[row - 1][column - 1] = true;
+                out[column - 1].old.push(row - 1);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 是建议插的第几个字。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nth {
+    Old(usize),
+    /// 编辑改写过，是现在的第几个。
+    Anew(usize),
+    /// 导入时补成了整个字的，说不出第几个。
+    Whole,
+}
+
+/// 编辑改写过这条建议没有。
+fn anew(book: &Book<'_>, mark: &Mark, base: usize) -> bool {
+    let now = mark.replacement.as_deref().unwrap_or_default();
+    let was = &*book.base.suggestions[base].replacement;
+    now != was && pair::whole(book.base, base).is_none_or(|one| one.words != now)
 }
 
 /// 第几条建议换上的字，写在删掉的第几个字前面。分在几处的没有。
@@ -2007,8 +2168,8 @@ fn kept_circles(book: &Book<'_>) -> (BTreeMap<usize, Kept>, Splits) {
 /// 写出来的一个字，看它在不在圈里要知道的。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort {
-    /// 作者插的：第几条建议的第几个（改写过的说不出第几个），采纳了没有。
-    Added(usize, Option<usize>, bool),
+    /// 作者插的：第几条建议的第几个，采纳了没有。
+    Added(usize, Nth, bool),
     /// 原件里本来就有的。
     Old,
     New,
@@ -2023,6 +2184,7 @@ struct Circled {
     /// 第几条建议的字在第几个。
     places: HashMap<usize, Vec<usize>>,
     splits: Splits,
+    anew: Anew,
 }
 
 impl Circled {
@@ -2049,8 +2211,22 @@ impl Circled {
             Some(new?.number.to_string())
         };
         let names = circles.keys().filter_map(|&one| Some((one, name(one)?)));
+        let open = |mark: &&Mark| {
+            let written = marks.suggested.iter().any(|one| one.mark.id == mark.id);
+            written || mark.state == MarkState::Accepted
+        };
+        let rewritten = book.request.marks.iter().filter_map(|mark| {
+            let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which) else {
+                return None;
+            };
+            let base = base as usize;
+            let now = mark.replacement.as_deref().unwrap_or_default();
+            let changed = !circles.is_empty() && anew(book, mark, base) && open(&mark);
+            changed.then(|| (base, left(&book.base.suggestions[base].replacement, now)))
+        });
         Self {
             names: names.collect(),
+            anew: rewritten.collect(),
             circles,
             sorts,
             places,
@@ -2060,7 +2236,7 @@ impl Circled {
 
     fn mine(&self, kept: &Kept, at: usize) -> Option<bool> {
         match self.sorts.get(at) {
-            Some(Sort::Added(base, at, _)) => kept.has(*base, *at),
+            Some(Sort::Added(base, at, _)) => kept.has(&self.anew, *base, *at),
             _ => Some(false),
         }
     }
@@ -2074,10 +2250,12 @@ impl Circled {
         self.pending(at) && self.mine(kept, at) == Some(false)
     }
 
-    /// 该圈着的插进来的字，从第几个到第几个。
+    /// 该圈着的插进来的字，从第几个到第几个。改写时新写在旁边的，圈着也行。
     fn reach(&self, kept: &Kept) -> Option<(usize, usize)> {
-        let first = self.all(kept).min()?;
-        Some((first, self.all(kept).max()? + 1))
+        let all = kept.added.keys().filter_map(|base| self.places.get(base));
+        let all = all.flatten().copied();
+        let all = all.filter(|&at| self.mine(kept, at) != Some(false));
+        Some((all.clone().min()?, all.max()? + 1))
     }
 
     /// 一条批注该圈着的插进来的字在哪里。
@@ -2150,7 +2328,7 @@ fn insertions(
             && !found.boxed.contains_key(name);
         if sited
             && (kept.more || spans(book, top).any(|one| !one.2))
-            && !marks.loosened.contains(&top)
+            && !marks.loosened.contains_key(&top)
             && let Some((from, to)) = spot(found, name)
         {
             let mut marked = spans(book, top).flat_map(|(current, range, _)| {
@@ -2171,6 +2349,12 @@ fn insertions(
                 .filter_map(|at| wanted.place(at))
                 .collect(),
         };
+        // 认不出还剩哪几个字的，得列着。
+        if kept.unsure(&circled.anew) && !marks.loosened.contains_key(&top) {
+            let paragraph = wanted.owner(was.0);
+            let detail = "改写过的建议，批注圈着哪几个字";
+            return Err(book.mismatch(BlockedWhy::Comments, detail, paragraph));
+        }
         let known = (marks, &circled.splits);
         let gone = match kept.more {
             true => {
@@ -2201,7 +2385,7 @@ fn insertions(
             let wrong =
                 || book.mismatch(BlockedWhy::Comments, "批注圈着的作者插进来的字", paragraph);
             let missing = circled.all(kept).any(|at| !(from..to).contains(&at));
-            if missing && !marks.loosened.contains(&top) {
+            if missing && !marks.loosened.contains_key(&top) {
                 return Err(wrong());
             }
             let other = |at: &usize| circled.mine(kept, *at) == Some(false);
@@ -2225,7 +2409,7 @@ fn insertions(
             let ends = first.into_iter().chain(last).chain(gone.iter().copied());
             // 原来圈着的注号和图也算：两段并起来，后一段段首插的字会落在前一段末尾的图前面。正好在圈的末尾的，
             // 说不出在里头还是外头，列给编辑了才算。
-            let end = to + usize::from(marks.loosened.contains(&top));
+            let end = to + usize::from(marks.loosened.contains_key(&top));
             let held = found.fixed.iter();
             let held = held.filter(|one| (from..end).contains(&one.at));
             let held = held.filter(|one| {
@@ -2307,6 +2491,17 @@ fn comments(
     found: &Stream,
     wanted: &Expected<'_>,
 ) -> Result<(), Failed> {
+    // 放宽了的，清单里真的有那一条，一条对一条。
+    let mut told: HashMap<&str, usize> = HashMap::new();
+    for one in marks.lost.iter().filter(|one| one.author.is_empty()) {
+        *told.entry(&one.body).or_default() += 1;
+    }
+    for body in marks.loosened.values() {
+        match told.get_mut(&**body).filter(|count| **count > 0) {
+            Some(count) => *count -= 1,
+            None => return Err(Failed::broken("有一条批注圈不准，没有列给编辑看")),
+        }
+    }
     for at in &marks.dropped {
         let id = &book.doc.comments[*at].id;
         if found.comments.contains_key(id) || found.boxed.contains_key(id) {
@@ -2390,7 +2585,7 @@ fn comments(
     let known = circled.iter().flat_map(|all| {
         let each = all.circles.iter();
         each.filter_map(move |one| {
-            let loose = marks.loosened.contains(one.0);
+            let loose = marks.loosened.contains_key(one.0);
             Some((&**all.names.get(one.0)?, (all, one.1, loose)))
         })
     });
@@ -2472,7 +2667,8 @@ fn comments(
 
 /// 写出来的两种读法都对得上。`original` 是原件一处也不采纳的读法。`told`：原样照抄的一份，作者自己
 /// 删了段落标记、前后两段样式又不同，有的字接受修订以后本来就会变样，已经另外说过；并段以后各是什么
-/// 样子，要和原件自己的一处不差。`joins`：退回作者新敲的回车，原件自己就会露、也另外说过了的字。
+/// 样子，要和原件自己的一处不差。`joins`：退回作者新敲的回车，原件自己就会露、也另外说过了的字。给出来的是退回
+/// 新敲的哪几个回车，有本来看得见的字会看不见：不算写错，交给编辑看。
 pub(super) fn check(
     book: &Book<'_>,
     marks: &Marks<'_>,
@@ -2480,7 +2676,7 @@ pub(super) fn check(
     (document, seen): (&Document, &Seen<'_>),
     elements: &Elements<'_>,
     (told, joins): (Option<&Stream>, &[&Join]),
-) -> Result<(), Failed> {
+) -> Result<Vec<Taken>, Failed> {
     let read = |view: View| Stream::read(document, elements, view, &|_| false, (seen, false));
     let accepted = read(View::Clean)?;
     let wanted = Expected::new(book, marks, (original, origins), &accepted, true);
@@ -2502,6 +2698,7 @@ pub(super) fn check(
         return Err(text(book, "新敲的回车前面藏着的字", at));
     }
     comments(book, marks, original, &accepted, &wanted)?;
+    let faded = accepted.faded();
     drop((accepted, wanted));
 
     let rejected = read(View::Original)?;
@@ -2512,11 +2709,11 @@ pub(super) fn check(
             later: Vec::new(),
             ..rejected
         };
-        return same(book, &rejected, &wanted, None, "全部拒绝以后");
+        return same(book, &rejected, &wanted, None, "全部拒绝以后").map(|()| faded);
     }
     let all = original.all.iter().zip(&book.known.keys);
     let inserted = all.filter(|one| one.0.0).map(|one| &**one.1).collect();
-    restored(book, &rejected, original, &inserted)
+    restored(book, &rejected, original, &inserted).map(|()| faded)
 }
 
 /// 不该再有的痕迹。

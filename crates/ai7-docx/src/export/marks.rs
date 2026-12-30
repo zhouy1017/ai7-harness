@@ -27,6 +27,7 @@ use crate::{
     model::{self, Document, Inline, RevisionKind},
 };
 
+mod kept;
 pub(super) mod ring;
 
 use ring::Ring;
@@ -232,8 +233,8 @@ pub(super) struct Marks<'a> {
     own: HashMap<usize, ring::Site<'a>>,
     /// 各处的第几项是从原件的哪里搬来的，只用来看圈着的字准不准。`Err`：单凭一个字认的，说不准。
     pub claims: Vec<Vec<Result<Option<u32>, ()>>>,
-    /// 其中圈不准的，已经说过了。
-    pub loosened: HashSet<usize>,
+    /// 其中圈不准的，和说的是什么。
+    pub loosened: HashMap<usize, String>,
     /// 编辑重新放过位置的，照新的位置写。
     pub replaced: HashSet<usize>,
     /// 还圈着插进来的字的。
@@ -608,7 +609,7 @@ impl<'a> Marks<'a> {
             rings: Vec::new(),
             own: HashMap::new(),
             claims: Vec::new(),
-            loosened: HashSet::new(),
+            loosened: HashMap::new(),
             replaced: HashSet::new(),
             circled: HashSet::new(),
             wants: HashSet::new(),
