@@ -4,6 +4,7 @@
 // 由最后一组用例核对契约里确实没有。处理在 `web/src/pages/review/reads.ts`，说法在 `say.tsx`。
 
 import { expect, type Page, test } from "@playwright/test";
+import type { MarkCounts } from "../../src/generated/MarkCounts";
 import type { Area } from "../../src/generated/Area";
 import type { BriefNow } from "../../src/generated/BriefNow";
 import type { Schemes } from "../../src/generated/Schemes";
@@ -480,7 +481,7 @@ const ROWS: Row[] = [
       await openBox(page);
       // 读得到的先等它摆出来；没等就看，机器一忙就选不上另一个，下面“设为本书默认”那一格等于没验。
       await settle(page);
-      const select = dialog(page).getByRole("combobox");
+      const select = dialog(page).getByRole("combobox", { name: /^审阅方案/ });
       if (await select.isVisible()) await select.selectOption({ index: 0 });
     },
     fine: { says: ["旧籍整理（第 2 版），本书默认"], can: [start] },
@@ -747,6 +748,29 @@ const ROWS: Row[] = [
     },
   },
   {
+    name: "旧版带来、没有经过复审的有几条",
+    read: "marks.counts",
+    area: "marks",
+    setup: { unreviewed: 7 },
+    go: (page) => button(page, /^逐章要改的/).click(),
+    fine: { says: ["另有 7 条旧版带来的检查结果"] },
+    cells: {
+      还没回来: { says: ["正在读旧版带来的有几条…"], never: ["另有 "] },
+      头一次就没读成: {
+        says: ["旧版带来、没有经过复审的有几条，没有读出来。"],
+        never: ["另有 "],
+        retry: "旧版带来、没有经过复审的有几条，没有读出来",
+      },
+      "读到过，后来核对没成": {
+        says: [
+          "旧版带来、没有经过复审的条数没有核对成，这里是上一次读到的",
+          "上一次读到：另有 7 条旧版带来的检查结果",
+        ],
+        retry: "旧版带来、没有经过复审的条数没有核对成",
+      },
+    },
+  },
+  {
     name: "条数（覆盖与缺口）",
     read: "findings.counts",
     area: "findings",
@@ -895,6 +919,17 @@ for (const row of ROWS) {
       return;
     }
     expect(missing).toEqual(["有几条读不出来", "第二页以后没读成"]);
+    if (row.read === "marks.counts") {
+      // 契约里没有它的样例应答，照类型核：不分页，也没有读不出来的单子。
+      const single: Extract<
+        keyof MarkCounts,
+        "next" | "unreadable"
+      > extends never
+        ? true
+        : false = true;
+      expect(single).toBe(true);
+      return;
+    }
     const which = {
       "tasks.one": "done",
       "brief.read": "nothing_written",
