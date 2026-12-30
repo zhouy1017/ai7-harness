@@ -36,7 +36,7 @@ use ai7_protocol::{
     },
 };
 use ai7_store::{backup::Scope, queue::DataDir, shelf::Shelf};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest as _, Sha256};
 
 use super::{
@@ -1860,8 +1860,8 @@ fn note_sent(dir: &Path, book: BookId, ledger: Vec<word::Exported>) {
     shelf.close(|_| Ok(())).unwrap();
 }
 
-/// 查来源的时候出了错，不能当成没有来源悄悄收下：报错。别的书里都查到了的，不耽误；整本书打不开的，也照旧收，
-/// 查不到来源的照作者的原话。
+/// 一时读不成（读写出错、库正忙），不能当成没有来源悄悄收下：报错，再试一次就成。别的书里都查到了的，不耽误；
+/// 整本书打不开的，照旧收，查不到来源的照作者的原话。
 #[tokio::test]
 async fn a_failed_look_into_the_ledger_is_not_taken_for_no_source() {
     // 出错的那一本先查到、后查到都一样。
@@ -1871,36 +1871,31 @@ async fn a_failed_look_into_the_ledger_is_not_taken_for_no_source() {
     }
 }
 
-/// 两本书里，`bad` 那本的账查了会出错，`good` 那本查得到。
+/// 两本书里，`bad` 那本的账一时读不成，`good` 那本查得到。
 async fn look_into(dir: &Path, bad: usize, good: usize) {
     let books = seed(dir, &[("自拟", "秋夜"), ("另一本", "春晨")]);
     let (bytes, ledger) = said::returned();
     let file = dir.join("收回来.docx");
     fs::write(&file, &bytes).unwrap();
-    // 账里记着的那几条标记，写成这一版读不懂的。
-    let spoil = |book: BookId| {
-        let held = Arc::new(DataDir::lock(dir).unwrap());
-        let shelf = Shelf::open(held, |_| Ok(()));
-        let put = "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, format)
-                   SELECT e.mark, p.manuscript, 'comment', p.id, 0, 0, '', 9999
-                   FROM export_entries AS e, paragraphs AS p";
-        let store = shelf.book(book);
-        store
-            .run(move |write| Ok(write.execute(put, []).unwrap()))
-            .unwrap();
-        shelf.close(|_| Ok(())).unwrap();
-    };
     note_sent(dir, books[bad], ledger.clone());
-    spoil(books[bad]);
     let mut client = Client::open(options(dir)).await;
-    assert!(open(&mut client, &file).await.is_err());
+    let away = Away::take(&mut client, dir, books[bad]).await;
+    let error = open(&mut client, &file).await.unwrap_err();
+    // 给编辑看的话是“再试一次”，不是“从备份恢复”。
+    assert!(matches!(error.kind, ErrorKind::TimedOut(_)), "{error:?}");
+    assert!(error.retryable);
+    away.give_back();
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 3));
     client.close().await;
 
     // 另一本书里也有同样的账，查得到。
     note_sent(dir, books[good], ledger);
     let mut client = Client::open(options(dir)).await;
+    let away = Away::take(&mut client, dir, books[bad]).await;
     let preview = open(&mut client, &file).await.unwrap();
     assert_eq!((preview.comments, preview.own_comments), (3, 3));
+    away.give_back();
     client.close().await;
 
     // 两本都打不开。
@@ -1912,6 +1907,134 @@ async fn look_into(dir: &Path, bad: usize, good: usize) {
     let preview = open(&mut client, &file).await.unwrap();
     assert_eq!((preview.comments, preview.own_comments), (3, 0));
     client.close().await;
+}
+
+/// 一本已经打开的书，刚写进去的那几页一时读不到：日志文件先拿空，读的时候是真的读写出错。放回去就好了。
+struct Away {
+    log: PathBuf,
+    kept: Vec<u8>,
+    /// 一直开着，免得关的时候把日志并进书里。
+    _writer: Connection,
+}
+
+impl Away {
+    async fn take(client: &mut Client, dir: &Path, book: BookId) -> Self {
+        client.read(ReadOp::Book(ReadBook { book })).await.unwrap();
+        let path = dir.join("books").join(format!("{book}.sqlite"));
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("CREATE TABLE IF NOT EXISTS later (a); INSERT INTO later VALUES (1);")
+            .unwrap();
+        let log = dir.join("books").join(format!("{book}.sqlite-wal"));
+        let kept = fs::read(&log).unwrap();
+        assert!(!kept.is_empty());
+        fs::write(&log, "").unwrap();
+        Self {
+            log,
+            kept,
+            _writer: writer,
+        }
+    }
+
+    fn give_back(self) {
+        fs::write(&self.log, &self.kept).unwrap();
+    }
+}
+
+/// 导入时加的说明，编辑也写得出一样的话。
+const NOTE: &str = "作者把这一段和下一段合并了。";
+
+/// 同一本书里两条一样的话，先一条是作者改稿的说明，后一条是编辑写的；另有一条作者自己写的，末尾碰巧带号，
+/// 哪本账里都没有。先一条的账或者标记坏了：只有它查不到归属，后一条照样认回编辑，带号的那条也不挡着收稿。
+#[tokio::test]
+async fn one_broken_row_does_not_take_the_rest_of_the_book_with_it() {
+    let editor = MarkSource::Editor;
+    for broken in ["", "账", "账的编号", "标记", "标记的来源"] {
+        let dir = ai7_tests::new_data_dir();
+        let books = seed(&dir, &[("自拟", "秋夜")]);
+        let word = ["海上有灯塔", "潮水退了", "天快亮了"]
+            .map(|one| format!("<w:p><w:r><w:t>{one}</w:t></w:r></w:p>"));
+        let original = docx(&dir.join("原稿.docx"), &word.concat());
+        let mut book = Exporter::open(fs::read(original).unwrap(), RevisionChoice::AsMarks);
+        book.comment(0, "灯塔", NOTE);
+        book.comment(1, "潮水", NOTE);
+        book.comment(2, "天", "自己记的〔7〕");
+        let built = book.export(ExportOptions::default());
+        let file = dir.join("收回来.docx");
+        fs::write(&file, &built.bytes).unwrap();
+        let sent = built.ledger.iter().filter_map(|row| row.comment.as_ref());
+        let sent: Vec<_> = sent.collect();
+        let name = sent[0].signed_by.clone();
+        let author = MarkSource::Author { name };
+        let known = [&sent[0], &sent[1]].map(|one| word::Exported {
+            number: Some(one.number),
+            para_id: Some(one.hex()),
+            durable_id: Some(one.hex()),
+            signed_by: Some(one.signed_by.clone()),
+            digest: one.digest.clone(),
+        });
+        note_sent(&dir, books[0], known.to_vec());
+
+        let held = Arc::new(DataDir::lock(&dir).unwrap());
+        let shelf = Shelf::open(held, |_| Ok(()));
+        let numbers = [sent[0].number, sent[1].number];
+        let sources = [&author, &editor].map(|one| serde_json::to_string(one).unwrap());
+        shelf
+            .book(books[0])
+            .run(move |write| {
+                for (number, source) in numbers.iter().zip(&sources) {
+                    let put = "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body, source)
+                               SELECT e.mark, p.manuscript, 'comment', p.id, 0, 0, '', '', ?2
+                               FROM export_entries AS e, paragraphs AS p WHERE e.comment_number = ?1";
+                    assert_eq!(write.execute(put, params![number, source]).unwrap(), 1);
+                }
+                let free = "DROP TRIGGER export_entries_keep";
+                write.execute(free, []).unwrap();
+                let mark = "(SELECT mark FROM export_entries WHERE comment_number = ?1)";
+                let spoil = match broken {
+                    "账" => "UPDATE export_entries SET paragraph = '坏了' WHERE comment_number = ?1".into(),
+                    "账的编号" => "UPDATE export_entries SET para_id = NULL WHERE comment_number = ?1".into(),
+                    "标记" => format!("UPDATE marks SET format = 9999 WHERE id = {mark}"),
+                    "标记的来源" => format!("UPDATE marks SET source = '坏了' WHERE id = {mark}"),
+                    _ => return Ok(()),
+                };
+                assert_eq!(write.execute(&spoil, [numbers[0]]).unwrap(), 1);
+                Ok(())
+            })
+            .unwrap();
+        shelf.close(|_| Ok(())).unwrap();
+        drop(shelf);
+
+        let mut client = Client::open(options(&dir)).await;
+        let preview = open(&mut client, &file).await.unwrap();
+        let lost = broken.starts_with("账");
+        let own = if lost { 1 } else { 2 };
+        assert_eq!(
+            (preview.comments, preview.own_comments),
+            (3, own),
+            "{broken}"
+        );
+        let asked = new_book(preview.import, "收回来", RevisionChoice::AsMarks);
+        let receipt = confirm(&mut client, &asked).await.unwrap();
+        client.close().await;
+        let stored = Stored::read(&dir, &receipt);
+        let found = stored
+            .marks
+            .iter()
+            .map(|one| (one.body.clone().unwrap(), &one.source));
+        // 账里查不到的照作者的原话收，末尾的号也留着。
+        let first = if lost {
+            format!("{NOTE}〔1〕")
+        } else {
+            NOTE.into()
+        };
+        let wanted = [
+            (first, &author),
+            (NOTE.into(), &editor),
+            ("自己记的〔7〕〔3〕".into(), &author),
+        ];
+        assert_eq!(found.collect::<Vec<_>>(), wanted, "{broken}");
+    }
 }
 
 /// 同一份收回来的稿子收进两本书：批注和回复各编各的号，不会撞；从哪一本导出去，都还认得哪几个字原来藏着，

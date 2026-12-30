@@ -36,6 +36,7 @@ use ai7_marks::{
 use ai7_protocol::{
     error::{
         Cancelled, EditInvalid, ErrorKind, ImportRefused, NotFound, PositionInvalid, ServiceError,
+        StorageFailed, TimedOut,
     },
     ids::{
         BookId, BundleId, ChapterId, DecisionId, ImportId, ManuscriptId, MarkId, ParagraphId,
@@ -228,6 +229,24 @@ fn read_beating(job: &mut Job, file: &Path) -> Result<OpenFile, ServiceError> {
     })
 }
 
+/// 书库正忙时，读的那一边最多等这么久（`ai7_store` 里只读连接的上限）。
+const LOOK_WAIT_MS: u32 = 5000;
+
+/// 是存的东西坏了，再试也读不出来；不是库忙、读写出错这种过一会儿就好的。没有数据库错误码的，是读到了，
+/// 可是这一行的内容不对。
+fn broken(error: &ServiceError) -> bool {
+    // 表不见了、文件坏了、不是数据库。
+    const LOST: [i32; 3] = [1, 11, 26];
+    let unreadable = error.kind == ErrorKind::StorageFailed(StorageFailed::Unreadable);
+    unreadable
+        && error.detail.as_ref().is_none_or(|detail| {
+            let code = detail
+                .strip_prefix("sqlite ")
+                .and_then(|code| code.parse::<i32>().ok());
+            code.is_some_and(|code| LOST.contains(&(code & 0xff)))
+        })
+}
+
 /// 认出从这里导出去的批注。不知道是哪一本书导出去的，所以每本书的账都要看，都对上了就停。
 fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
     // 从这里导出去的，末尾都有短号。没有短号的稿子占大多数，不用一本本打开书去查。
@@ -263,6 +282,7 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                 let Ok(using) = books.wait(one.id) else {
                     continue;
                 };
+                // 每一行：账、是不是编辑这边写的、标记读不读得懂。
                 let found = (|| {
                     let store = using.store();
                     let reader = store.read()?;
@@ -271,23 +291,29 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                         let written = row.comment.filter(|one| digests.contains(&one.digest))?;
                         // 回复都不是说明。标记已经删掉了的，说不清是谁写的，当作不知道。
                         let typed = match row.mark.filter(|_| row.reply.is_none()) {
-                            None => Ok(row.reply.is_some()),
+                            None => Ok((row.reply.is_some(), true)),
                             Some(mark) => match ai7_marks::get(&reader, mark) {
-                                Ok(mark) => Ok(!matches!(mark.source, MarkSource::Author { .. })),
-                                Err(error) if error.kind == gone => Ok(false),
+                                Ok(mark) => {
+                                    Ok((!matches!(mark.source, MarkSource::Author { .. }), true))
+                                }
+                                Err(error) if error.kind == gone => Ok((false, true)),
+                                // 标记坏了，只有这一条说不清是谁写的，同一本书里别的照样认。
+                                Err(error) if broken(&error) => Ok((false, false)),
                                 Err(error) => Err(error),
                             },
                         };
-                        Some(typed.map(|typed| (written, typed)))
+                        Some(typed.map(|(typed, clear)| (written, typed, clear)))
                     });
                     all.collect::<Result<Vec<_>, ServiceError>>()
                 })();
-                // 查的时候出了错，不当成没有来源。别的书里都查得到的，用不着它。
+                // 一时读不成的，不当成没有来源；别的书里都查得到的，用不着它。整本坏了、再试也读不出来的，和打不开一样。
                 let found = found.unwrap_or_else(|error| {
-                    failed.get_or_insert(error);
+                    if !broken(&error) {
+                        failed.get_or_insert((one.id, error));
+                    }
                     Vec::new()
                 });
-                for (row, by_editor) in found {
+                for (row, by_editor, clear) in found {
                     let row = Exported {
                         number: Some(row.number),
                         para_id: Some(row.para_id),
@@ -295,8 +321,10 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                         signed_by: Some(row.signed_by),
                         digest: row.digest,
                     };
-                    // 别的书里也可能有同样的一句话，编号也对上了才算找到。
-                    left.retain(|(one, digest)| *digest != row.digest || !row.same_id(one));
+                    // 别的书里也可能有同样的一句话，编号也对上了才算找到。标记坏了的，别的书里也许还查得清。
+                    left.retain(|(one, digest)| {
+                        !clear || *digest != row.digest || !row.same_id(one)
+                    });
                     ledger.push(row);
                     typed.push(by_editor);
                 }
@@ -307,8 +335,14 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
             }
         }
     }
-    if let Some(error) = failed.filter(|_| !left.is_empty()) {
-        return Err(error);
+    if let Some((book, error)) = failed.filter(|_| !left.is_empty()) {
+        // 再试一次就好的事，不能引着编辑去恢复备份。是哪本书只有号能写：技术细节里不写书名。
+        let why = error.detail.unwrap_or_else(|| format!("{:?}", error.kind));
+        let limit_ms = LOOK_WAIT_MS;
+        return Err(ServiceError {
+            detail: Some(format!("book {book}: {why}")),
+            ..ErrorKind::TimedOut(TimedOut::NothingWritten { limit_ms }).into()
+        });
     }
     preview.mark_own(&ledger, |row| typed[row], comment_digest);
     Ok(())
@@ -1177,4 +1211,38 @@ fn seconds(clock: &Connection, at: Option<&str>) -> Option<i64> {
              ELSE unixepoch(substr(?1, 1, 19), 'utc') END";
     let read = clock.query_row(LOCAL, [at?], |row| row.get::<_, Option<i64>>(0));
     read.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::{Error, ffi, types::Type};
+
+    use super::broken;
+
+    /// 坏了的不拦着收稿，过一会儿就好的要请编辑再试：分错了，不是稿子从此收不进来，就是把自己的批注当成作者的。
+    #[test]
+    fn what_is_broken_is_told_from_what_can_be_tried_again() {
+        let failed =
+            |code| ai7_store::unreadable(Error::SqliteFailure(ffi::Error::new(code), None));
+        for code in [
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_CORRUPT_INDEX,
+            ffi::SQLITE_NOTADB,
+        ] {
+            assert!(broken(&failed(code)), "{code}");
+        }
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_BUSY_RECOVERY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_PROTOCOL,
+        ] {
+            assert!(!broken(&failed(code)), "{code}");
+        }
+        let wrong = Error::InvalidColumnType(0, "x".into(), Type::Null);
+        assert!(broken(&ai7_store::unreadable(wrong)));
+        assert!(broken(&ai7_manuscript::record::corrupt()));
+    }
 }
