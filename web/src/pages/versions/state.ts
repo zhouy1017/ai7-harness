@@ -247,8 +247,8 @@ export class Versions {
   }
 }
 
-/** 什么时候。今年的不写年份。 */
-export function timeOf(seconds: number): string {
+/** 什么时候。今年的不写年份。`exact`：写到秒，同一分钟里的几次分得开。 */
+export function timeOf(seconds: number, exact = false): string {
   const at = new Date(seconds * 1000);
   const year = at.getFullYear() !== new Date().getFullYear();
   return at.toLocaleString("zh-CN", {
@@ -257,6 +257,7 @@ export function timeOf(seconds: number): string {
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    ...(exact && { second: "2-digit" }),
     hour12: false,
   });
 }

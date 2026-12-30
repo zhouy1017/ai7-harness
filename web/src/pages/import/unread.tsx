@@ -11,7 +11,7 @@ const WHY: Record<UnreadSource["why"], string> = {
 
 function which({ title, exported_at, number, entry }: UnreadSource): string {
   const when =
-    exported_at === null ? "有一次导出" : `${timeOf(exported_at)} 导出`;
+    exported_at === null ? "有一次导出" : `${timeOf(exported_at, true)} 导出`;
   const mark = number === null ? "" : `（导出号 ${number}）`;
   return `《${title}》${when}${mark}的${entry === null ? "一条" : `第 ${entry} 条`}`;
 }
