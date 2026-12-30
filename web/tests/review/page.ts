@@ -10,6 +10,7 @@ import type { CoverageState } from "../../src/generated/CoverageState";
 import type { Finding } from "../../src/generated/Finding";
 import type { FindingCounts } from "../../src/generated/FindingCounts";
 import type { Mark } from "../../src/generated/Mark";
+import type { OutlineItem } from "../../src/generated/OutlineItem";
 import type { OrderStatus } from "../../src/generated/OrderStatus";
 import { REPLIES } from "../../src/generated/replies";
 import type { Schemes } from "../../src/generated/Schemes";
@@ -208,6 +209,19 @@ export const MARK: Mark = {
   created_at: 0,
 };
 
+/** 第一段起是第一章，第二段起是第二章。 */
+export const OUTLINE: OutlineItem[] = [
+  ["first-p0", 0, "c1", "一　桂花"],
+  ["first-p1", 1, "c2", "二　渡口"],
+].map(([paragraph, number, chapter, title]) => ({
+  paragraph: paragraph as never,
+  number: number as number,
+  chapter: chapter as never,
+  title: title as string,
+  level: 1,
+  characters: 100,
+}));
+
 export const DONE_TASK: TaskSummary = {
   ...task,
   state: "done",
@@ -249,6 +263,12 @@ export interface Served {
   findings: Finding[];
   counts: FindingCounts;
   mark: Mark;
+  /** 全书的标记，页面拿它列没有对应发现的。 */
+  marks: Mark[];
+  /** 哪一段起是哪一章。 */
+  outline: OutlineItem[];
+  /** 旧版带来、没经过复审的有几条。 */
+  unreviewed: number;
 }
 
 declare global {
@@ -297,6 +317,9 @@ export async function mount(
     findings: FINDINGS,
     counts: COUNTS,
     mark: MARK,
+    marks: [],
+    outline: OUTLINE,
+    unreviewed: 0,
     ...rest,
   };
   await page.addInitScript(
@@ -432,17 +455,32 @@ export async function mount(
         fake.on("tasks.start", () => {});
         fake.on("tasks.change", () => {});
         fake.on("brief.set_standard", () => {});
-        fake.on("marks.page", () => ({
-          items: [served.mark],
-          unreadable: [],
-          next: null,
-        }));
-        fake.on("marks.counts", () => ({
-          marks: [],
-          unplaced: 0,
-          conflicts: 0,
-          unreviewed: 0,
-        }));
+        const every = list("marks.page", () => served.marks);
+        fake.on("marks.page", ({ which, after }) =>
+          which.by === "matching"
+            ? every({ after })
+            : {
+                items: [
+                  served.mark,
+                  ...served.marks.filter(({ id }) => id !== served.mark.id),
+                ],
+                unreadable: [],
+                next: null,
+              },
+        );
+        fake.on(
+          "manuscript.outline",
+          list("manuscript.outline", () => served.outline),
+        );
+        fake.on(
+          "marks.counts",
+          one("marks.counts", () => ({
+            marks: [],
+            unplaced: 0,
+            conflicts: 0,
+            unreviewed: served.unreviewed,
+          })),
+        );
         fake.on("marks.change", () => {
           served.mark.state = "resolved";
         });

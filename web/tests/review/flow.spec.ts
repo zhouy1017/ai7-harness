@@ -308,6 +308,8 @@ test("交还给 AI7：交的是空的，依据是读到的那一版；以后不�
     sample<BriefNow>("brief.read", "nothing_written"),
   );
   await button(page, "不用我定的，下次由 AI7 判断").click();
+  // 去掉以后要重新定一遍，先问一句。
+  await button(page, "不用我定的").click();
   await expect(form(page)).toHaveCount(0);
   expect((await sent(page, "brief.set_standard"))[0]!.params).toEqual({
     manuscript: MANUSCRIPT,
@@ -612,7 +614,7 @@ test("框里每换一样，要做多少就照换过的重算；开始时交的�
     const { schemes, current } = window.served.schemes;
     return schemes.find(({ id }) => id !== current)!.id;
   });
-  await box.getByRole("combobox").selectOption(scheme);
+  await box.getByRole("combobox", { name: /^审阅方案/ }).selectOption(scheme);
   await expect
     .poll(async () => (await last()).request)
     .toEqual({
@@ -787,18 +789,12 @@ for (const [name, open, steps, shows, of, reread] of [
     ]);
     const asked = async () =>
       (await sent(page, "tasks.preview")).at(-1)!.params.request;
-    // 大改怎么办是看了要做多少才选的，算的时候还没有它。
-    await expect.poll(asked).toMatchObject({
-      range: of,
-      reread: reread === "reuse_unchecked" ? "reuse" : reread,
-    });
+    // 选了大改怎么办的，照选好的重新算过。
+    await expect.poll(asked).toMatchObject({ range: of, reread });
     const seen = await asked();
     await box.getByRole("button", { name: /^开始(审阅|补查)$/ }).click();
     await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
-    expect((await sent(page, "tasks.start"))[0]!.params.request).toEqual({
-      ...seen,
-      reread,
-    });
+    expect((await sent(page, "tasks.start"))[0]!.params.request).toEqual(seen);
   });
 }
 
@@ -941,7 +937,9 @@ test("选过的章、选过的方案后来没有了：不交看不见的", async
   });
   await button(page, "开始审阅").click();
   const box = dialog(page);
-  await box.getByRole("combobox").selectOption({ index: 0 });
+  await box
+    .getByRole("combobox", { name: /^审阅方案/ })
+    .selectOption({ index: 0 });
   await box.getByRole("radio", { name: /所选章/ }).check();
   await box.getByRole("checkbox", { name: "二　渡口" }).check();
   await box.getByRole("checkbox", { name: "三　信" }).check();
@@ -954,7 +952,9 @@ test("选过的章、选过的方案后来没有了：不交看不见的", async
     return served.schemes.current;
   });
   await expect(box.getByRole("checkbox", { name: "三　信" })).toHaveCount(0);
-  await expect(box.getByRole("combobox")).toHaveValue(current);
+  await expect(box.getByRole("combobox", { name: /^审阅方案/ })).toHaveValue(
+    current,
+  );
   await box.getByRole("button", { name: "开始审阅" }).click();
   await expect.poll(() => sent(page, "tasks.start")).toHaveLength(1);
   expect((await sent(page, "tasks.start"))[0]!.params.request).toMatchObject({
@@ -1101,7 +1101,9 @@ test("审阅页刚隐藏就收到第二页：回来之前不追问第三页", as
   expect(await cursors()).toEqual([null, "2", "2", "3"]);
 });
 
-test("往下读的途中变了：不把两份拼在一起", async ({ page }) => {
+test("往下读的途中变了：不把两份拼在一起，通知没有到也自己从头再读", async ({
+  page,
+}) => {
   await mount(page, {
     trouble: { paged: ["coverage.chapters"], stuck: ["coverage.chapters+"] },
   });
@@ -1112,9 +1114,9 @@ test("往下读的途中变了：不把两份拼在一起", async ({ page }) => 
     window.fake.change("findings", "first", false);
   });
   await unstick(page);
-  await settle(page);
-  await expect(headTitle(page)).toContainText("各章还在读，读到的 1 章里");
+  await expect(headTitle(page)).toHaveText("已审 0 / 2 章 · 停在《二　渡口》");
   await change(page, "findings");
+  await settle(page);
   await expect(headTitle(page)).toHaveText("已审 0 / 2 章 · 停在《二　渡口》");
 });
 
