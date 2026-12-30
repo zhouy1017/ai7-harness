@@ -3,12 +3,13 @@
 //! 藏不藏照稿面上的标记算，粗体、斜体照这个字原来的样子算；文件用 [`reader::dressed`] 自己的读法读。
 
 use std::{
+    cell::LazyCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Mutex,
 };
 
 use ai7_docx::{
-    export::{Built, ExportOptions, LeftOut, Lost, Mark, Which},
+    export::{Built, ExportOptions, Lost, Mark, Which},
     import::{
         HiddenWhy,
         RevisionChoice::{AsMarks, IntoText},
@@ -110,7 +111,8 @@ fn seen(one: &ai7_docx::export::Paragraph) -> Vec<(char, char)> {
 }
 
 /// 照稿面排好。作者插在同一处的几条，照原件里写着的先后：收进来编的号和回车合在一起算，不一定是字的先后。
-pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
+/// `wrote` 要读一遍原件，一份稿只读一次，用得上才读。
+pub fn in_turn(wrote: &LazyCell<Wrote, impl FnOnce() -> Wrote>, marks: &mut [&Mark]) {
     let nth = |one: &Mark| match one.imported.map(|one| one.which) {
         Some(Which::Suggestion(nth)) => nth,
         _ => u32::MAX,
@@ -121,7 +123,6 @@ pub fn in_turn(book: &Book, marks: &mut [&Mark]) {
     if !marks.windows(2).any(|two| meet(&two[0], &two[1])) {
         return;
     }
-    let wrote = Wrote::read(book);
     let first = |one: &Mark| Some(wrote.added.get(&nth(one))?.first()?.turn);
     // 插在一处的几条，每一条都要在原件里找得到。
     marks.sort_by_key(|one| {
@@ -141,6 +142,7 @@ fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<
     };
     let mut paragraphs: Vec<_> = book.paragraphs.iter().collect();
     paragraphs.sort_by_key(|one| part(&one.part));
+    let wrote = LazyCell::new(|| Wrote::read(book));
     for one in paragraphs {
         let old = seen(one);
         // 稿子里全是一个码元的字。
@@ -155,7 +157,7 @@ fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<
                     && !left.contains(&mark.id)
             })
             .collect();
-        in_turn(book, &mut mine);
+        in_turn(&wrote, &mut mine);
         // 挨着的照先后接上。套在一起的，导出时只留一条，别的列在 `left_out` 里，不会走到这里。
         if mine.windows(2).any(|two| two[1].start < two[0].end) {
             return None;
@@ -585,6 +587,38 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
     Ok(())
 }
 
+/// 同一位作者在同一处插了两笔一样的字，藏得不一样，收进来的两条说不出谁先谁后。这时和算出来的不一样的
+/// 那几段，要和原件接受以后的一字不差，藏法也不差。
+fn twins_as_written(
+    book: &Book,
+    found: &[Vec<(char, char)>],
+    wanted: &[Vec<(char, char)>],
+    flat: impl Fn(Vec<Vec<(char, char)>>) -> Vec<Vec<(char, char)>>,
+) -> bool {
+    let twins = |one: &Mark, two: &Mark| {
+        let key = |one: &Mark| (one.paragraph, one.start, one.end, one.replacement.clone());
+        let author = |one: &Mark| match &one.source {
+            MarkSource::Author { name } => Some(name.clone()),
+            _ => None,
+        };
+        one.id != two.id
+            && key(one) == key(two)
+            && author(one).is_some()
+            && author(one) == author(two)
+            && book.veiled.get(&one.id) != book.veiled.get(&two.id)
+    };
+    let mut all = book.marks.iter();
+    if found.len() != wanted.len() || !all.any(|one| book.marks.iter().any(|two| twins(one, two))) {
+        return false;
+    }
+    let original = dressed(&book.original, View::Accept).into_iter();
+    let original = original.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
+    let original = flat(original.collect());
+    let letters = |line: &[(char, char)]| line.iter().map(|one| one.0).collect::<String>();
+    let mut each = found.iter().zip(wanted).filter(|(one, two)| one != two);
+    each.all(|(one, two)| letters(one) == letters(two) && original.contains(one))
+}
+
 /// 导一份，逐字核藏不藏；记修订的，全部拒绝以后每个字和原件里一模一样，格式也算。
 pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     let built = book.build(options).map_err(|why| format!("{why:?}"))?;
@@ -659,6 +693,7 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     listed_right(book, options, &built)?;
     if let Some(wanted) = wanted(book, options, &built).map(flat)
         && found != wanted
+        && !twins_as_written(book, &found, &wanted, flat)
     {
         return Err(format!("读出\n{}该是\n{}", show(&found), show(&wanted)));
     }
@@ -723,9 +758,12 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
             let lines: Vec<&str> = now.split("</w:p>").collect();
             let shown = found.iter().flatten().filter(|one| one.sight == '见');
             for one in shown.filter(|one| hidden.contains(&one.letter)) {
+                let letter = one.letter;
                 let mut mine = lines.iter().enumerate().filter(|(_, line)| {
                     let line = line.rsplit("<w:p>").next().unwrap_or_default();
-                    line.contains(one.letter)
+                    // 尖括号里的是修订的作者名，不是稿子里的字。
+                    let mut words = line.split('<').filter_map(|one| one.split_once('>'));
+                    words.any(|one| one.1.contains(letter))
                 });
                 // 它并到的那几段也一样：后面那一段换了样子才露的，也是我们弄的。
                 if mine.any(|(at, _)| {
@@ -738,6 +776,10 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
                         let own = line.rsplit("<w:p>").next().unwrap_or_default();
                         let mark = own.split_once("</w:pPr>").map_or("", |one| one.0);
                         if !mark.contains("<w:ins ") && !mark.contains("<w:moveTo ") {
+                            return false;
+                        }
+                        // 格子里的末段不会并到外面去。
+                        if lines[at + 1].starts_with("</w:tc>") {
                             return false;
                         }
                         at += 1;
@@ -1316,18 +1358,9 @@ pub fn play(seed: u64, kind: Kind) -> Result<(), String> {
                 true => keeps_style(&now, &built).map(|()| built),
                 false => Ok(built),
             });
-            // 记着修订、带着建议的那一种，圈着哪几笔逐条照原件核。只读得出正文里圈着什么，注文里也有批注的不核；
-            // 写不成修订、改成批注的，换上的字藏着时说法不一样，也不核。
-            let odd = |built: &Built| {
-                let mut lines = now.paragraphs.iter().filter(|one| one.part != Part::Body);
-                let noted = lines.any(|line| {
-                    let mut marks = now.marks.iter();
-                    marks.any(|one| one.kind == MarkKind::Comment && one.paragraph == line.id)
-                });
-                noted || built.left_out.iter().any(|one| one.1 == LeftOut::AsComment)
-            };
+            // 记着修订、带着建议的那一种，圈着哪几笔逐条照原件核。
             let one = one.and_then(|built| match kind {
-                Kind::Inserted if choice == AsMarks && options == SHOWN && !odd(&built) => {
+                Kind::Inserted if choice == AsMarks && options == SHOWN => {
                     carried(&now, &built, &BTreeSet::new()).map(|()| built)
                 }
                 _ => Ok(built),

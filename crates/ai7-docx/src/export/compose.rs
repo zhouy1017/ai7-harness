@@ -1560,7 +1560,9 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
             }
             let start = new.len();
             self.fresh(current, &mut new);
-            self.same(current, &old, &new, start, &mut same);
+            if let Some(at) = self.book.places[current] {
+                self.same(at, &old, &new, start, &mut same);
+            }
             let next = all.get(nth + 1).filter(|next| !self.moved.contains(next));
             let what = match next.and_then(|&next| self.book.joined(current, next)) {
                 Some(true) => Fresh::Char('\n'),
@@ -1666,19 +1668,16 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
         }
     }
 
-    /// 没挪的一段，开头和它自己原来一样的字直接对上，不和前后段里碰巧一样的字比；
+    /// 一段的开头和它自己原来（导入时的第 `at` 段）一样的字直接对上，不和别处碰巧一样的字比；
     /// 前面拆走了、并进来了、改过了的，对末尾。
     fn same(
         &self,
-        current: usize,
+        at: usize,
         old: &[Old],
         new: &[New],
         start: usize,
         out: &mut Vec<(usize, usize)>,
     ) {
-        let Some(at) = self.book.places[current] else {
-            return;
-        };
         let toks = self.laid(at);
         let from = old.partition_point(|one| one.tok < toks.start);
         let to = old.partition_point(|one| one.tok < toks.end);
@@ -2105,7 +2104,10 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
         let whole = self.book.units[self.book.unit_of[base]].laids.len() == 1;
         let mut new = Vec::new();
         self.fresh(current, &mut new);
-        let items = self.compare(&self.old(toks.clone()), &new, &[]);
+        let old = self.old(toks.clone());
+        let mut same = Vec::new();
+        self.same(base, &old, &new, 0, &mut same);
+        let items = self.compare(&old, &new, &same);
         let items = self.interleave(self.whole_elements(items)?, toks.clone());
 
         // 起止都在这一段里的批注跟着走；跨段的留在原处，起止的先后才不会乱。

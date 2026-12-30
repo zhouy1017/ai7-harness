@@ -8,9 +8,9 @@ use ai7_protocol::ops::{
 
 use super::{
     Book,
-    between::{circle_of, cite, end, joined, moved, start, with},
     library::{Desk, stock},
     make::{para, plain, run},
+    rings::{circle_of, cite, end, joined, moved, start, with},
     veils::{PLAIN, SHOWN, check},
 };
 
@@ -145,6 +145,154 @@ fn a_reworded_insertion_keeps_the_letters_that_were_circled() {
                 let built = check(&again, options).unwrap();
                 assert_eq!(circle_of(&built, "批0"), wanted, "{name} 再导");
                 assert!(built.lost.is_empty(), "{name} {:?}", built.lost);
+            }
+        }
+    }
+}
+
+/// 作者换字的建议，编辑把换上的字改写了。批注圈着换上的头几个字；圈着去掉的字，换上的写在它们前面、没有圈着。
+/// 圈着的字都还认得，导得出去；换上的另写到了去掉的字中间的，隔不开，要说一声。
+#[test]
+fn a_reworded_replacement_still_goes_out_with_its_comments() {
+    let new = |id: u32, inner: &str| format!("<w:ins w:id=\"{id}\" {WHO}>{inner}</w:ins>");
+    let gone = |id: u32, who: &str, text: &str| {
+        let who = WHO.replace('甲', who);
+        format!("<w:del w:id=\"{id}\" {who}><w:r><w:delText>{text}</w:delText></w:r></w:del>")
+    };
+    let part = gone(80, "甲", "船每很年")
+        + &new(81, &run("是"))
+        + &start(0)
+        + &new(82, &run("散潮"))
+        + &end(0)
+        + &cite(0)
+        + &new(83, &run("，散雾是"))
+        + &run("光");
+    let head = start(0)
+        + &gone(80, "甲", "船每很年")
+        + &new(81, &run("是"))
+        + &end(0)
+        + &cite(0)
+        + &new(82, &run("散潮，散雾是"))
+        + &run("光");
+    let front = new(81, &run("雾建"))
+        + &start(0)
+        + &gone(82, "甲", "潮的塔")
+        + &gone(83, "乙", "船灯")
+        + &end(0)
+        + &cite(0)
+        + &run("光");
+    for (inner, now, wanted, sure) in [
+        (&part, "是散潮，散雾是", "散潮", true),
+        // 紧挨着新写的那个字圈不圈都行。
+        (&part, "是散潮记，散是雾是", "散潮记", true),
+        (&part, "是散新潮，散雾是", "散新潮", true),
+        (&head, "是散潮记，散是雾是", "是", true),
+        (&front, "了很", "了很", false),
+    ] {
+        let body = para(&(run("前") + inner)) + &plain("末段。");
+        let book = Book::open(with(&body, 1), AsMarks);
+        let desk = stock(&book).desk();
+        reword(&desk, &book, now);
+        let edited = desk.book(&book, None);
+        desk.close();
+        for options in [SHOWN, PLAIN] {
+            let name = format!("改成 {now} {}", options.show_edits);
+            let built = check(&edited, options).unwrap_or_else(|why| panic!("{name}：{why}"));
+            let circle = circle_of(&built, "批0");
+            let told = told(&built);
+            assert_eq!(
+                (&*circle, told.is_empty()),
+                (wanted, sure),
+                "{name} {told:?}"
+            );
+        }
+    }
+}
+
+/// 作者只删了几个字、批注圈着它们，编辑把这条建议改写成换字的：换上的字跟着圈，稿子里别处有没有作者插的字都一样。
+#[test]
+fn a_deletion_reworded_into_other_words_keeps_its_circle() {
+    let gone =
+        format!("<w:del w:id=\"81\" {WHO}>{}</w:del>", run("记")).replace("w:t", "w:delText");
+    let other = format!("<w:ins w:id=\"82\" {WHO}>{}</w:ins>", run("散"));
+    for (before, after, wanted) in [("", "", "绪潮"), ("面", "", "面绪潮"), ("", "后", "绪潮后")]
+    {
+        for elsewhere in ["", &other] {
+            let word = |text: &str| match text {
+                "" => String::new(),
+                text => run(text),
+            };
+            let ring = start(0) + &word(before) + &gone + &word(after) + &end(0) + &cite(0);
+            let body = [
+                plain("头一段。"),
+                para(&(run("前") + &ring + &run("尾"))),
+                para(&(run("三") + elsewhere + &run("段。"))),
+                plain("末段。"),
+            ];
+            let book = Book::open(with(&body.concat(), 1), AsMarks);
+            let library = stock(&book);
+            for what in THEN {
+                let desk = library.desk();
+                reword(&desk, &book, "绪潮");
+                then(&desk, &book, what, "绪潮");
+                let edited = desk.book(&book, None);
+                while desk.undo() {}
+                desk.close();
+                for options in [SHOWN, PLAIN] {
+                    let name = format!(
+                        "{wanted} {} {what} {}",
+                        elsewhere.is_empty(),
+                        options.show_edits
+                    );
+                    let built =
+                        check(&edited, options).unwrap_or_else(|why| panic!("{name}：{why}"));
+                    assert_eq!(circle_of(&built, "批0"), wanted, "{name}");
+                    assert!(told(&built).is_empty(), "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// 批注一个字也没圈着，挨着作者只删掉的几个字，编辑把那条建议改写成换字的：换上的是新写的字，导得出去。
+#[test]
+fn an_empty_circle_beside_a_reworded_deletion_does_not_block_the_book() {
+    let gone = |id: usize, words: &str| {
+        let words = run(words).replace("w:t", "w:delText");
+        format!("<w:del w:id=\"{id}\" {WHO}>{words}</w:del>")
+    };
+    // 圈着的是一笔插进来又删掉的字，收稿时哪种看法里都没有它，标记落在旁边那个字上。
+    let ring = start(0) + &format!("<w:ins w:id=\"82\" {WHO}>{}</w:ins>", gone(83, "散"));
+    let ring = ring + &end(0) + &cite(0);
+    let words = gone(81, "年散每");
+    let middles = [
+        words.clone() + &ring,
+        run("前") + &words + &ring,
+        words.clone() + &ring + &run("尾"),
+        ring.clone() + &words,
+    ];
+    for (nth, middle) in middles.iter().enumerate() {
+        let body = [
+            plain("头一段。"),
+            para(middle),
+            plain("三段。"),
+            plain("末段。"),
+        ];
+        let book = Book::open(with(&body.concat(), 1), AsMarks);
+        let library = stock(&book);
+        for what in THEN {
+            let desk = library.desk();
+            reword(&desk, &book, "的");
+            then(&desk, &book, what, "的");
+            let edited = desk.book(&book, None);
+            while desk.undo() {}
+            desk.close();
+            for options in [SHOWN, PLAIN] {
+                let name = format!("{nth} {what} {}", options.show_edits);
+                let built = check(&edited, options).unwrap_or_else(|why| panic!("{name}：{why}"));
+                let circle = circle_of(&built, "批0");
+                assert!(["", "的"].contains(&&*circle), "{name} {circle}");
+                assert!(told(&built).is_empty(), "{name}");
             }
         }
     }

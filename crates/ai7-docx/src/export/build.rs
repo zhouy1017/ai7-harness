@@ -414,6 +414,14 @@ fn build_with(
     let shown = dress::shown(preview.sight());
     comments(&mut package, &main, doc, &marks, (shown, bare))?;
     package.number((!bare).then_some(&*marks.number))?;
+    // 正文、脚注、尾注一个字节也没有动：只改了批注说的话的也是。
+    let mut copied = true;
+    for (source, name) in sources.iter().zip(&texts.names) {
+        if let (Some(source), Some(name)) = (source, name) {
+            let now = package.read(name)?;
+            copied &= now.as_deref() == Some(source.part.source.as_bytes());
+        }
+    }
     let bytes = after(package.finish()?);
     go_on(cancelled)?;
 
@@ -435,7 +443,9 @@ fn build_with(
         (nested, (told, &joins)),
     )?;
     // 照抄的一份，原件自己是什么样就是什么样。
-    marks.lost.extend(fading(faded).filter(|_| !untouched));
+    marks
+        .lost
+        .extend(fading(faded).filter(|_| !untouched && !copied));
     go_on(cancelled)?;
 
     let mut ledger = std::mem::take(&mut marks.ledger);
@@ -553,7 +563,8 @@ fn origins_of<'s>(
     for item in regions.iter().flat_map(|region| &region.items) {
         if let (What::New(_), Some(sg)) = (&item.what, item.sg.filter(|sg| sg.add)) {
             let from = item.from.map(|tok| nth[tok as usize]);
-            origins.added.entry(sg.mark).or_default().push(from);
+            let known = from.map(|from| (from, item.chance));
+            origins.added.entry(sg.mark).or_default().push(known);
         }
     }
     origins

@@ -1,7 +1,8 @@
 //! 测试自己的 Word 读法：不用产品的导入器，直接从 XML 里数字。
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{Cursor, Read as _},
 };
 
@@ -787,6 +788,25 @@ fn own<'a>(table: &'a Node, out: &mut Vec<&'a Node>) {
 /// 每个字照这种读法是什么样子，一段一行，没有字的段不算：先是正文，再是脚注、尾注，文本框里的不算。
 /// 段落标记没了的，字归后一段，段落样式和底色也照后一段的：Word 接受或拒绝以后就是这样。
 pub fn dressed(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
+    /// 哪份文件、哪种读法，读出了什么。
+    type Read = (Vec<u8>, View, Vec<Vec<Dressed>>);
+    thread_local! {
+        // 同一份原件，一局里要读几十遍。
+        static LAST: RefCell<VecDeque<Read>> = const { RefCell::new(VecDeque::new()) };
+    }
+    LAST.with_borrow_mut(|all| {
+        let known = all.iter().position(|one| one.1 == view && one.0 == docx);
+        let read = known.and_then(|at| all.remove(at));
+        let read = read.unwrap_or_else(|| (docx.to_vec(), view, dressed_anew(docx, view)));
+        let out = read.2.clone();
+        // 刚用过的放最前，留最近的八份。
+        all.push_front(read);
+        all.truncate(8);
+        out
+    })
+}
+
+fn dressed_anew(docx: &[u8], view: View) -> Vec<Vec<Dressed>> {
     let parts = unzip(docx);
     let sheet = sheet(&parts);
     let mut out = Vec::new();
@@ -1159,12 +1179,12 @@ pub fn merged(docx: &[u8]) -> Vec<Merged> {
                         each.collect()
                     }
                 };
-                // 看得见的到了后面还看不看得见。移走的照放回来的那一份，对不上的不算。
+                // 看得见的到了后面还看不看得见。移走的照放回来的那一份；两头对不上的，说不准放回来的是哪一份，照这一份。
                 let faded = || {
-                    let from = match moved(one) {
-                        true => back_of.filter(|back| look(back, nth).sight == '见')?,
-                        false => *one,
-                    };
+                    let from = back_of.unwrap_or(*one);
+                    if look(&from, nth).sight != '见' {
+                        return None;
+                    }
                     let fades = |at: usize| look(&from, at).sight != '见';
                     let at = ahead.iter().position(|one| fades(one.0))?;
                     let needs = match one.cut {

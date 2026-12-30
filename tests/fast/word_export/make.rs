@@ -80,6 +80,13 @@ pub fn docx(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+/// 一张图。
+pub fn image(id: u32) -> String {
+    format!(
+        "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
+    )
+}
+
 /// 拆开改过的部件装回去。
 pub fn zipped(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

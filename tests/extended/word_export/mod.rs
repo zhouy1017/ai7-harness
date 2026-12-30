@@ -18,6 +18,12 @@ mod reader;
 #[path = "../../fast/word_export/returned.rs"]
 #[allow(dead_code)]
 mod returned;
+#[path = "../../fast/word_export/rings.rs"]
+#[allow(dead_code)]
+mod rings;
+#[path = "../../fast/word_export/said.rs"]
+#[allow(dead_code)]
+mod said;
 #[path = "../../fast/word_export/veils.rs"]
 #[allow(dead_code)]
 mod veils;
@@ -154,74 +160,86 @@ fn every_sample_edited_at_random() {
         "SampleBooks/sample1.docx",
         "SampleBooks/luxun-zhaohua-xishi.docx",
     ];
-    let mut refused = Vec::new();
-    let mut wrong = Vec::new();
-    let mut tried = 0;
-    for (number, name) in samples.iter().enumerate() {
+    // 每份样例的每种收法各走各的，种子还是照样例和局数算。
+    let each = |number: usize, name: &'static str, choice: RevisionChoice| {
+        let mut refused = Vec::new();
+        let mut wrong = Vec::new();
+        let mut tried = 0;
         let bytes = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("..")
                 .join(name),
         )
         .unwrap();
-        for choice in [RevisionChoice::IntoText, RevisionChoice::AsMarks] {
-            let rounds = if name.starts_with("SampleBooks") {
-                12
-            } else {
-                150
+        let rounds = if name.starts_with("SampleBooks") {
+            12
+        } else {
+            150
+        };
+        for round in 0..rounds {
+            let seed = (number as u64) << 32 | round;
+            let mut dice = Dice(seed);
+            let mut book = Book::open(bytes.clone(), choice);
+            mess(&mut book, &mut dice);
+            for _ in 0..dice.under(5) {
+                let at = dice.under(book.paragraphs.len());
+                let text = book.paragraphs[at].text.clone();
+                let Some(old) = words(&text, &mut dice) else {
+                    continue;
+                };
+                match dice.under(2) {
+                    0 => drop(book.suggest(at, &old, "提议")),
+                    _ => drop(book.comment(at, &old, "看看。")),
+                }
+            }
+            let options = ExportOptions {
+                show_edits: dice.under(4) != 0,
+                ..Default::default()
             };
-            for round in 0..rounds {
-                let seed = (number as u64) << 32 | round;
-                let mut dice = Dice(seed);
-                let mut book = Book::open(bytes.clone(), choice);
-                mess(&mut book, &mut dice);
-                for _ in 0..dice.under(5) {
-                    let at = dice.under(book.paragraphs.len());
-                    let text = book.paragraphs[at].text.clone();
-                    let Some(old) = words(&text, &mut dice) else {
-                        continue;
-                    };
-                    match dice.under(2) {
-                        0 => drop(book.suggest(at, &old, "提议")),
-                        _ => drop(book.comment(at, &old, "看看。")),
+            tried += 1;
+            let built = match book.build(options) {
+                Ok(built) => built,
+                Err(Failed::Cancelled) => unreachable!(),
+                Err(why) => {
+                    let why = format!("{why:?}");
+                    refused.push((name, choice, seed, why));
+                    continue;
+                }
+            };
+            reader::sound(&built.bytes);
+            reader::lawful(&built.bytes);
+            // 独立读法再对一遍原稿：记修订时全部拒绝就是原件。
+            if choice == RevisionChoice::IntoText && options.show_edits {
+                for (_, part) in PARTS {
+                    let flat = |list: Vec<String>| list.join("\n").replace('\n', "");
+                    let original = reader::read(&book.original, part, reader::View::Reject);
+                    let back = reader::read(&built.bytes, part, reader::View::Reject);
+                    if flat(back) != flat(original) {
+                        wrong.push((name, choice, seed, part));
                     }
                 }
-                let options = ExportOptions {
-                    show_edits: dice.under(4) != 0,
-                    ..Default::default()
-                };
-                tried += 1;
-                let built = match book.build(options) {
-                    Ok(built) => built,
-                    Err(Failed::Cancelled) => unreachable!(),
-                    Err(why) => {
-                        let why = format!("{why:?}");
-                        refused.push((name, choice, seed, why));
-                        continue;
-                    }
-                };
-                reader::sound(&built.bytes);
-                reader::lawful(&built.bytes);
-                // 独立读法再对一遍原稿：记修订时全部拒绝就是原件。
-                if choice == RevisionChoice::IntoText && options.show_edits {
-                    for (_, part) in PARTS {
-                        let flat = |list: Vec<String>| list.join("\n").replace('\n', "");
-                        let original = reader::read(&book.original, part, reader::View::Reject);
-                        let back = reader::read(&built.bytes, part, reader::View::Reject);
-                        if flat(back) != flat(original) {
-                            wrong.push((name, choice, seed, part));
-                        }
-                    }
-                }
-                assert_eq!(
-                    built.number,
-                    ai7_docx::export::build(&book.request(options, AT), &|| false)
-                        .unwrap()
-                        .number
-                );
+            }
+            assert_eq!(
+                built.number,
+                ai7_docx::export::build(&book.request(options, AT), &|| false)
+                    .unwrap()
+                    .number
+            );
+        }
+        (tried, refused, wrong)
+    };
+    let all: Vec<_> = std::thread::scope(|scope| {
+        let mut all = Vec::new();
+        for (number, name) in samples.into_iter().enumerate() {
+            for choice in [RevisionChoice::IntoText, RevisionChoice::AsMarks] {
+                all.push(scope.spawn(move || each(number, name, choice)));
             }
         }
-    }
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let tried: usize = all.iter().map(|one| one.0).sum();
+    let refused: Vec<_> = all.iter().flat_map(|one| &one.1).collect();
+    let wrong: Vec<_> = all.iter().flat_map(|one| &one.2).collect();
     println!("试了 {tried} 次");
     assert!(refused.is_empty(), "{refused:?}");
     assert!(wrong.is_empty(), "{wrong:?}");
@@ -229,12 +247,12 @@ fn every_sample_edited_at_random() {
 
 #[test]
 fn hidden_words_stay_hidden_in_four_hundred_books() {
-    veils::play_all(0..400, veils::Kind::Alike);
+    veils::play_all((0..400).chain([614, 868]), veils::Kind::Alike);
 }
 
 #[test]
 fn bold_and_italic_follow_their_words_in_four_hundred_books() {
-    veils::play_all(0..400, veils::Kind::Unique);
+    veils::play_all((0..400).chain([799]), veils::Kind::Unique);
 }
 
 /// 带着移动的稿子，批注里也有藏着的字。
@@ -247,11 +265,53 @@ fn moved_words_stay_hidden_in_four_hundred_books() {
 #[test]
 fn circled_insertions_stay_circled_in_four_hundred_books() {
     veils::play_all(0..400, veils::Kind::Inserted);
-    dice::rounds(0..400, |seed| returned::play(seed, true));
+}
+
+/// 同样的稿子，导出、收回来、再导出，走三遍。
+#[test]
+fn circled_insertions_go_out_and_come_back_three_times() {
+    // 后面几个认错过。
+    let known = [
+        2_001_283, 2_002_048, 2_002_486, 2_003_199, 2_003_297, 2_003_590, 2_003_628,
+    ];
+    dice::rounds((0..400).chain(known), |seed| {
+        returned::play(seed, returned::Lean::Inserted)
+    });
+}
+
+/// 作者的插入、替换、删除建议，编辑改写过再导出。
+#[test]
+fn reworded_suggestions_go_out_and_come_back_three_times() {
+    dice::rounds(0..200, |seed| {
+        returned::play(seed, returned::Lean::Reworded)
+    });
+}
+
+/// 圈着几段的批注，段落随便并、拆、挪、删、改。
+#[test]
+fn comments_circle_the_same_words_whatever_the_paragraphs_do() {
+    // 末一个：整段照抄、只是挪了地方，圈着的字也算搬走了。
+    dice::rounds((0..150).chain([30_953]), rings::play);
+}
+
+/// 批注圈着作者插进来的字，后一半的还改写。
+#[test]
+fn comments_keep_to_the_inserted_words_whatever_the_paragraphs_do() {
+    for reworded in [false, true] {
+        dice::rounds(0..150, |seed| rings::play_inserted(seed, reworded));
+    }
+}
+
+/// 作者批注里藏着的字，怎么改都不露。
+#[test]
+fn hidden_letters_of_comments_never_show_in_three_hundred_books() {
+    dice::rounds(0..300, said::play);
 }
 
 /// 导出、收回来、再导出，走三遍。
 #[test]
 fn four_hundred_books_go_out_and_come_back_three_times() {
-    dice::rounds(0..400, |seed| returned::play(seed, false));
+    dice::rounds((0..400).chain([531]), |seed| {
+        returned::play(seed, returned::Lean::None)
+    });
 }

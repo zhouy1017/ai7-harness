@@ -1274,3 +1274,48 @@ fn a_move_and_a_typed_break_taken_back_together_are_warned_about() {
         }
     }
 }
+
+/// 编辑把一段拆开又并回去，写出来和原件一个字节不差：退回回车以后看不清是原件自己的样子，不说。
+#[test]
+fn a_paragraph_split_and_put_back_does_not_blame_the_text() {
+    let red = "<w:color w:val=\"C00000\"/>";
+    let file = plain("头一段。")
+        + &line("", "ins", &dress(red, "明处"))
+        + &line(
+            &BLACK.replace("000000", "C00000"),
+            "",
+            &dress("", "后一段。"),
+        )
+        + &plain("末段。");
+    let file = docx(&file, &[("styles", STYLES)]);
+    let book = Book::open(file.clone(), IntoText);
+    // 看不清的那几个字自己那一段，写的时候补成看得清的，不会一字不差。
+    for (at, kept) in [0, 2, 3]
+        .into_iter()
+        .flat_map(|at| [(at, Half::Front), (at, Half::Rear)])
+    {
+        let all = edited(&book, |desk| {
+            // 并回去留下的是新的那个号，这一段就算动过。
+            let paragraph = desk.paragraphs()[at].id;
+            let new = ParagraphId::random();
+            let (other, (front, rear)) = match kept {
+                Half::Front => (Half::Rear, (new, paragraph)),
+                Half::Rear => (Half::Front, (paragraph, new)),
+            };
+            let split = EditChange::Split {
+                paragraph,
+                at: 1,
+                new,
+                kept: other,
+                before_anchors: false,
+            };
+            desk.edit(vec![split]).unwrap();
+            desk.edit(vec![EditChange::Merge { front, rear, kept }])
+                .unwrap();
+        });
+        for built in &all[1..3] {
+            assert_eq!(body(&built.bytes), body(&file), "{at} {kept:?}");
+            assert!(said(built).is_empty(), "{at} {:?}", said(built));
+        }
+    }
+}

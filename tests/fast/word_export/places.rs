@@ -15,6 +15,8 @@ use super::{
     reader::{self, View, laid},
 };
 
+pub(super) use super::make::image;
+
 pub(super) const BODY: &str = "word/document.xml";
 pub(super) const SHOWN: ExportOptions = ExportOptions {
     suggestions: true,
@@ -45,12 +47,6 @@ pub(super) fn del(id: u32, name: &str, text: &str) -> String {
 
 pub(super) fn note(id: u32) -> String {
     format!("<w:r><w:footnoteReference w:id=\"{id}\"/></w:r>")
-}
-
-pub(super) fn image(id: u32) -> String {
-    format!(
-        "<w:r><w:drawing><a:blip xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" r:embed=\"rI{id}\"/></w:drawing></w:r>"
-    )
 }
 
 pub(super) fn formula(text: &str) -> String {

@@ -1195,8 +1195,7 @@ fn ordinary_comments_are_never_hidden() {
 
 /// 随机拼批注、随机改，四种选项都导：原来藏着的字一个也不露，提醒里也没有；没改过的看得见的字、编辑写的字都
 /// 看得见；改写过的整条藏着，几条就说几声。藏着的字、看得见的字、编辑写的字各用各的，直接照字认，不问程序。
-#[test]
-fn hidden_letters_of_comments_never_show_in_random_books() {
+pub fn play(seed: u64) -> Result<(), String> {
     const HIDDEN: &str = "秘暗潜伏匿踪";
     const PLAIN_WORDS: &str = "天地山川日月";
     let some = |dice: &mut Dice, from: &str, most: usize| -> String {
@@ -1204,100 +1203,104 @@ fn hidden_letters_of_comments_never_show_in_random_books() {
         let count = 1 + dice.under(most);
         (0..count).map(|_| all[dice.under(all.len())]).collect()
     };
-    rounds(0..300, |seed| {
-        let mut dice = Dice::new(seed);
-        let count = 1 + dice.under(4);
-        let mut mixed = Vec::new();
-        let all: Vec<_> = (0..count)
-            .map(|_| {
-                let parts = 1 + dice.under(4);
-                let all = (0..parts).map(|_| match dice.under(2) {
-                    0 => {
-                        let word = some(&mut dice, PLAIN_WORDS, 3);
-                        (dress("", &word), false)
-                    }
-                    _ => {
-                        let look = VEILS[dice.under(3)];
-                        (dress(look, &some(&mut dice, HIDDEN, 3)), true)
-                    }
-                });
-                let (all, hides): (Vec<_>, Vec<_>) = all.unzip();
-                mixed.push(hides.contains(&true));
-                all.concat()
-            })
-            .collect();
-        let file = thread("灯塔", &all);
-        let choice = [AsMarks, IntoText][dice.under(2)];
-        let mut book = Book::open(file.clone(), choice);
-        // 改写过的那一条里原来有藏着的字的，改成了什么。
-        let mut doubted = None;
-        if choice == AsMarks {
-            if dice.under(2) == 0 {
-                let mut body: Vec<char> = book.marks[0].body.as_ref().unwrap().chars().collect();
-                match dice.under(3) {
-                    0 => drop(body.remove(dice.under(body.len()))),
-                    1 => body.insert(dice.under(body.len() + 1), '改'),
-                    _ => body = vec!['改'],
+    let mut dice = Dice::new(seed);
+    let count = 1 + dice.under(4);
+    let mut mixed = Vec::new();
+    let all: Vec<_> = (0..count)
+        .map(|_| {
+            let parts = 1 + dice.under(4);
+            let all = (0..parts).map(|_| match dice.under(2) {
+                0 => {
+                    let word = some(&mut dice, PLAIN_WORDS, 3);
+                    (dress("", &word), false)
                 }
-                let body: String = body.into_iter().collect();
-                doubted = mixed[0].then(|| body.clone());
-                book.marks[0].body = Some(body);
-            }
-            for _ in 0..dice.under(3) {
-                book.marks[0].replies.push(Reply {
-                    id: ReplyId::random(),
-                    author: "作者".into(),
-                    body: "编者说".into(),
-                    at: AT,
-                });
-            }
-        }
-        match dice.under(4) {
-            0 => book.replace(1, "前头", "起头"),
-            1 => book.replace(1, "灯塔", ""),
-            2 => book.remove(1),
-            _ => {}
-        }
-        book.comment(0, "头一段", "编者写");
-        for options in [EDITS, SHOWN, PLAIN] {
-            let built = check(&book, options)?;
-            let old: Vec<_> = whispers(&file)
-                .iter()
-                .map(|one| one.iter().map(|one| one.letter).collect::<String>())
-                .collect();
-            for one in whispers(&built.bytes) {
-                let text: String = one.iter().map(|one| one.letter).collect();
-                let code = text.rfind('〔').unwrap_or(text.len());
-                let words = text[..code].to_string();
-                let same = doubted.as_ref() != Some(&words) && old.contains(&words);
-                let editors = text.starts_with("编者");
-                let hides = |one: &char| HIDDEN.contains(*one);
-                let shown: Vec<_> = one.iter().filter(|one| one.sight == '见').collect();
-                if shown.iter().any(|one| hides(&one.letter)) {
-                    return Err(format!("露了：{text}"));
+                _ => {
+                    let look = VEILS[dice.under(3)];
+                    (dress(look, &some(&mut dice, HIDDEN, 3)), true)
                 }
-                let own = text.chars().filter(|one| !hides(one)).count();
-                if (same || editors) && shown.len() != own {
-                    return Err(format!("该看见的看不见：{text}"));
-                }
-            }
-            let told = lost(&built).concat();
-            if told.chars().any(|one| HIDDEN.contains(one)) {
-                return Err(format!("提醒里露了：{told}"));
-            }
-            let there = said(&built).iter().any(|one| {
-                let letters: String = one.chars().filter(|one| !"[]".contains(*one)).collect();
-                doubted == Some(letters)
             });
-            let count = told.matches("整条都写成了隐藏的").count();
-            if count != usize::from(there) {
-                return Err(format!("改写过的在不在：{there}，说了 {count} 声"));
+            let (all, hides): (Vec<_>, Vec<_>) = all.unzip();
+            mixed.push(hides.contains(&true));
+            all.concat()
+        })
+        .collect();
+    let file = thread("灯塔", &all);
+    let choice = [AsMarks, IntoText][dice.under(2)];
+    let mut book = Book::open(file.clone(), choice);
+    // 改写过的那一条里原来有藏着的字的，改成了什么。
+    let mut doubted = None;
+    if choice == AsMarks {
+        if dice.under(2) == 0 {
+            let mut body: Vec<char> = book.marks[0].body.as_ref().unwrap().chars().collect();
+            match dice.under(3) {
+                0 => drop(body.remove(dice.under(body.len()))),
+                1 => body.insert(dice.under(body.len() + 1), '改'),
+                _ => body = vec!['改'],
             }
-            let whole = doubted.as_deref().map(veiled);
-            if there && !said(&built).contains(whole.as_ref().unwrap()) {
-                return Err("改写过的没有整条藏着".into());
+            let body: String = body.into_iter().collect();
+            doubted = mixed[0].then(|| body.clone());
+            book.marks[0].body = Some(body);
+        }
+        for _ in 0..dice.under(3) {
+            book.marks[0].replies.push(Reply {
+                id: ReplyId::random(),
+                author: "作者".into(),
+                body: "编者说".into(),
+                at: AT,
+            });
+        }
+    }
+    match dice.under(4) {
+        0 => book.replace(1, "前头", "起头"),
+        1 => book.replace(1, "灯塔", ""),
+        2 => book.remove(1),
+        _ => {}
+    }
+    book.comment(0, "头一段", "编者写");
+    for options in [EDITS, SHOWN, PLAIN] {
+        let built = check(&book, options)?;
+        let old: Vec<_> = whispers(&file)
+            .iter()
+            .map(|one| one.iter().map(|one| one.letter).collect::<String>())
+            .collect();
+        for one in whispers(&built.bytes) {
+            let text: String = one.iter().map(|one| one.letter).collect();
+            let code = text.rfind('〔').unwrap_or(text.len());
+            let words = text[..code].to_string();
+            let same = doubted.as_ref() != Some(&words) && old.contains(&words);
+            let editors = text.starts_with("编者");
+            let hides = |one: &char| HIDDEN.contains(*one);
+            let shown: Vec<_> = one.iter().filter(|one| one.sight == '见').collect();
+            if shown.iter().any(|one| hides(&one.letter)) {
+                return Err(format!("露了：{text}"));
+            }
+            let own = text.chars().filter(|one| !hides(one)).count();
+            if (same || editors) && shown.len() != own {
+                return Err(format!("该看见的看不见：{text}"));
             }
         }
-        Ok(())
-    });
+        let told = lost(&built).concat();
+        if told.chars().any(|one| HIDDEN.contains(one)) {
+            return Err(format!("提醒里露了：{told}"));
+        }
+        let there = said(&built).iter().any(|one| {
+            let letters: String = one.chars().filter(|one| !"[]".contains(*one)).collect();
+            doubted == Some(letters)
+        });
+        let count = told.matches("整条都写成了隐藏的").count();
+        if count != usize::from(there) {
+            return Err(format!("改写过的在不在：{there}，说了 {count} 声"));
+        }
+        let whole = doubted.as_deref().map(veiled);
+        if there && !said(&built).contains(whole.as_ref().unwrap()) {
+            return Err("改写过的没有整条藏着".into());
+        }
+    }
+    Ok(())
+}
+
+/// 弄坏了会红的几个，更多的在 `extended` 里。
+#[test]
+fn hidden_letters_of_comments_never_show_in_random_books() {
+    rounds([0, 2], play);
 }

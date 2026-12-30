@@ -480,6 +480,38 @@ fn hidden_words_written_in_a_hidden_table_say_so_themselves() {
     }
 }
 
+/// 带隐藏的表格里，编辑在一段末尾新打的字，碰巧和他在表格外面删掉的一个字一样：不能当成那一段并了过来，
+/// 前面没有动的字照旧不写隐藏，导得出去。
+#[test]
+fn a_new_letter_like_one_struck_elsewhere_does_not_make_the_cell_a_stranger() {
+    let out = plain("头一段潮。")
+        + &table("Ghost", &[&plain("旧字船"), &plain("别的")])
+        + &plain("末段。");
+    let book = Book::open(docx(&out, &[("styles", &styles())]), AsMarks);
+    for words in ["潮", "潮议", "议潮"] {
+        let all = all_ways(&book, |desk| {
+            let now = desk.paragraphs();
+            desk.retype(now[0].id, "潮", "");
+            let at = now.iter().position(|one| one.text == "旧字船").unwrap();
+            let new = NewMark {
+                id: MarkId::random(),
+                kind: MarkKind::Suggestion,
+                position: Position {
+                    paragraph: now[at].id,
+                    start: 2,
+                    end: 3,
+                },
+                replacement: Some(words.into()),
+                body: None,
+            };
+            desk.add(vec![new], None);
+        });
+        for built in &all[2..] {
+            assert!(!look(built, "旧字").contains("vanish"), "{words}");
+        }
+    }
+}
+
 /// 只要显示的字本来就显示，另写颜色、底色时不带上“不隐藏”：条件里带隐藏的地方多写这一个，Word 导成
 /// PDF 反而没有字。
 #[test]

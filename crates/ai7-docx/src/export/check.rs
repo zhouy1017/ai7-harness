@@ -4,6 +4,7 @@
 //! 字再和导入的读法逐字对过。
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -24,10 +25,7 @@ use super::{
         Cut, End, Kind, Leaf, Leaves, NONE, Reading, Role, comment_mark, is_deletion, is_insertion,
         kept, mark_deleter, model_key,
     },
-    marks::{
-        Marks, Placed,
-        ring::{accepted, marks_of},
-    },
+    marks::{Marks, Placed, ring::marks_of},
     pair,
     plan::{At, characters},
     seen::{Backdrop, Look, Seen, Setting, Stress},
@@ -228,8 +226,8 @@ pub(super) struct Origins<'s> {
     pub chance: Vec<Vec<bool>>,
     /// 另写出来的，不是原件里的那个记号。
     pub typed: Vec<Vec<bool>>,
-    /// 第几条建议换上的每一个字，也这样记。
-    pub added: HashMap<u32, Vec<Option<usize>>>,
+    /// 第几条建议换上的每一个字，也这样记；连着是不是单凭一个字一样认的。
+    pub added: HashMap<u32, Vec<Option<(usize, bool)>>>,
 }
 
 impl Origins<'_> {
@@ -1131,6 +1129,8 @@ struct Expected<'s> {
     stream: Stream,
     /// 每个字是原件的哪一个，见 [`Origins`]。后面没有的不写。
     from: Vec<Option<usize>>,
+    /// 其中单凭一个字一样认的，见 [`Origins::chance`]。
+    chance: HashSet<usize>,
     /// 第几条建议换上的字，是第几个到第几个。
     swapped: Vec<(usize, Range<usize>)>,
     /// 作者插的、原样照抄的字，是第几个到第几个。
@@ -1145,11 +1145,14 @@ struct Expected<'s> {
 }
 
 impl<'s> Expected<'s> {
-    fn extend(&mut self, all: impl Iterator<Item = (char, Veil, Option<usize>)>) {
+    fn extend(&mut self, all: impl Iterator<Item = (char, Veil, Option<(usize, bool)>)>) {
         self.from.resize(self.stream.text.len(), None);
         for (letter, veil, from) in all {
             self.stream.letter(letter, veil, Stress::default());
-            self.from.push(from);
+            if from.is_some_and(|from| from.1) {
+                self.chance.insert(self.from.len());
+            }
+            self.from.push(from.map(|from| from.0));
         }
     }
 
@@ -1173,6 +1176,7 @@ impl<'s> Expected<'s> {
         let mut out = Self {
             stream: Stream::default(),
             from: Vec::new(),
+            chance: HashSet::new(),
             swapped: Vec::new(),
             alive: Vec::new(),
             origins,
@@ -1194,8 +1198,9 @@ impl<'s> Expected<'s> {
             let mut at = 0;
             let words = |range: Range<usize>| {
                 let letters = text[range.clone()].iter().copied().map(plain);
-                let from = &origins.letters[current];
-                let rest = range.map(|nth| (book.veils.at(current, nth), from[nth]));
+                let (from, chance) = (&origins.letters[current], &origins.chance[current]);
+                let from = |nth: usize| Some((from[nth]?, chance[nth]));
+                let rest = range.map(move |nth| (book.veils.at(current, nth), from(nth)));
                 letters
                     .zip(rest)
                     .map(|(letter, one)| (letter, one.0, one.1))
@@ -1335,7 +1340,9 @@ impl<'s> Expected<'s> {
             let text = book.paragraph(current).text.chars();
             let words = text.skip(one.start).take(one.end - one.start);
             let same = words.eq(book.base.suggestions[base as usize].quote.chars());
-            let split = splits.get(&(base as usize)).filter(|_| same);
+            // 改写过的另写一份，换上的字都在它去掉的字后面。
+            let kept = same && !anew(book, one.mark, base as usize);
+            let split = splits.get(&(base as usize)).filter(|_| kept);
             if split.is_some_and(|split| at - one.start >= *split) {
                 return range.end;
             }
@@ -1402,10 +1409,10 @@ impl<'s> Expected<'s> {
                 }
             }
         }
+        let settled = settled(book);
         for mark in book.request.marks {
             if let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which)
-                && mark.state == MarkState::Accepted
-                && let Some((current, from)) = accepted(book, mark)
+                && let Some(&(current, from)) = settled.get(&(base as usize))
             {
                 let base = base as usize;
                 let changed = anew(book, mark, base);
@@ -1498,15 +1505,19 @@ fn unwritten(found: &Stream, wanted: &Expected<'_>) -> Option<usize> {
         wanted.alive.get(nth).is_some_and(|one| one.contains(&at))
     };
     let mut bare = bare.filter(|&at| !alive(at));
-    // 一段最后的那个字是哪一段的，这一段就是哪一段；别的段来的是并过来的。
+    // 一段最后的那个字是哪一段的，这一段就是哪一段；别的段来的是并过来的。新打的字碰巧和别处一样，不能说明是哪一段。
     let mut last = (usize::MAX, None);
     bare.find(|&at| {
         let Some(from) = known(at) else { return true };
         let (here, own) = (home(found, at), home(original, from));
         if last.0 != here {
             let end = found.begins.get(here + 1).copied();
-            let mut mine = (found.begins[here]..end.unwrap_or(found.text.len())).rev();
-            last = (here, mine.find_map(known).map(|one| home(original, one)));
+            let mine = (found.begins[here]..end.unwrap_or(found.text.len())).rev();
+            let mut sure = mine.clone().filter(|at| !wanted.chance.contains(at));
+            let one = sure
+                .find_map(known)
+                .or_else(|| mine.clone().find_map(known));
+            last = (here, one.map(|one| home(original, one)));
         }
         last.1 != Some(own) || found.settings[here] != original.settings[own]
     })
@@ -2175,6 +2186,58 @@ enum Sort {
     New,
 }
 
+/// 采纳了的一条插入，那几个字现在在哪一段的第几个字起。不问写的一方：把这一段里一样的几个字都找出来，紧跟在标记
+/// 前面的、标记位置待确认时紧跟在后面的，正好只有一处才算；没有的、有两处的，说不准。
+fn taken(book: &Book<'_>, mark: &Mark) -> Option<(usize, usize)> {
+    let current = *book.index.get(&mark.paragraph)?;
+    let text = &*book.paragraph(current).text;
+    let [start, end] = [mark.start, mark.end].map(|at| characters(text, at));
+    let letters: Vec<char> = text.chars().collect();
+    let words: Vec<char> = mark.replacement.as_deref()?.chars().collect();
+    if words.is_empty() {
+        return Some((current, end));
+    }
+    let same = letters.windows(words.len()).enumerate();
+    let mut all = same.filter_map(|(from, some)| {
+        let near = from + words.len() == end || !mark.placed && from == start;
+        (near && some == words).then_some(from)
+    });
+    let one = all.next()?;
+    all.next().is_none().then_some((current, one))
+}
+
+/// 第几条修订，和它的字从第几段第几个字起。
+type Took = (usize, (usize, usize));
+
+/// 采纳了的插入各在哪里。从字多的认起：碰到已经认给别的一条的，或者和一样长的一条争同一个字的，说不准。
+fn settled(book: &Book<'_>) -> HashMap<usize, (usize, usize)> {
+    let mut all: BTreeMap<Reverse<usize>, Vec<Took>> = BTreeMap::new();
+    for mark in book.request.marks {
+        if let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which)
+            && mark.state == MarkState::Accepted
+            && let Some(at) = taken(book, mark)
+        {
+            let count = mark.replacement.iter().flat_map(|one| one.chars()).count();
+            all.entry(Reverse(count))
+                .or_default()
+                .push((base as usize, at));
+        }
+    }
+    let mut out = HashMap::new();
+    let mut held: HashSet<(usize, usize)> = HashSet::new();
+    for (Reverse(count), group) in all {
+        let letters = |at: (usize, usize)| (at.1..at.1 + count).map(move |one| (at.0, one));
+        let mut twice: HashMap<(usize, usize), usize> = HashMap::new();
+        for one in group.iter().flat_map(|one| letters(one.1)) {
+            *twice.entry(one).or_default() += 1;
+        }
+        let free = |at| letters(at).all(|one| !held.contains(&one) && twice[&one] == 1);
+        out.extend(group.iter().copied().filter(|one| free(one.1)));
+        held.extend(twice.into_keys());
+    }
+    out
+}
+
 /// 原件里的批注各圈着什么，写出来的字各是谁的。
 struct Circled {
     circles: BTreeMap<usize, Kept>,
@@ -2185,6 +2248,10 @@ struct Circled {
     places: HashMap<usize, Vec<usize>>,
     splits: Splits,
     anew: Anew,
+    /// 采纳了、说不准在哪里的建议。
+    astray: HashSet<usize>,
+    /// 作者只删字、编辑改写成换字的建议：换上的字没有一个是作者插的。
+    typed: HashSet<usize>,
 }
 
 impl Circled {
@@ -2224,9 +2291,23 @@ impl Circled {
             let changed = !circles.is_empty() && anew(book, mark, base) && open(&mark);
             changed.then(|| (base, left(&book.base.suggestions[base].replacement, now)))
         });
+        let settled = settled(book);
+        let astray = book.request.marks.iter().filter_map(|mark| {
+            let Some(Which::Suggestion(base)) = mark.imported.map(|one| one.which) else {
+                return None;
+            };
+            let base = base as usize;
+            let gone = mark.state == MarkState::Accepted && !settled.contains_key(&base);
+            gone.then_some(base)
+        });
+        let rewritten: Anew = rewritten.collect();
+        let added = |base: usize| !book.base.suggestions[base].replacement.is_empty();
+        let typed = rewritten.keys().copied().filter(|&base| !added(base));
         Self {
+            typed: typed.collect(),
+            astray: astray.collect(),
             names: names.collect(),
-            anew: rewritten.collect(),
+            anew: rewritten,
             circles,
             sorts,
             places,
@@ -2236,6 +2317,7 @@ impl Circled {
 
     fn mine(&self, kept: &Kept, at: usize) -> Option<bool> {
         match self.sorts.get(at) {
+            Some(Sort::Added(base, ..)) if self.typed.contains(base) => None,
             Some(Sort::Added(base, at, _)) => kept.has(&self.anew, *base, *at),
             _ => Some(false),
         }
@@ -2309,7 +2391,7 @@ fn insertions(
             let still = spans(book, top).all(|one| one.2);
             if let Some((from, to)) = spot(found, name)
                 && still
-                && (from..to).any(|at| circled.pending(at))
+                && (from..to).any(|at| circled.beyond(kept, at))
             {
                 let paragraph = wanted.owner(from.min(sorts.len().saturating_sub(1)));
                 return Err(book.mismatch(
@@ -2339,7 +2421,15 @@ fn insertions(
                 return Err(book.mismatch(BlockedWhy::Comments, "批注圈着的字", paragraph));
             }
         }
-        if marks.replaced.contains(&top) && !stays {
+        // 跨段的一条，有一截编辑放到了完全不相干的几个字上：整条照他放的，还留在原处的那一截不作数。
+        let away = spans(book, top).any(|(current, range, same)| {
+            let mut from = range
+                .map(|at| wanted.origins.letters[current][at])
+                .peekable();
+            let old = |one: Option<usize>| one.is_some_and(|one| (was.0..was.1).contains(&one));
+            !same && from.peek().is_some() && !from.any(old)
+        });
+        if marks.replaced.contains(&top) && (!stays || away) {
             continue;
         }
         // 只圈着插进来的字的，标记盖着的是导入时扩成的旁边那个字。
@@ -2349,10 +2439,14 @@ fn insertions(
                 .filter_map(|at| wanted.place(at))
                 .collect(),
         };
-        // 认不出还剩哪几个字的，得列着。
-        if kept.unsure(&circled.anew) && !marks.loosened.contains_key(&top) {
+        // 认不出还剩哪几个字的，采纳了、说不准在哪里的，都得列着。
+        let astray = kept.added.iter().any(|(base, all)| {
+            let mine = all.contains(&true);
+            mine && circled.astray.contains(base)
+        });
+        if (astray || kept.unsure(&circled.anew)) && !marks.loosened.contains_key(&top) {
             let paragraph = wanted.owner(was.0);
-            let detail = "改写过的建议，批注圈着哪几个字";
+            let detail = "采纳了、改写过的建议，批注圈着哪几个字";
             return Err(book.mismatch(BlockedWhy::Comments, detail, paragraph));
         }
         let known = (marks, &circled.splits);
@@ -2394,7 +2488,11 @@ fn insertions(
                 let new = |at: &usize| {
                     matches!(sorts.get(*at), None | Some(Sort::New)) && !beside.contains(at)
                 };
-                if (from..to).any(|at| other(&at) && !new(&at)) {
+                // 圈着的几笔挪开了、中间隔着别的字的，圈放宽了、也列给编辑了，才许夹在中间。
+                let loose = marks.loosened.contains_key(&top);
+                let held = circled.reach(kept).filter(|_| loose);
+                let between = |at: &usize| held.is_some_and(|(one, two)| (one..two).contains(at));
+                if (from..to).any(|at| other(&at) && !new(&at) && !between(&at)) {
                     return Err(wrong());
                 }
                 continue;
@@ -2617,9 +2715,11 @@ fn comments(
         let (least, mut latest) = wanted.bounds(held.0, Side::Start);
         let (mut earliest, most) = wanted.bounds(held.1, Side::End);
         let own = known.get(&*one.id);
-        // 列着圈不准的，隔在外面的插进来的字原来圈着也不算。
+        // 列着圈不准的，隔在外面的插进来的字原来圈着也不算；改写时新写的，本来就不在圈里。
         let apart = |at: usize| {
-            own.is_some_and(|&(all, kept, loose)| all.beyond(kept, at) || loose && all.pending(at))
+            own.is_some_and(|&(all, kept, loose)| {
+                all.pending(at) && (loose || all.mine(kept, at) != Some(true))
+            })
         };
         while earliest > least && apart(earliest - 1) {
             earliest -= 1;

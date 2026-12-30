@@ -1,7 +1,10 @@
 //! 作者的批注圈着他自己插进来、还没有采纳的字：标记上没有那几个字，照标记写会把它们漏在圈外，或者圈到旁边另一笔
 //! 上。都写好以后，照原件里圈着哪几笔的哪几个字看一遍，不对的另圈。
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 use super::{
     Known, Marks, Overlay, Placed, brackets, characters, counts,
@@ -50,7 +53,9 @@ impl Ring {
             return Some(edges.within(leaves, tok));
         }
         let Some(all) = self.added.get(&base) else {
-            return Some(false);
+            // 作者只删了字、编辑改写成换字的，换上的全是新写的。
+            let new = sight.anew.get(&base).is_some_and(|one| one[0].is_empty());
+            return (!new).then_some(false);
         };
         match at {
             Nth::Old(at) => Some(all.get(at) == Some(&true)),
@@ -855,6 +860,7 @@ impl<'a> Marks<'a> {
         }
         let mut taken: HashMap<At, (usize, Nth)> = HashMap::new();
         let mut lost = HashSet::new();
+        let claims = claims(book);
         for mark in book.request.marks {
             let Some(at) = born(mark).filter(|_| mark.state == MarkState::Accepted) else {
                 continue;
@@ -863,7 +869,7 @@ impl<'a> Marks<'a> {
             if changed {
                 anew.insert(at, words(book, mark, at));
             }
-            match accepted(book, mark) {
+            match claims.get(&at).copied() {
                 Some((current, from)) => {
                     let count = mark.replacement.iter().flat_map(|one| one.chars()).count();
                     let nth = |nth: usize| {
@@ -1145,7 +1151,7 @@ fn same(book: &Book<'_>, comment: usize) -> bool {
 }
 
 /// 采纳了的一条插入，那几个字在稿子的哪里：标记停在那几个字前面，或者紧跟在后面。认不准的没有。
-pub(in crate::export) fn accepted(book: &Book<'_>, mark: &Mark) -> Option<At> {
+fn accepted(book: &Book<'_>, mark: &Mark) -> Option<At> {
     let current = *book.index.get(&mark.paragraph)?;
     let words = mark.replacement.as_deref()?;
     let text = &*book.paragraph(current).text;
@@ -1159,6 +1165,33 @@ pub(in crate::export) fn accepted(book: &Book<'_>, mark: &Mark) -> Option<At> {
         (Some(one), Some(two)) if one != two => None,
         _ => Some((current, before.or(after)?)),
     }
+}
+
+/// 采纳了的每一条插入，那几个字在稿子的哪里。几条都停在同一处、又都说是那几个字的，字多的一条才是；一样多的说不准。
+fn claims(book: &Book<'_>) -> HashMap<usize, At> {
+    let marks = book.request.marks.iter();
+    let marks = marks.filter(|one| one.state == MarkState::Accepted);
+    let all = marks.filter_map(|mark| {
+        let count = mark.replacement.as_deref()?.chars().count();
+        Some((born(mark)?, accepted(book, mark)?, count))
+    });
+    let all: Vec<(usize, At, usize)> = all.collect();
+    let each =
+        |(paragraph, from): At, count: usize| (from..from + count).map(move |at| (paragraph, at));
+    // 每个字：说是它的几条里，最多的一条有几个字，这样的有几条。
+    let mut most: HashMap<At, (usize, usize)> = HashMap::new();
+    for &(_, from, count) in &all {
+        for at in each(from, count) {
+            let one = most.entry(at).or_default();
+            match count.cmp(&one.0) {
+                Ordering::Greater => *one = (count, 1),
+                Ordering::Equal => one.1 += 1,
+                Ordering::Less => {}
+            }
+        }
+    }
+    let sure = |one: &&(usize, At, usize)| each(one.1, one.2).all(|at| most[&at] == (one.2, 1));
+    all.iter().filter(sure).map(|one| (one.0, one.1)).collect()
 }
 
 /// 起、止的写法。

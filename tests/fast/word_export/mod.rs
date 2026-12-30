@@ -21,6 +21,7 @@ pub mod reader;
 mod refusals;
 pub mod returned;
 mod reworded;
+mod rings;
 mod round_trip;
 pub mod said;
 mod stuck;

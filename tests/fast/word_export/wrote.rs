@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ai7_docx::{
-    export::{Mark, Which},
+    export::{Built, Mark, Which},
     import::{self, own_mark},
 };
 use ai7_protocol::ops::manuscript::Part;
@@ -44,8 +44,11 @@ pub struct Wrote {
     pub added: HashMap<u32, Vec<Added>>,
     /// 收进来的第几条批注是原件里的几号。
     comments: HashMap<u32, String>,
-    /// 收进来的第几条建议去掉哪几个字。
+    /// 收进来的第几条是导入时照修订现说的：说的是谁，落在哪一段（那一段的字）。
+    notes: HashMap<u32, (String, String)>,
+    /// 收进来的第几条建议去掉哪几个字，换上哪几个字。
     pub quotes: HashMap<u32, String>,
+    pub words: HashMap<u32, String>,
     /// 圈着稿子里的字的批注，建议删掉的也算。
     pub old: BTreeSet<String>,
 }
@@ -148,11 +151,26 @@ impl Wrote {
         let ids = &preview.document().comments;
         let comments = (0..).zip(&manuscript.comments);
         let comments = comments.filter_map(|(nth, one)| Some((nth, ids[one.comment?].id.clone())));
+        let notes = (0..).zip(&manuscript.comments);
+        let notes = notes.filter(|(_, one)| one.comment.is_none());
+        let notes = notes.map(|(nth, one)| {
+            let text = manuscript.paragraphs[one.paragraph].text.clone();
+            (nth, (one.author.clone(), text))
+        });
         let mut out = Self {
             added: HashMap::new(),
+            notes: notes.collect(),
             comments: comments.collect(),
             quotes: (0..)
                 .zip(manuscript.suggestions.iter().map(|one| one.quote.clone()))
+                .collect(),
+            words: (0..)
+                .zip(
+                    manuscript
+                        .suggestions
+                        .iter()
+                        .map(|one| one.replacement.clone()),
+                )
                 .collect(),
             old,
         };
@@ -224,6 +242,14 @@ impl Wrote {
         out
     }
 
+    /// 导入时照修订现说的一句，说的是谁、落在哪一段。
+    pub fn note(&self, mark: &Mark) -> Option<&(String, String)> {
+        match mark.imported?.which {
+            Which::Comment(nth) => self.notes.get(&nth),
+            Which::Suggestion(_) => None,
+        }
+    }
+
     /// 一条批注在原件里的号。
     pub fn comment(&self, book: &Book, mark: &Mark) -> Option<&String> {
         let nth = match mark.imported.map(|one| one.which) {
@@ -236,4 +262,114 @@ impl Wrote {
         };
         self.comments.get(&nth?)
     }
+}
+
+/// 清单里说圈不准的一样：说的是原件里的哪几号批注（长得一样的分不开），说了几次，有没有说可能多圈了。
+pub type Doubt = (BTreeSet<String>, usize, bool);
+
+/// 清单里说圈的地方可能不准的，一条条对到原件里的批注上：第几段、附近的字、谁写的、说的话都要对得上。
+/// 说的是谁对不上的，编辑看了也找不到，算错。
+pub fn doubts(built: &Built, original: &[u8]) -> Result<Vec<Doubt>, String> {
+    let told = built.lost.iter().map(|one| &*one.body);
+    let told: Vec<&str> = told.filter(|one| one.contains("圈的地方可能")).collect();
+    if told.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts = unzip(original);
+    // 带样式的，字藏不藏要照样式算，引的那几个字只核都在那里、先后不乱。
+    let styled = parts.contains_key("word/styles.xml");
+    let mut wanted = Vec::new();
+    let part = parse(&parts["word/comments.xml"]);
+    for (part_name, place) in [
+        ("document", ""),
+        ("footnotes", "脚注里"),
+        ("endnotes", "尾注里"),
+    ] {
+        let Some(body) = parts.get(&format!("word/{part_name}.xml")) else {
+            continue;
+        };
+        for (nth, line) in parse(body).every("w:p").into_iter().enumerate() {
+            for start in line.every("w:commentRangeStart") {
+                let id = start.attr("w:id").unwrap();
+                let mut all = part.every("w:comment").into_iter();
+                let Some(one) = all.find(|one| one.attr("w:id") == Some(id)) else {
+                    continue;
+                };
+                let who = one.attr("w:author").unwrap_or_default();
+                let front = format!("原件{place}第 {} 段", nth + 1);
+                let rear = format!("，“{who}”写的一条批注还在，圈的地方可能");
+                // 写明了有藏着的字的，引的话里遮掉了，不比。
+                let words = one.every("w:t").into_iter().map(|one| &*one.text);
+                let words = one
+                    .every("w:vanish")
+                    .is_empty()
+                    .then(|| words.collect::<String>());
+                wanted.push((id.to_string(), front, near(line, id), rear, words));
+            }
+        }
+    }
+    let mut out: Vec<Doubt> = Vec::new();
+    for one in told {
+        let (_, quote) = one.split_once("批注：").unwrap_or_default();
+        let mine = wanted
+            .iter()
+            .filter(|(_, front, [before, after], rear, words)| {
+                // 靠颜色、字号、样式藏着的，也遮掉了。
+                let veiled = quote.contains("在原稿里是藏着的");
+                let same = words.as_ref().filter(|_| !veiled).is_none_or(|words| {
+                    let [words, quote] =
+                        [words, quote].map(|one| one.split_whitespace().collect::<String>());
+                    words == quote
+                });
+                let near = one
+                    .strip_prefix(&**front)
+                    .and_then(|one| one.split_once(&**rear));
+                let near = near.map(|one| match one.0 {
+                    "" => Some(""),
+                    near => near.strip_prefix('“')?.strip_suffix("”那里"),
+                });
+                let right = near.flatten().is_some_and(|near| {
+                    let last: String = before.chars().rev().take(12).collect();
+                    let last: String = last.chars().rev().collect();
+                    let first: String = after.chars().take(12).collect();
+                    let exact = if after.is_empty() { last } else { first };
+                    near == exact || styled && [before, after].iter().any(|all| in_order(near, all))
+                });
+                same && right
+            });
+        let mine: BTreeSet<String> = mine.map(|one| one.0.clone()).collect();
+        if mine.is_empty() {
+            return Err(format!("说不出是哪一条：{one}"));
+        }
+        let more = ["可能多了", "可能不准"].iter().any(|two| one.contains(two));
+        match out.iter_mut().find(|one| one.0 == mine) {
+            Some(one) => (one.1, one.2) = (one.1 + 1, one.2 || more),
+            None => out.push((mine, 1, more)),
+        }
+    }
+    Ok(out)
+}
+
+/// `few` 的字照先后都在 `all` 里。
+fn in_order(few: &str, all: &str) -> bool {
+    let mut all = all.chars();
+    few.chars().all(|one| all.any(|two| two == one))
+}
+
+/// 一段里批注圈起的地方前面、后面的字。
+fn near(line: &Node, id: &str) -> [String; 2] {
+    fn walk(one: &Node, id: &str, open: &mut bool, out: &mut [String; 2]) {
+        for one in &one.kids {
+            match &*one.name {
+                "w:commentRangeStart" => *open |= one.attr("w:id") == Some(id),
+                "w:del" | "w:moveFrom" | "w:txbxContent" | "mc:Fallback" => {}
+                "w:r" if !one.every("w:vanish").is_empty() => {}
+                "w:t" => out[usize::from(*open)].push_str(&one.text),
+                _ => walk(one, id, open, out),
+            }
+        }
+    }
+    let mut out = [String::new(), String::new()];
+    walk(line, id, &mut false, &mut out);
+    out
 }

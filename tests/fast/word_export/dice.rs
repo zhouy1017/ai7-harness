@@ -1,5 +1,7 @@
 //! 随机用例掷的骰子。种子固定，失败了照种子重来。
 
+use std::sync::{Condvar, Mutex};
+
 /// 固定种子的小随机数。
 pub struct Dice(u64);
 
@@ -23,22 +25,33 @@ impl Dice {
     }
 }
 
+/// 正在玩的有几局，几条用例合在一起算。
+static PLAYING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
 /// 几个种子各玩一局，错了的都说出来。
+///
+/// 每一局都要在硬盘上建书库，几条用例一起铺满所有的核反而慢两三倍，所以合起来最多同时玩核数的四分之一。
 pub fn rounds(
     seeds: impl IntoIterator<Item = u64>,
     play: impl Fn(u64) -> Result<(), String> + Sync + std::panic::RefUnwindSafe,
 ) {
     let seeds: Vec<u64> = seeds.into_iter().collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let wrong = std::sync::Mutex::new(Vec::new());
-    let count = std::thread::available_parallelism().map_or(2, |one| one.get() / 4 + 1);
+    let wrong = Mutex::new(Vec::new());
+    let cores = std::thread::available_parallelism().map_or(2, |one| one.get());
+    let most = cores / 4 + 1;
     std::thread::scope(|scope| {
-        for _ in 0..count.min(seeds.len()) {
+        for _ in 0..most.min(seeds.len()) {
             scope.spawn(|| {
                 while let Some(&seed) =
                     seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
+                    let (playing, left) = &PLAYING;
+                    let full = |playing: &mut usize| *playing >= most;
+                    *left.wait_while(playing.lock().unwrap(), full).unwrap() += 1;
                     let play = std::panic::catch_unwind(|| play(seed));
+                    *playing.lock().unwrap() -= 1;
+                    left.notify_one();
                     let why = match play {
                         Ok(Ok(())) => continue,
                         Ok(Err(why)) => why,
