@@ -612,3 +612,29 @@ fn the_deepest_allowed_nesting_fits_a_default_stack() {
         assert_eq!(found, [(Part::Body, "深处".to_string())]);
     }
 }
+
+/// 已解决写成什么样都认得：Word 的开关有几种写法，没写的不算。
+#[test]
+fn a_resolved_comment_is_known_however_the_switch_is_written() {
+    let comment = "<w:comment w:id=\"1\"><w:p w14:paraId=\"0A000001\"><w:r><w:t>问</w:t></w:r></w:p></w:comment>";
+    let body = p(&format!(
+        "<w:commentRangeStart w:id=\"1\"/>{}<w:commentRangeEnd w:id=\"1\"/>",
+        run("甲")
+    ));
+    for (value, resolved) in [
+        (" w15:done=\"1\"", true),
+        (" w15:done=\"true\"", true),
+        (" w15:done=\"on\"", true),
+        (" w15:done=\"0\"", false),
+        (" w15:done=\"false\"", false),
+        (" w15:done=\"off\"", false),
+        ("", false),
+    ] {
+        let thread = format!("<w15:commentEx w15:paraId=\"0A000001\"{value}/>");
+        let preview = read(
+            &body,
+            &[("comments", comment), ("commentsExtended", &thread)],
+        );
+        assert_eq!(preview.document().comments[0].resolved, resolved, "{value}");
+    }
+}

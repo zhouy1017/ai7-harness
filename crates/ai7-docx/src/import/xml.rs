@@ -43,6 +43,16 @@ fn copied(element: &str, attribute: &str) -> bool {
     )
 }
 
+/// 开关类属性写着的 `w:val` 是不是开。
+pub(super) fn on(value: Option<&str>) -> bool {
+    !matches!(value, Some("0" | "false" | "off" | "none"))
+}
+
+/// 开关是一个属性的，如默认样式的 `w:default`：没写这个属性就是关着，写了的和上面一样认。
+pub(super) fn switched(value: Option<&str>) -> bool {
+    value.is_some() && on(value)
+}
+
 #[derive(Debug)]
 pub(super) struct Element {
     pub name: String,
@@ -72,7 +82,7 @@ impl Element {
 
     /// 开关类属性：写了元素、没写 `w:val` 就是开。
     pub(super) fn on(&self) -> bool {
-        !matches!(self.val(), Some("0" | "false" | "off" | "none"))
+        on(self.val())
     }
 
     pub(super) fn elements(&self) -> impl Iterator<Item = &Element> {

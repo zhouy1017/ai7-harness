@@ -10,7 +10,7 @@ use std::{
 };
 
 use ai7_protocol::{
-    ids::ParagraphId,
+    ids::{MarkId, ParagraphId, ReplyId},
     ops::{
         import::RevisionChoice,
         manuscript::{Anchored, Part},
@@ -24,10 +24,11 @@ use super::{
     leaves::{End, Kind, Leaves, Reading, Role, Tok, kept, model_key},
     pair::{self, Anchors, Now, Olds},
     plan::{self, Ed, Fresh, Item, New, Old, What},
+    veil::{Veil, Veils, alike},
     xml::El,
 };
 use crate::{
-    import::Manuscript,
+    import::{Manuscript, old_reply, own_mark, own_reply},
     model::{Anchor, Document, Inline, Laid, Revised, RevisionKind, View},
 };
 
@@ -36,6 +37,8 @@ use crate::{
 pub(super) struct Original<'a> {
     pub doc: &'a Document,
     pub base: &'a Manuscript,
+    /// 见 [`Sight::said`](crate::import::Sight::said)。
+    pub said: &'a [Vec<Veil>],
     /// 每个原件段落在部件里的样子，和段落外面有没有套着插入、删除的修订。
     pub elements: &'a [(&'a El, (bool, bool))],
     /// 每个注号和图是不是作者删掉的。
@@ -59,6 +62,7 @@ pub(super) struct Unit {
 }
 
 /// 要重写的一处。
+#[derive(Clone)]
 pub(super) struct Region {
     /// 第几个单元到第几个单元。只插新段落的是空的。
     pub units: Range<usize>,
@@ -106,6 +110,8 @@ pub(super) struct Book<'a> {
     pub request: &'a Request<'a>,
     pub doc: &'a Document,
     pub base: &'a Manuscript,
+    /// 原件每条批注里的每个字藏不藏。
+    pub said: &'a [Vec<Veil>],
     pub view: View,
     /// 作者的修订是转成建议带进来的。
     pub marked: bool,
@@ -125,6 +131,12 @@ pub(super) struct Book<'a> {
     pub index: HashMap<ParagraphId, usize>,
     /// 每条标记是原件里的第几条建议或者批注，见 [`pair::originals`]。
     pub originals: Vec<Option<usize>>,
+    /// 作者的批注里，收稿时认准是从这里导出去的说明、去掉了短号的。
+    pub notes: HashSet<MarkId>,
+    /// 收回来的自己的批注该是什么号：是 `base` 里的第几条。它们收的时候都去掉了短号。
+    pub returned: HashMap<MarkId, usize>,
+    /// 原件带来的回复该是什么号：是原件里的第几条批注，收的时候去掉了短号没有。
+    pub answers: HashMap<ReplyId, (usize, bool)>,
     pub known: Anchors,
     /// 现稿每一段的锚点：第几个 UTF-16 码元以前、是全书第几个。
     pub anchors: Vec<Vec<(u32, u32)>>,
@@ -137,6 +149,12 @@ pub(super) struct Book<'a> {
     pub torn: &'a HashSet<usize>,
     /// 作者记在这些段落标记上的修订要写成普通的：留着，接受或拒绝时会把稿件里分开的两段连起来。
     pub settled: HashSet<usize>,
+    /// 作者插的段落标记里，后面本来没有段、现在跟上了新段的那些：写成普通的，退回起来和原件一样，前面的字
+    /// 不会并到新段里去、照新段的样子变得看不见。
+    pub(super) apart: HashSet<usize>,
+    /// 现稿和原件稿件里，各段的字藏不藏。
+    pub veils: Veils,
+    pub known_veils: Veils,
     /// 要另写一条的注，和现稿的哪几段是它们的注文。
     pub renewed: Vec<Renewed>,
     pub noted: HashMap<usize, usize>,
@@ -182,7 +200,9 @@ fn units_of(base: &[Laid], count: usize) -> Vec<Unit> {
 
 impl<'a> Book<'a> {
     pub(super) fn new(request: &'a Request<'a>, original: Original<'a>) -> Result<Self, Failed> {
-        let Original { doc, base, .. } = original;
+        let Original {
+            doc, base, said, ..
+        } = original;
         let laids = &base.paragraphs;
         let options = request.options;
         let marked = request.choice == RevisionChoice::AsMarks;
@@ -237,12 +257,27 @@ impl<'a> Book<'a> {
             }
         }
 
-        let originals = pair::originals(request, base, &index)?;
+        let (originals, notes) = pair::originals(request, base, &index)?;
+        let own = 0..base.comments.len();
+        let returned = own.map(|at| (own_mark(request.source, at), at)).collect();
+        let answers = base.comments.iter().flat_map(|one| &one.replies);
+        let answers = answers.flat_map(|one| {
+            let (source, at) = (request.source, one.comment);
+            [
+                (old_reply(source, at), (at, false)),
+                (own_reply(source, at), (at, true)),
+            ]
+        });
+        let answers = answers.collect();
         let mut book = Self {
             request,
             originals,
+            notes,
+            returned,
+            answers,
             doc,
             base,
+            said,
             view: if marked { View::Original } else { View::Clean },
             marked,
             track: options.show_edits,
@@ -263,6 +298,14 @@ impl<'a> Book<'a> {
             boxed: original.boxed,
             torn: original.torn,
             settled: HashSet::new(),
+            apart: HashSet::new(),
+            veils: Veils::marked(
+                request
+                    .paragraphs
+                    .iter()
+                    .map(|one| (&*one.text, &*one.anchors)),
+            ),
+            known_veils: Veils::read(&base.hidden, |at| &base.paragraphs[at].text),
             renewed: Vec::new(),
             noted: HashMap::new(),
         };
@@ -281,8 +324,18 @@ impl<'a> Book<'a> {
             self.settled = match (self.marked, self.track) {
                 (true, false) => self.settled(),
                 (true, true) => HashSet::new(),
-                (false, _) => self.followed(),
+                (false, _) => self.followed(|at| self.doc.paragraphs[at].mark.deleted.is_some()),
             };
+            if self.track {
+                let all = &self.doc.paragraphs;
+                self.apart = self.followed(|at| {
+                    let (one, two) = (&all[at], all.get(at + 1));
+                    let next = two.is_some_and(|two| {
+                        (one.part, &one.note, one.cell) == (two.part, &two.note, two.cell)
+                    });
+                    one.mark.inserted.is_some() && !next
+                });
+            }
         }
     }
 
@@ -581,11 +634,20 @@ impl<'a> Book<'a> {
         let all = self.unplaced.iter().map(|&id| id as usize);
         let all = all.filter(|&id| !self.track && !self.deleted[id]);
         all.map(|id| {
-            let text = &self.base.paragraphs[self.known.laid[id]].text;
+            let laid = self.known.laid[id];
+            let text = &self.base.paragraphs[laid].text;
             let at = plan::characters(text, self.known.at[id]);
-            let before = text.chars().skip(at.saturating_sub(12)).take(at.min(12));
-            let before: String = before.collect();
-            let after: String = text.chars().skip(at).take(12).collect();
+            // 藏着的字不摘出来。
+            let seen = |one: &(usize, char)| self.known_veils.at(laid, one.0).is_none();
+            let (before, after): (Vec<_>, Vec<_>) =
+                text.chars().enumerate().partition(|one| one.0 < at);
+            let before: Vec<_> = before.into_iter().filter(seen).collect();
+            let before: String = before[before.len().saturating_sub(12)..]
+                .iter()
+                .map(|one| one.1)
+                .collect();
+            let after = after.into_iter().filter(seen);
+            let after: String = after.take(12).map(|one| one.1).collect();
             let kind = match self.known.keys[id].starts_with("n:e") {
                 true => "尾注",
                 false => "脚注",
@@ -740,8 +802,8 @@ impl<'a> Book<'a> {
         found.map(|one| one.1)
     }
 
-    /// 作者删掉的段落标记里，原来后面没有段可连、现在可能跟上了新段的那些。
-    fn followed(&self) -> HashSet<usize> {
+    /// 要看的段落标记里，后面现在跟上了新段的那些。作者删掉的，原来后面都没有段可连。
+    fn followed(&self, wanted: impl Fn(usize) -> bool) -> HashSet<usize> {
         let mut out = HashSet::new();
         // 前面最近的没挪过的一段在哪个单元，后面跟没跟着新段。
         let mut last: Option<(usize, bool)> = None;
@@ -759,7 +821,7 @@ impl<'a> Book<'a> {
                     .iter()
                     .filter(|one| !one.laids.is_empty());
                 let marks = filled.map(|one| one.paragraphs.end - 1);
-                out.extend(marks.filter(|&at| self.doc.paragraphs[at].mark.deleted.is_some()));
+                out.extend(marks.filter(|&at| wanted(at)));
             }
             last = Some((unit, false));
         }
@@ -1132,6 +1194,7 @@ impl<'a> Book<'a> {
                             || now.text != one.text
                             || now.level != one.level
                             || !self.anchors_kept(current, laid)
+                            || !self.veils.same(current, &self.known_veils, laid, &one.text)
                             || needs.contains(&current)
                     })
                     || mine.windows(2).any(|two| two[1] != two[0] + 1)
@@ -1139,7 +1202,7 @@ impl<'a> Book<'a> {
                     || unit
                         .paragraphs
                         .clone()
-                        .any(|one| self.settled.contains(&one))
+                        .any(|one| self.settled.contains(&one) || self.apart.contains(&one))
             })
             .collect();
 
@@ -1429,6 +1492,7 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                     Kind::End(_) => Some('\0'),
                     _ => None,
                 },
+                veil: self.leaves.toks[tok as usize].veil,
                 home: 0,
             })
             .collect()
@@ -1438,9 +1502,11 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
     fn fresh(&self, current: usize, out: &mut Vec<New>) {
         let paragraph = self.book.paragraph(current);
         let mut push = |what, at| {
+            let letter = matches!(what, Fresh::Char(_));
             out.push(New {
                 what,
                 at: (current, at),
+                veil: letter.then(|| self.book.veils.at(current, at)).flatten(),
             });
         };
         let mut anchors = self.book.anchors[current].iter().peekable();
@@ -1488,6 +1554,7 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                 new.push(New {
                     what: Fresh::Moved,
                     at: (current, 0),
+                    veil: None,
                 });
                 continue;
             }
@@ -1504,6 +1571,7 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
             new.push(New {
                 what,
                 at: (current, length),
+                veil: None,
             });
         }
         // 整段搬走的，字都在新地方，不和留下的比。
@@ -1622,7 +1690,10 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                 _ => None,
             })
             .collect();
-        let agree = |one: &(&(usize, char), &(usize, char))| one.0.1 == one.1.1;
+        let agree = |one: &(&(usize, char), &(usize, char))| {
+            let (letter, veils) = (one.0.1, (old[one.0.0].veil, new[one.1.0].veil));
+            letter == one.1.1 && alike(letter, veils.0, veils.1)
+        };
         let size = before.len().min(after.len());
         let head = before.iter().zip(&after).take_while(agree).count();
         let ends = before.iter().rev().zip(after.iter().rev());
@@ -1696,6 +1767,9 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                         (_, Kind::Char(one)) => {
                             items[nth].what = What::New(one);
                             items[nth].ed = Ed::Inserted;
+                            items[nth].veil = self.leaves.toks[tok as usize].veil;
+                            items[nth].from = Some(tok);
+                            items[nth].look = self.leaves.run(tok);
                         }
                         // 里面有图或者注号：再抄一份会连字带来，写不对。
                         _ => {
@@ -1782,7 +1856,16 @@ impl<'s, 'a, 'x> Sheet<'s, 'a, 'x> {
                             | Role::RangeEnd
                     )
                 };
-                let line = (next..until).take_while(|&tok| !matches!(self.kind(tok), Kind::End(_)));
+                // 批注从这里起、后面才圈着字的，不能为了收尾把它的起点也带到新字前面去。
+                let shut = |comment: u32| {
+                    let mut all = (next..until).map(|tok| self.role(tok));
+                    all.any(|one| matches!(one, Role::CommentEnd(one) if one == comment))
+                };
+                let stops = |&tok: &u32| match self.role(tok) {
+                    Role::CommentStart(comment) => !shut(comment),
+                    _ => matches!(self.kind(tok), Kind::End(_)),
+                };
+                let line = (next..until).take_while(|tok| !stops(tok));
                 closing = line.filter(ends).last();
             }
             let apart = matches!(item.what, What::Break(_) | What::Moved(_));
