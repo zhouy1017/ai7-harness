@@ -13,9 +13,14 @@ export function RestoreOnly() {
   const { at } = useStore(packageSession(app).state).step;
   // 停下了的不会再自己打开，上面的提示会说怎么办。
   const reopening = state !== "ready" && state !== "stopped";
+  // 换上来的服务还没说准，书库也许是好的：先不说它坏了，也不叫人恢复。
+  const judged = useStore(app.operations.judged);
   return (
     <div class="ai7-sheet ai7-library">
-      {at !== "restored" && (
+      {!judged && state === "ready" && at !== "restored" && (
+        <p role="status">正在核对书库…</p>
+      )}
+      {judged && at !== "restored" && (
         <p class="ai7-attention">
           书库的总目录坏了或者不见了，现在打不开书稿。软件没有去改动它们。可以从一份整个书库的备份恢复。
         </p>

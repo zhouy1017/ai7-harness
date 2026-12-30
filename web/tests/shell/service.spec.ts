@@ -476,3 +476,87 @@ test("还有字没存上就要关窗口，先问", async ({ page }) => {
   await expect(page.locator(".ai7-bar h1")).toHaveText("桂花巷");
   expect(await page.evaluate(() => window.fake.closeAnswers)).toEqual([false]);
 });
+
+test("断开以后、接上以前交的，假服务和真的壳一样当场退回，不记也不答", async ({
+  page,
+}) => {
+  const before = await asked(page);
+  const got = await page.evaluate(async () => {
+    const { fake } = window;
+    const before = fake.calls.length;
+    const ask = async () => {
+      const body = new TextEncoder().encode(
+        JSON.stringify({
+          type: "request",
+          id: "00000000-0000-4000-8000-000000000001",
+          timeout_ms: 1000,
+          call: { mode: "read", known: null, op: { name: "system.status" } },
+        }),
+      );
+      const frame = new Uint8Array(4 + body.length);
+      new DataView(frame.buffer).setUint32(0, body.length);
+      frame.set(body, 4);
+      try {
+        await fake.send(frame);
+        return "收下了";
+      } catch (caught) {
+        const { error } = caught as {
+          error: { code: string; reason: unknown; next: string };
+        };
+        return { code: error.code, reason: error.reason, next: error.next };
+      }
+    };
+    fake.disconnect();
+    const down = await ask();
+    return { down, kept: fake.calls.length - before };
+  });
+  expect(got).toEqual({
+    down: {
+      code: "SERVICE_INTERRUPTED",
+      reason: { kind: "nothing_written" },
+      next: "reconnect",
+    },
+    kept: 0,
+  });
+  // 接上了就照常收。
+  await expect.poll(() => asked(page)).toBeGreaterThan(before);
+  await expect(status(page)).toHaveText("已保存");
+});
+
+test("接上以后那次状态没读成，隔一会儿自己再读，不用等下一次断开", async ({
+  page,
+}) => {
+  const got = () =>
+    page.evaluate(() => ({
+      judged: window.app.operations.judged.value,
+      link: window.app.link.value.state,
+      asked: window.fake.calls.filter(({ op }) => op.name === "system.status")
+        .length,
+    }));
+  const before = (await got()).asked;
+  await page.evaluate(() => {
+    const { fake } = window;
+    let left = 2;
+    fake.on("system.status", () => {
+      if (left-- <= 0) {
+        return {
+          service_version: "0.0.0",
+          library_format: 1,
+          ...fake.data,
+          operations: [],
+        };
+      }
+      throw window.failure({
+        code: "TIMED_OUT",
+        reason: { kind: "nothing_written", limit_ms: 30000 },
+      });
+    });
+    fake.disconnect();
+  });
+  await expect
+    .poll(got)
+    .toEqual({ judged: true, link: "ready", asked: before + 3 });
+  // 说准了就不再问。
+  await page.waitForTimeout(1500);
+  expect((await got()).asked).toBe(before + 3);
+});

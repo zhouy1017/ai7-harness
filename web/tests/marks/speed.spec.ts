@@ -177,38 +177,43 @@ function ratios([few, many]: [Spent[], Spent[]], what: keyof Spent) {
 // 一成是按键的要求。滚动一次花的时间短，抖得大一些。
 const MOST = { keys: 1.1, scrolling: 1.2 } as const;
 
-test("5,000 条标记时按键耗时和 100 条相差不超过一成", async ({ context }) => {
-  test.setTimeout(600_000);
-  const spent: [Spent[], Spent[]] = [[], []];
-  const kinds = ["keys", "scrolling"] as const;
-  /** 两个里小的那个：它也超了才算慢。 */
-  const least = (what: keyof Spent) =>
-    Math.min(...Object.values(ratios(spent, what)));
-  /** 两个都低出一截，才不用再量。 */
-  const clear = () =>
-    kinds.every((what) =>
-      Object.values(ratios(spent, what)).every(
-        (one) => one < MOST[what] - CLEAR,
-      ),
-    );
-  for (let pair = 0; pair < PAIRS; pair += 1) {
-    await sample(context, spent, pair);
-    for (const what of kinds) {
-      const { floor, middle } = ratios(spent, what);
-      console.log(
-        `第 ${pair + 1} 对页面后，${what} 5000 条 / 100 条：下限 ${floor.toFixed(2)}，逐轮 ${middle.toFixed(2)}`,
+// `@timing`：量耗时的，机器忙就不准。托管上挑出来，等别的跑完再一条一条跑。
+test(
+  "5,000 条标记时按键耗时和 100 条相差不超过一成",
+  { tag: "@timing" },
+  async ({ context }) => {
+    test.setTimeout(600_000);
+    const spent: [Spent[], Spent[]] = [[], []];
+    const kinds = ["keys", "scrolling"] as const;
+    /** 两个里小的那个：它也超了才算慢。 */
+    const least = (what: keyof Spent) =>
+      Math.min(...Object.values(ratios(spent, what)));
+    /** 两个都低出一截，才不用再量。 */
+    const clear = () =>
+      kinds.every((what) =>
+        Object.values(ratios(spent, what)).every(
+          (one) => one < MOST[what] - CLEAR,
+        ),
       );
+    for (let pair = 0; pair < PAIRS; pair += 1) {
+      await sample(context, spent, pair);
+      for (const what of kinds) {
+        const { floor, middle } = ratios(spent, what);
+        console.log(
+          `第 ${pair + 1} 对页面后，${what} 5000 条 / 100 条：下限 ${floor.toFixed(2)}，逐轮 ${middle.toFixed(2)}`,
+        );
+      }
+      if (clear()) break;
     }
-    if (clear()) break;
-  }
-  // 超了的时候要看得出是哪几轮、哪一边。
-  if (kinds.some((what) => least(what) >= MOST[what])) {
-    console.log(JSON.stringify(spent));
-  }
-  for (const what of kinds) {
-    expect(least(what), what).toBeLessThan(MOST[what]);
-  }
-});
+    // 超了的时候要看得出是哪几轮、哪一边。
+    if (kinds.some((what) => least(what) >= MOST[what])) {
+      console.log(JSON.stringify(spent));
+    }
+    for (const what of kinds) {
+      expect(least(what), what).toBeLessThan(MOST[what]);
+    }
+  },
+);
 
 // 不看时间，数页面做同样的事执行了多少次代码块，机器快慢不相干。只数产品和依赖库的脚本：假服务
 // 随标记条数干活，不算。

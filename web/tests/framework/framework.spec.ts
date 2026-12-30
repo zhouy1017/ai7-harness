@@ -272,7 +272,8 @@ test.describe("切走再切回", () => {
   });
 });
 
-test("按键和组字的耗时不随标记总数变", async ({ page }) => {
+// `@timing` 见 `marks/speed.spec.ts`。
+test("按键和组字的耗时不随标记总数变", { tag: "@timing" }, async ({ page }) => {
   test.setTimeout(120_000);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable");

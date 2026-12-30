@@ -563,6 +563,71 @@ test("人名填回原来的，再交没交成：不说“没有改成周安，�
   await asksAbout(page, "周安的新名字还没有存好");
 });
 
+test("正查着删掉没有就说不删了，随后没读成：不再冒出“还不知道”", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await remove(page);
+  await cutOff(
+    page,
+    "library.shelve_book",
+    () => button(page, "确认删掉").click(),
+    { landed: false },
+  );
+  await settle(page);
+  await hold(page, "library.book");
+  const reads = await count(page, "library.book");
+  await button(page, "查一下结果").click();
+  await expect.poll(() => count(page, "library.book")).toBe(reads + 1);
+  await button(page, "不删了").click();
+  await page.evaluate(() =>
+    window.fake.on("library.book", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "unreadable" },
+      });
+    }),
+  );
+  await release(page, "library.book");
+  await settle(page);
+  await expect(page.getByText("还不知道《")).toHaveCount(0);
+  await expect(title(page)).toBeEnabled();
+  expect(await count(page, "library.shelve_book")).toBe(1);
+});
+
+test("正查着删掉没有就说不删了，又回了书库，随后没读成：也不再冒出“还不知道”", async ({
+  page,
+}) => {
+  await openLibrary(page, writable);
+  await remove(page);
+  await cutOff(
+    page,
+    "library.shelve_book",
+    () => button(page, "确认删掉").click(),
+    { landed: false },
+  );
+  await settle(page);
+  await hold(page, "library.book");
+  const reads = await count(page, "library.book");
+  await button(page, "查一下结果").click();
+  await expect.poll(() => count(page, "library.book")).toBe(reads + 1);
+  await button(page, "不删了").click();
+  await button(page, "返回书库").click();
+  await expect(button(page, "《渡口》的书目")).toBeVisible();
+  await page.evaluate(() =>
+    window.fake.on("library.book", () => {
+      throw window.failure({
+        code: "STORAGE_FAILED",
+        reason: { kind: "unreadable" },
+      });
+    }),
+  );
+  await release(page, "library.book");
+  await settle(page);
+  await expect(page.getByText("还不知道《")).toHaveCount(0);
+  expect(await count(page, "library.shelve_book")).toBe(1);
+});
+
 test("查结果时没读成：还算没定，提示留着，再查才有着落", async ({ page }) => {
   await openStrict(page);
   await title(page).fill("甲");

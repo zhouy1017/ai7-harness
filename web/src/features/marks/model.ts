@@ -145,6 +145,13 @@ const SEEN_MS = 3000;
 
 const FILTER: MarkFilter = { states: ["open"], kinds: [], origins: [] };
 
+/** 还在列出来的时候那一处。 */
+const sameSpot = (one: Mark, other: Mark): boolean =>
+  one.placed === other.placed &&
+  one.position.paragraph === other.position.paragraph &&
+  one.position.start === other.position.start &&
+  one.position.end === other.position.end;
+
 export class Model {
   readonly state = new Store<State>({
     counts: undefined,
@@ -353,7 +360,7 @@ export class Model {
       name: "marks.page",
       params,
     });
-    return read!.value;
+    return { ...read!.value, version: read!.version };
   }
 
   /** 一种要法的全部标记。 */
@@ -880,9 +887,37 @@ export class Model {
     this.set({ unfolded: unfolded.set(paragraph, shown + MORE) });
   }
 
-  /** 整部稿件里符合这个要法的，批量处理前列出来用。 */
-  async everyMatching(filter: MarkFilter): Promise<Mark[]> {
-    return this.#all({ by: "matching", filter });
+  /**
+   * 整部稿件里符合这个要法的，批量处理前列出来用。各页取自同一时刻：翻页中间标记变过，会重也会漏，从头再读。
+   * 读不出来的不在里面，编号告诉 `lost`。`wanted` 说不要了（页面切走、换了一轮）就不再往下问，返回空的。
+   */
+  async everyMatching(
+    filter: MarkFilter,
+    {
+      lost,
+      wanted = () => true,
+    }: {
+      lost?: (ids: readonly string[]) => void;
+      wanted?: () => boolean;
+    } = {},
+  ): Promise<Mark[] | undefined> {
+    const which = { by: "matching", filter } as const;
+    while (wanted()) {
+      let page = await this.#ask(which, null);
+      const { version } = page;
+      const all = [...page.items];
+      const unreadable = [...page.unreadable];
+      while (page.next !== null && page.version === version) {
+        if (!wanted()) return undefined;
+        page = await this.#ask(which, page.next);
+        all.push(...page.items);
+        unreadable.push(...page.unreadable);
+      }
+      if (page.version !== version) continue;
+      lost?.(unreadable);
+      return all;
+    }
+    return undefined;
   }
 
   /** 从一份清单里找，找够 `count` 条就停。没复审的不在按段、按条件的读法里，只在它们自己那份里。 */
@@ -911,7 +946,7 @@ export class Model {
         kinds: [mark.kind],
         origins: [],
       });
-      const members = all.filter(of);
+      const members = all!.filter(of);
       if (members.length < size) {
         const rest = size - members.length;
         members.push(...(await this.#find({ by: "unreviewed" }, of, rest)));
@@ -966,7 +1001,9 @@ export class Model {
   /**
    * 处置和改动，一次写。`seen` 是编辑看着点的那几条：轮到它时再读一次，和看到的不一样了就不做。
    * `places` 是点下去时选中的，轮到它时还认得准才做，`changes` 拿到的是那时的位置。`id` 是写好的字
-   * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。做成了返回 `true`。
+   * 的号，等的时候取消了就不做。`verb` 是对 `seen` 做什么：手抖点的第二下照它认出来。`sent` 拿到这一步
+   * 的号，以后单退这一步要用；做成以前可能重交，以最后一次给的为准。`listed` 是先列出来、照着清单做的：
+   * 位置也要和列的时候一样，换了地方就不是编辑看过的那一处。做成了返回 `true`。
    */
   async change(
     changes: (places: readonly HalfPlace[]) => MarkChange[],
@@ -975,24 +1012,34 @@ export class Model {
       places = [],
       id,
       verb = "",
-    }: { places?: readonly HalfPlace[]; id?: string; verb?: string } = {},
+      listed = false,
+      sent,
+    }: {
+      places?: readonly HalfPlace[];
+      id?: string;
+      verb?: string;
+      listed?: boolean;
+      sent?: (intent: string) => void;
+    } = {},
   ): Promise<boolean> {
     const what = verb ? seen.map((one) => `${verb} ${one.id}`) : [];
     return this.#write(
       async (base, text) => {
-        if (await this.#rewritten(seen)) {
+        if (await this.#rewritten(seen, listed)) {
           this.session.say("这一条刚才在别处改过了，看一下现在的样子再决定。");
           return undefined;
         }
         const now = places.length > 0 ? this.#placesToWrite(places) : places;
         if (!now) return undefined;
+        const intent = randomId<never>();
         const params = {
           manuscript: this.#manuscript,
           base,
           text,
-          intent: randomId<never>(),
+          intent,
           changes: changes(now),
         };
+        sent?.(intent);
         return { name: "marks.change", params };
       },
       {
@@ -1060,8 +1107,8 @@ export class Model {
     return now;
   }
 
-  /** 这几条，服务里的改法、原文和处置还是不是编辑看到的那样。 */
-  async #rewritten(seen: readonly Mark[]): Promise<boolean> {
+  /** 这几条，服务里的改法、原文和处置还是不是编辑看到的那样。`listed` 连位置也比，见 `change`。 */
+  async #rewritten(seen: readonly Mark[], listed: boolean): Promise<boolean> {
     if (seen.length === 0) return false;
     // 刚拆过、并过段的，标记可能换到了旁边的段上，眼前的几段也一起问。
     const around = this.text?.visible() ?? [];
@@ -1094,7 +1141,8 @@ export class Model {
         found.kind !== one.kind ||
         found.quote !== one.quote ||
         found.replacement !== one.replacement ||
-        found.state !== one.state
+        found.state !== one.state ||
+        (listed && !sameSpot(found, one))
       );
     });
   }

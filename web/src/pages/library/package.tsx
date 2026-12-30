@@ -44,6 +44,7 @@ export function Package({
   const data = useStore(app.operations.system)?.data;
   // 只能恢复的画面里：换上来的服务说了总库还是坏的，才叫他再恢复一次。
   const broken = link.state === "ready" && judged && data === "restore_only";
+  const checking = restoreOnly && !judged;
   const leave = (): void => {
     session.leave();
     onBack?.();
@@ -59,8 +60,10 @@ export function Package({
           返回书库
         </button>
       )}
-      <h2>{restoreOnly ? "从备份恢复" : "从备份恢复或合并"}</h2>
-      {step.at === "choose" && (
+      {!(checking && step.at === "choose") && (
+        <h2>{restoreOnly ? "从备份恢复" : "从备份恢复或合并"}</h2>
+      )}
+      {step.at === "choose" && !checking && (
         <p>
           选一份备份包，先看看里面有什么、和现在差在哪里。选完以后，现在的书库还不会变。
         </p>
@@ -141,16 +144,17 @@ export function Package({
               : "等软件重新打开了再看做成了没有。"}
         </p>
       )}
-      {(step.at === "choose" ||
-        (restoreOnly && over && (step.at !== "lost" || broken))) && (
-        <button
-          type="button"
-          class="primary"
-          onClick={() => void session.choose()}
-        >
-          {restoreOnly ? "从备份恢复" : "选择备份包"}
-        </button>
-      )}
+      {!checking &&
+        (step.at === "choose" ||
+          (restoreOnly && over && (step.at !== "lost" || broken))) && (
+          <button
+            type="button"
+            class="primary"
+            onClick={() => void session.choose()}
+          >
+            {restoreOnly ? "从备份恢复" : "选择备份包"}
+          </button>
+        )}
     </>
   );
 }

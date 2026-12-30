@@ -176,6 +176,10 @@ export class FakeService implements Host {
   #onFrame: (frame: Uint8Array) => void = () => {};
   #onCloseAsked = (): void => {};
   #connections = 0;
+  /** 这个请求接下来有几次答超时，过后照常答。 */
+  readonly timeouts = new Map<Name, number>();
+  /** 服务没了，页面还没有重新接上。 */
+  protected down = false;
   #seq = 0;
 
   constructor(readonly books: FakeBook[]) {
@@ -274,8 +278,9 @@ export class FakeService implements Host {
     }
   }
 
-  /** 服务没了，马上又起一个新的。没答的，照真的壳那样答。 */
+  /** 服务没了，马上又起一个新的。没答的，照真的壳那样答；接上以前再交的，不收。 */
   disconnect(): void {
+    this.down = true;
     for (const { id, call } of this.#waiting.keys()) {
       const { error } = unanswered(call);
       this.#send({
@@ -336,6 +341,12 @@ export class FakeService implements Host {
     this.event({ kind: "operation", value: operation });
   }
 
+  /** 服务只留最近几件长操作，这一件被挤掉了：状态里再也没有它，也不通知。 */
+  evict(id: string): void {
+    const at = this.#operations.findIndex((one) => one.operation.id === id);
+    this.#operations.splice(at, 1);
+  }
+
   askToClose(): void {
     this.#onCloseAsked();
   }
@@ -346,6 +357,7 @@ export class FakeService implements Host {
   ): Promise<void> {
     this.#onFrame = onFrame;
     this.#onCloseAsked = onCloseAsked;
+    this.down = false;
     this.#connections += 1;
     this.#seq = 0;
     this.#send({
@@ -360,6 +372,8 @@ export class FakeService implements Host {
     const message = JSON.parse(
       new TextDecoder().decode(frame.subarray(HEADER_BYTES)),
     ) as ClientMessage;
+    // 和真的壳一样当场退回，确定没有转出去，见 `desktop/src/shell.rs` 的 `send`。
+    if (this.down) throw unanswered({ mode: "read" } as Call);
     if (message.type === "cancel") this.cancelled.push(message.target);
     if (message.type !== "request") return;
     this.calls.push(message.call);
@@ -405,6 +419,17 @@ export class FakeService implements Host {
 
   #done(call: Call): Outcome {
     const { name } = call.op;
+    const left = this.timeouts.get(name) ?? 0;
+    if (left > 0) {
+      this.timeouts.set(name, left - 1);
+      throw failure(
+        {
+          code: "TIMED_OUT",
+          reason: { kind: "nothing_written", limit_ms: 10000 },
+        },
+        { next: "retry", retryable: true },
+      );
+    }
     const answer = this.#answers.get(name);
     if (!answer) {
       throw failure({ code: "NOT_IMPLEMENTED", reason: { kind: "stub" } });

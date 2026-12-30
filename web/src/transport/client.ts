@@ -68,6 +68,8 @@ export class ServiceClient {
   readonly #host: Host;
   readonly #events: ClientEvents;
   readonly #waiting = new Map<RequestId, (outcome: Outcome) => void>();
+  /** 这个页面打开以后办过哪几样事。不在里头的长操作，是页面刷新以前要的。 */
+  readonly acted = new Set<string>();
   #link: Link = { state: "connecting" };
   #lastSeq: number | undefined;
 
@@ -116,6 +118,7 @@ export class ServiceClient {
   async act<Name extends ActOp["name"]>(
     op: Extract<ActOp, { name: Name }>,
   ): Promise<ActResult<Name>> {
+    this.acted.add(op.name);
     const outcome = await this.#call({ mode: "act", op }, NO_LIMIT);
     if (outcome.status !== "done" || outcome.data.name !== op.name) {
       throw toFailure("应答对不上请求");

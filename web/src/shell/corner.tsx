@@ -168,7 +168,7 @@ function Ended({ one }: { one: Shown }) {
 
 /** 结束以后要不要说一句。有人等着回话、编辑又在那一页的，由那一页去说。 */
 function said(
-  { operation, result, late }: Shown,
+  { operation, result, late, lost }: Shown,
   away: boolean,
 ): string | undefined {
   const { kind, status } = operation;
@@ -184,6 +184,10 @@ function said(
   if (end.result !== "succeeded" || !(late || away)) return undefined;
   // 有书损坏时，备份先问过编辑才写。结果还没取到的，先不说写好了。
   if (kind.name === "backup.write" && !result) return undefined;
+  // 回执还没取到的也先不说：收掉这句会把它一起收走，导入页就接不回那份回执了。再也取不到的就说。
+  if (kind.name === "import.confirm" && late && !result && !lost) {
+    return undefined;
+  }
   if (result?.name === "backup.write" && result.value.result === "damaged") {
     return "有书的文件坏了，备份还没有写。请再备份一次。";
   }

@@ -1,8 +1,9 @@
 // 会一下改好几处的，先一条条列出来，看过了才做。一次写，能一步撤销。
 
-import { useEffect, useState } from "preact/hooks";
+import { useLayoutEffect, useState } from "preact/hooks";
 import type { BundleId } from "../../generated/BundleId";
 import type { Mark } from "../../generated/Mark";
+import { useShown } from "../../shell/context";
 import { randomId } from "../../transport/id";
 import { inTable } from "./actions";
 import { Words } from "./card";
@@ -15,6 +16,8 @@ interface Plan {
   left: number;
   /** 没放进来的里头，换上去的字有原件里看不见的有几条。 */
   unseen: number;
+  /** 读不出来、所以没有列的有几条。 */
+  lost: number;
 }
 
 /** 位置认不准的、表格里的、换上去的字里有原件里看不见的，接受不了。 */
@@ -25,7 +28,11 @@ const blocked = (model: Model, mark: Mark): boolean =>
  * 接受时，接受不了的、和别的建议抢同一处的不放进来；同一组的有一条进不来，整组不进，没有列全的也一样：
  * 写进稿件的不能有编辑没看到的。拒绝不改字，全部都行。
  */
-function plan(model: Model, all: readonly Mark[], verb: Verb): Plan {
+function plan(
+  model: Model,
+  all: readonly Mark[],
+  verb: Verb,
+): Omit<Plan, "lost"> {
   if (verb === "rejected") return { take: all, left: 0, unseen: 0 };
   const out = new Set<Mark>(all.filter((one) => blocked(model, one)));
   // 读回来是按稿件顺序的：抢同一处的挨在一起。
@@ -113,25 +120,35 @@ export function Batch({
   // 做没做成都可能是列表旧了，再读一次。
   const [round, setRound] = useState(0);
   const { counts } = model.state.value;
-  useEffect(() => {
+  const shown = useShown();
+  useLayoutEffect(() => {
+    // 切走了不发请求，回来再读一遍。读回来以前，走时列的那份不给按。要赶在画出来以前停：等画完才收，
+    // 刚到的答复还会追问下一页。
+    if (!shown) return setFound(undefined);
     let gone = false;
+    let lost = 0;
     const { origins } = model.state.value.filter;
     void model
-      .everyMatching({ states: ["open"], kinds: ["suggestion"], origins })
+      .everyMatching(
+        { states: ["open"], kinds: ["suggestion"], origins },
+        { lost: (ids) => (lost = ids.length), wanted: () => !gone },
+      )
       .then(
         (all) => {
-          if (!gone) setFound(plan(model, all, verb));
+          if (all && !gone) setFound({ ...plan(model, all, verb), lost });
         },
-        (caught: unknown) => model.session.fail(caught),
+        (caught: unknown) => {
+          if (!gone) model.session.fail(caught);
+        },
       );
     return () => {
       gone = true;
     };
-  }, [model, verb, counts, round]);
+  }, [model, verb, counts, round, shown]);
   const word = verb === "accepted" ? "接受" : "拒绝";
   const run = async (take: readonly Mark[]) => {
     const changes = () => decisions(take, verb);
-    const done = await model.change(changes, take, { verb });
+    const done = await model.change(changes, take, { verb, listed: true });
     if (done) onDone();
     else setRound(round + 1);
   };
@@ -149,6 +166,8 @@ export function Batch({
               `另有 ${found.left} 条不在里面：位置认不准、在表格里、和别的建议改同一处，或者同一组的没有列全，请一条条看。`}
             {found.unseen > 0 &&
               `其中 ${found.unseen} 条换上去的字里有原件里看不见的，要单独看。`}
+            {found.lost > 0 &&
+              `还有 ${found.lost} 条读不出来，不在里面，这次不处置。`}
           </p>
           <Lines model={model} marks={found.take} />
           <button

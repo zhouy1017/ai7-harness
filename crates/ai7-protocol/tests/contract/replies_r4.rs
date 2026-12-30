@@ -157,6 +157,7 @@ fn previews() -> Vec<(&'static str, TaskPreview)> {
         others: vec![],
         missing: vec![],
         unknown: vec![],
+        restored: None,
         review: None,
         sending: sending(sent),
         search: None,

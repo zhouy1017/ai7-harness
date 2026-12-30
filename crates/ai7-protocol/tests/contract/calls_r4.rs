@@ -1753,6 +1753,7 @@ pub fn calls() -> Vec<(&'static str, Call)> {
             request,
             routes: vec![],
             resend: vec![],
+            saw_restored: None,
         };
         (name, WriteOp::StartTask(start))
     });

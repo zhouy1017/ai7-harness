@@ -1771,7 +1771,8 @@
       "model_tier": "T1_FLAGSHIP",
       "depends_on": [
         "T-216",
-        "T-226"
+        "T-226",
+        "T-230"
       ],
       "allowed_write_paths": [
         "crates/ai7-docx/src/export/**",
@@ -1780,6 +1781,7 @@
         "crates/ai7-docx/src/model/mod.rs",
         "crates/ai7-service/src/import.rs",
         "crates/ai7-service/src/export.rs",
+        "crates/ai7-manuscript/src/exports.rs",
         "tests/fast/word_export/**",
         "tests/fast/word_import/**",
         "tests/extended/word_export/**",
@@ -2088,7 +2090,7 @@
         "docs/0.9/verification.md#§性能验收",
         "docs/0.9/trials/r2-long-manuscript.md#§欠着的"
       ],
-      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: && pnpm --dir web exec playwright test --project=chromium tests/scenarios tests/library && bash scripts/check_deps.sh",
+      "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast r2:: -- restore:: versions:: backup:: returned_calc:: word_export:: && cargo test --locked -p ai7-manuscript -p ai7-store && pnpm --dir web exec playwright test --project=chromium tests/scenarios tests/library && bash scripts/check_deps.sh",
       "card_path": "tasks/cards/T-209.md",
       "status": "pending"
     },
@@ -3068,13 +3070,14 @@
       "read_only_refs": [
         "docs/0.9/ui-template.md",
         "docs/0.9/adr/0026-interface-organization-and-kept-alive-pages.md",
-        "docs/0.9/srs/functions-a.md#FR-REV-055,FR-REV-058",
+        "docs/0.9/srs/functions-a.md#FR-REV-051,FR-REV-055,FR-REV-058,FR-TSK-003",
+        "docs/0.9/adr/0006-new-store-with-separate-read-and-write-paths.md#@12",
         "docs/0.9/srs/functions-b.md#FR-DOC-051",
         "docs/0.9/verification.md#§从样稿提取的回归规则"
       ],
       "acceptance_cmd": "pnpm --dir web exec tsc --noEmit && pnpm --dir web build && pnpm --dir web exec playwright test --project=chromium tests/review tests/tasks tests/documents tests/knowledge tests/settings tests/shell tests/keepalive",
       "card_path": "tasks/cards/T-434.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-435",
