@@ -96,6 +96,12 @@ jobs:
         if: startsWith(matrix.part, '网页')
         run: pnpm --dir web exec playwright test --project=chromium --grep-invert '@timing' --shard=${{ matrix.part == '网页一' && '1/2' || '2/2' }}
 
+      # 红了只有一句“等不到”，说不清是慢还是没做成。用例里都是自拟的字，当时页面上写着什么打出来看。
+      # 要赶在下面那一步以前：它一跑，这些就清掉了。
+      - name: 红了的，当时页面上是什么
+        if: failure() && startsWith(matrix.part, '网页')
+        run: find .runtime/ci/playwright -name error-context.md | head -5 | while read -r one; do head -c 20000 "$one"; echo; done
+
       # 量耗时的要机器空着才准：等这台别的跑完，再一条一条跑。上面红了也照跑。
       - name: 一层：前端计时
         if: matrix.part == '网页一' && !cancelled()
