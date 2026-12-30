@@ -284,6 +284,8 @@ test("简报写下了没回话，改回原来的：算没存，存得回去", as
     .poll(async () => (await briefNow(page)).genre ?? null)
     .toBeNull();
   await expect(genre(page)).toHaveValue("");
+  // 那边写下了，回话还在路上的时候页面照规矩先问：等它自己说存好了再关。
+  await expect(page.getByText("简报存好了。")).toBeVisible();
   await closes(page);
 });
 
