@@ -1794,7 +1794,7 @@
       ],
       "acceptance_cmd": "cargo test --locked -p ai7-tests --test fast word_export:: && cargo test --locked -p ai7-tests --test fast word_import:: && cargo test --locked -p ai7-tests --test fast r2:: && cargo test --locked -p ai7-tests --test fast returned_calc:: && cargo test --locked -p ai7-docx && cargo run --locked -p ai7-docx --example word_wps -- self-test",
       "card_path": "tasks/cards/T-229.md",
-      "status": "in_progress"
+      "status": "done"
     },
     {
       "id": "T-230",
