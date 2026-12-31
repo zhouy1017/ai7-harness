@@ -1,4 +1,4 @@
-你是任务 {{TASK_ID}} 的执行者。先读 [AGENTS.md](../../AGENTS.md) 和[共享交接](../MEMORY.md)。核对派单所属轮次、基线、`task/{{TASK_ID}}` 分支和 `AI7_TASK_ID={{TASK_ID}}`。授权尚未生效、已到暂停点或现场与派单不符时，保留现场，报主指挥。
+你是任务 {{TASK_ID}} 的执行者。先读[必读](../must-read.md)、[AGENTS.md](../../AGENTS.md) 和[共享交接](../MEMORY.md)。核对派单所属轮次、基线、`task/{{TASK_ID}}` 分支和 `AI7_TASK_ID={{TASK_ID}}`。授权尚未生效、已到暂停点或现场与派单不符时，保留现场，报主指挥。
 
 1. 读 `tasks/cards/{{TASK_ID}}.md` 和 `python scripts/show_refs.py {{TASK_ID}}` 打印的条目。按需查看白名单目录里的现有代码和直接调用的公开接口。
 2. 只改卡上“写权限白名单”里的路径。需要越出时停止编码，按 `AGENTS.md` 输出 `CONTRACT_CHANGE_REQUEST {{TASK_ID}}` 后结束。
