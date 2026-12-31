@@ -386,14 +386,8 @@ fn a_circle_around_new_words_keeps_to_the_insertions_it_was_about() {
             let now = desk.book(&book, None);
             while desk.undo() {}
             desk.close();
-            // 先采纳“于”、退回“灯散”，再并段，标记的位置待确认、它那一段又并走了：六格里哪几格说不准，写死在这里。
-            // 说不准的退成一个点，或者还圈对了；哪一格是哪样，变了就要看一眼。
-            let doubted = match (settled, about, joint) {
-                (1, [true, _], Some((0, _))) => Some(""),
-                (1, [true, false], Some((1, Half::Rear))) => Some(""),
-                (1, [true, true], Some((1, Half::Rear))) => Some("于"),
-                _ => None,
-            };
+            // 先采纳“于”、退回“灯散”，再并段，标记的位置待确认、它那一段又并走了：采纳了的字照字认得出来（那一段
+            // 并走了，就到别的段的新字里找），六格都圈得准，一格也不用列。原来有四格说不准、写死成退成一个点再列一条。
             for options in [SHOWN, PLAIN] {
                 let name = format!("{about:?} {settled} {joint:?} {}", options.show_edits);
                 let built = check(&now, options).unwrap_or_else(|why| panic!("{name}：{why}"));
@@ -402,12 +396,6 @@ fn a_circle_around_new_words_keeps_to_the_insertions_it_was_about() {
                 let left = (0..2).filter(|&nth| about[nth] && [0, nth + 1].contains(&settled));
                 let left: Vec<&str> = left.map(|nth| texts[nth]).collect();
                 assert!(built.left_out.is_empty(), "{name}");
-                if let Some(wanted) = doubted {
-                    assert_eq!(words.concat(), wanted, "{name}");
-                    assert_eq!(built.lost.len(), 1, "{name}");
-                    assert!(built.lost[0].body.contains("批0"), "{name}");
-                    continue;
-                }
                 assert_eq!(words, left, "{name}");
                 assert!(built.lost.is_empty(), "{name} {:?}", built.lost);
                 if settled > 0 {
@@ -897,7 +885,41 @@ fn a_mark_that_wandered_off_does_not_drop_the_inserted_words() {
     }
 }
 
-/// 换上的字在原件里分写在两处，中间的字删掉了，圈从中间起：另写时两处写到了一起，没圈着的那几个字不圈进来，列一条。
+/// 只停在两个字中间的一条批注：这一段从末尾拆开，原来的段号留给了后面的空段，字去了新段。批注跟着那两个字走，
+/// 不留在空段里。（随机稿改写往返第 71 局：原来它留在了空段里。）
+#[test]
+fn a_comment_standing_between_two_letters_goes_with_them() {
+    let point = start(0) + &end(0) + &cite(0);
+    let body = plain("首段。") + &para(&(run("是") + &point + &run("船"))) + &plain("末段。");
+    for choice in [IntoText, AsMarks] {
+        let book = Book::open(with(&body, 1), choice);
+        let library = stock(&book);
+        let desk = library.desk();
+        let paragraph = desk.paragraphs()[1].id;
+        let split = EditChange::Split {
+            paragraph,
+            at: 2,
+            new: ParagraphId::random(),
+            kept: Half::Rear,
+            before_anchors: false,
+        };
+        desk.edit(vec![split]).unwrap();
+        let now = desk.book(&book, None);
+        desk.close();
+        let texts: Vec<&str> = now.paragraphs.iter().map(|one| &*one.text).collect();
+        assert_eq!(texts, ["首段。", "是船", "", "末段。"]);
+        assert_eq!(now.paragraphs[2].id, paragraph, "原来的段号该在空段上");
+        for options in [SHOWN, PLAIN] {
+            let built = check(&now, options).unwrap();
+            let lines = laid(&built.bytes, View::Accept);
+            assert_eq!(lines[1], "是‹00›^0船", "{choice:?} {lines:?}");
+            assert_eq!(built.lost, [], "{choice:?}");
+        }
+    }
+}
+
+/// 换上的字在原件里分写在两处，中间的字删掉了，圈从中间起：另写时两处写到了一起。圈着的那个删掉的字还在稿子里，
+/// 照样圈着；没圈着的“灯”给夹了进来，列一条说可能多了。
 #[test]
 fn words_written_in_two_places_are_not_all_circled() {
     let (s, shut) = (start(0), end(0) + &cite(0));
@@ -915,8 +937,13 @@ fn words_written_in_two_places_are_not_all_circled() {
     desk.close();
     for options in [SHOWN, PLAIN] {
         let built = check(&book, options).unwrap();
-        assert_eq!(circle_of(&built, "批0"), "散后");
+        assert_eq!(circle_of(&built, "批0"), "灯散后");
         assert_eq!(built.lost.len(), 1, "{:?}", built.lost);
+        assert!(
+            built.lost[0].body.contains("可能多了几个字"),
+            "{:?}",
+            built.lost
+        );
     }
 }
 
@@ -1444,9 +1471,9 @@ fn a_circle_around_two_insertions_moved_apart_does_not_block_the_book() {
         para(&(added(92, "丁戊") + &end(0) + &cite(0))),
         plain("末段。"),
     ];
-    // 两段没有并，圈缩到前一笔；前一段末尾改过字、又并了的，一直圈到后一笔。都得说清是少了还是多了。
+    // 两笔都认得出，就都圈着：中间隔着的别的字也圈了进去，要说可能多了。前一段末尾改过字、又并了的也一样。
     let ways = [
-        (false, "丙", "可能少了几个字"),
+        (false, "丙甲乙。丁戊", "可能多了几个字"),
         (true, "丙甲乙们丁戊", "可能多了几个字"),
     ];
     for (merged, circle, why) in ways {

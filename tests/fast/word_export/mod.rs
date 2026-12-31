@@ -25,6 +25,8 @@ mod rings;
 mod round_trip;
 pub mod said;
 mod stuck;
+pub mod sweep;
+mod swept;
 mod tables;
 mod thrice;
 mod toggle;

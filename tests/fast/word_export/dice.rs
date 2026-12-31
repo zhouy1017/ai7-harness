@@ -35,7 +35,12 @@ pub fn rounds(
     seeds: impl IntoIterator<Item = u64>,
     play: impl Fn(u64) -> Result<(), String> + Sync + std::panic::RefUnwindSafe,
 ) {
-    let seeds: Vec<u64> = seeds.into_iter().collect();
+    let mut seeds: Vec<u64> = seeds.into_iter().collect();
+    // 排查时只想重玩其中几局：把 `AI7_SEEDS` 设成用逗号隔开的种子。平时不设，一局不少。
+    if let Ok(only) = std::env::var("AI7_SEEDS") {
+        let only: Vec<u64> = only.split(',').filter_map(|one| one.parse().ok()).collect();
+        seeds.retain(|seed| only.contains(seed));
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let wrong = Mutex::new(Vec::new());
     let cores = std::thread::available_parallelism().map_or(2, |one| one.get());

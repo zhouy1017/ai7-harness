@@ -206,7 +206,17 @@ fn doubted(built: &Built, hidden: &str) -> usize {
         all.map(|one| one.letter).collect::<String>()
     });
     let texts: Vec<_> = texts.collect();
-    for one in lost(built) {
+    // 圈着两段、段又换过先后的一条，中间夹进了别的字，另有一句“圈的地方可能多了”：那是圈的事，不是藏字的事，
+    // 这里不数它，也不许它带出藏着的字。
+    let ranged = |one: &&str| one.contains("圈的地方可能");
+    for one in lost(built).into_iter().filter(ranged) {
+        assert!(!one.chars().any(|one| hidden.contains(one)), "{one}");
+    }
+    let all: Vec<&str> = (lost(built).into_iter())
+        .filter(|one| !ranged(one))
+        .collect();
+    let count = all.len();
+    for one in all {
         let (_, code) = one.split_once("末尾的短号是").expect(one);
         let code = code.split_once('，').unwrap().0;
         assert_eq!(
@@ -217,7 +227,7 @@ fn doubted(built: &Built, hidden: &str) -> usize {
         assert!(one.contains("整条都写成了隐藏的"), "{one}");
         assert!(!one.chars().any(|one| hidden.contains(one)), "{one}");
     }
-    built.lost.len()
+    count
 }
 
 /// 编辑改过的作者批注另写一条：原件那一条里有藏着的字，分不清哪几个还该藏，整条藏着，说一声。没改过的回复照原件。

@@ -24,6 +24,9 @@ mod rings;
 #[path = "../../fast/word_export/said.rs"]
 #[allow(dead_code)]
 mod said;
+#[path = "../../fast/word_export/sweep.rs"]
+#[allow(dead_code)]
+mod sweep;
 #[path = "../../fast/word_export/veils.rs"]
 #[allow(dead_code)]
 mod veils;
@@ -314,4 +317,74 @@ fn four_hundred_books_go_out_and_come_back_three_times() {
     dice::rounds((0..400).chain([531]), |seed| {
         returned::play(seed, returned::Lean::None)
     });
+}
+
+/// 小稿穷举每一组实际走了几例、收回再导了几例次、各为什么跳过了几例。数写死：筛出零例、悄悄少走了，都要红。
+const SWEPT: [&str; 38] = [
+    "A 并正文：走 251，再导 502，跳过 没有这个字或这一笔×53",
+    "A 转标记：走 364，再导 728，跳过 没有这个字或这一笔×125",
+    "B 并正文：走 111，再导 222，跳过 没有这个字或这一笔×193",
+    "B 转标记：走 191，再导 382，跳过 没有这个字或这一笔×298",
+    "C 并正文：走 188，再导 376，跳过 没有这个字或这一笔×116",
+    "C 转标记：走 289，再导 578，跳过 没有这个字或这一笔×200",
+    "D 并正文：走 161，再导 322，跳过 没有这个字或这一笔×143",
+    "D 转标记：走 253，再导 506，跳过 没有这个字或这一笔×236",
+    "E 并正文：走 251，再导 502，跳过 没有这个字或这一笔×53",
+    "E 转标记：走 364，再导 728，跳过 没有这个字或这一笔×125",
+    "F 并正文：走 251，再导 502，跳过 没有这个字或这一笔×53",
+    "F 转标记：走 364，再导 728，跳过 没有这个字或这一笔×125",
+    "G 并正文：走 252，再导 504，跳过 没有这个字或这一笔×52",
+    "G 转标记：走 329，再导 658，跳过 没有这个字或这一笔×160",
+    "H 并正文：走 251，再导 502，跳过 没有这个字或这一笔×53",
+    "H 转标记：走 251，再导 502，跳过 没有这个字或这一笔×238",
+    "I 并正文：走 111，再导 222，跳过 没有这个字或这一笔×193",
+    "I 转标记：走 282，再导 564，跳过 建议的位置待确认×4、没有这个字或这一笔×203",
+    "J 并正文：走 111，再导 222，跳过 没有这个字或这一笔×193",
+    "J 转标记：走 250，再导 500，跳过 没有这个字或这一笔×239",
+    "K 并正文：走 111，再导 222，跳过 没有这个字或这一笔×196",
+    "K 转标记：走 278，再导 556，跳过 没有这个字或这一笔×349",
+    "L 并正文：走 111，再导 222，跳过 没有这个字或这一笔×197",
+    "L 转标记：走 311，再导 622，跳过 没有这个字或这一笔×366",
+    "M 并正文：走 265，再导 530，跳过 没有这个字或这一笔×39",
+    "M 转标记：走 265，再导 530，跳过 没有这个字或这一笔×224",
+    "N 并正文：走 265，再导 530，跳过 没有这个字或这一笔×39",
+    "N 转标记：走 378，再导 756，跳过 没有这个字或这一笔×111",
+    "O 并正文：走 258，再导 516，跳过 没有这个字或这一笔×46",
+    "O 转标记：走 258，再导 516，跳过 没有这个字或这一笔×231",
+    "P 并正文：走 2，再导 4，跳过 服务说只读×287、没有这个字或这一笔×15",
+    "P 转标记：走 6，再导 12，跳过 服务说只读×432、没有这个字或这一笔×51",
+    "Q 并正文：走 222，再导 444，跳过 服务不让：NoSuchParagraph×1、没有这个字或这一笔×81",
+    "Q 转标记：走 329，再导 658，跳过 服务不让：NoSuchParagraph×1、没有这个字或这一笔×159",
+    "R 并正文：走 7，再导 0，跳过 没有这个字或这一笔×3",
+    "R 转标记：走 7，再导 0，跳过 没有这个字或这一笔×3",
+    "S 并正文：走 251，再导 502，跳过 没有这个字或这一笔×53",
+    "S 转标记：走 251，再导 502，跳过 没有这个字或这一笔×238",
+];
+
+/// 小稿穷举：十九种小稿，一步和两步连着改的改法全走，两种收法、两种带批注的导出，每条批注都核，都收回再导一遍。
+/// 只想走其中一种时，把 `AI7_SWEEP` 设成它名字开头的那个字母（这时不核例数）。
+#[test]
+fn every_small_edit_keeps_every_circle() {
+    let only = std::env::var("AI7_SWEEP").unwrap_or_default();
+    let all: Vec<_> = sweep::shapes()
+        .into_iter()
+        .filter(|one| one.name.starts_with(&only))
+        .collect();
+    let found = std::sync::Mutex::new((sweep::Swept::default(), Vec::new()));
+    let started = Instant::now();
+    dice::rounds(0..all.len() as u64 * 2, |seed| {
+        let choice = [RevisionChoice::AsMarks, RevisionChoice::IntoText][seed as usize % 2];
+        let shape = &all[seed as usize / 2];
+        let one = sweep::all_of(shape, choice, true);
+        let mut found = found.lock().unwrap();
+        found.1.push(sweep::tally(shape.name, choice, &one));
+        found.0.add(one);
+        Ok(())
+    });
+    println!("小稿穷举用了 {:?}", started.elapsed());
+    let (found, counts) = found.into_inner().unwrap();
+    match only.is_empty() {
+        true => sweep::settle_with(found, counts, &SWEPT),
+        false => sweep::settle(found),
+    }
 }

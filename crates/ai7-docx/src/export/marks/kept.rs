@@ -1,5 +1,7 @@
 //! 编辑改写过作者的一条建议，换上的字里哪几个还是原来的：批注只圈着其中一部分的，照它圈。
 
+use std::collections::HashMap;
+
 /// 两串字对到一起要看的格子最多这么多，再长的不认。
 const MOST: usize = 4_000_000;
 
@@ -22,6 +24,9 @@ impl Fate {
 
 /// `old` 改成了 `new`：留下来的字最多的每一种对法里，`new` 的每个字各可能是什么。`circled` 是 `old` 的每个字圈着
 /// 没有。太长的没有。
+///
+/// 光照先后不变来对，名单调换先后（“张三、李四”改成“李四、张三”）以后挪了地方的字会当成新写的：两边都只出现一次的
+/// 字不照先后，直接认。
 pub(super) fn fates(old: &[char], new: &[char], circled: &[bool]) -> Option<Vec<Fate>> {
     let width = new.len() + 1;
     let size = (old.len() + 1) * width;
@@ -50,7 +55,30 @@ pub(super) fn fates(old: &[char], new: &[char], circled: &[bool]) -> Option<Vec<
         }
     }
     let most = after[0];
+    // 调换了先后的：一个字两边都只有一个，就是它，排到哪里去了都认得。
+    let count = |all: &[char]| {
+        let mut out: HashMap<char, (usize, usize)> = HashMap::new();
+        for (at, one) in all.iter().enumerate() {
+            let one = out.entry(*one).or_default();
+            *one = (one.0 + 1, at);
+        }
+        out
+    };
+    let (was, now) = (count(old), count(new));
+    let moved = |two: usize| {
+        let once = |all: &HashMap<char, (usize, usize)>| {
+            all.get(&new[two]).copied().filter(|one| one.0 == 1)
+        };
+        once(&now).and(once(&was)).map(|one| one.1)
+    };
     let each = (0..new.len()).map(|two| {
+        if let Some(one) = moved(two) {
+            return Fate {
+                mine: circled[one],
+                other: !circled[one],
+                fresh: false,
+            };
+        }
         let mut fate = Fate::default();
         for one in 0..=old.len() {
             let at = one * width + two;
@@ -84,7 +112,9 @@ mod tests {
             ("aB", "bab", "*-+"),
             ("aB", "abb", "-??"),
             ("Bb", "b", "?"),
-            ("aB", "ba", "?-"),
+            ("aB", "ba", "+-"),
+            ("abCd", "cabd", "+---"),
+            ("aBab", "bbaa", "??--"),
             ("aB", "cd", "**"),
             ("abC", "", ""),
         ] {

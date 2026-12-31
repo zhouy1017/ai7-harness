@@ -6,7 +6,7 @@ use ai7_protocol::{
     ids::ImportId,
     ops::import::{
         HiddenWhy, ImportChange, ImportChapter, ImportHow, ImportIssue, ImportIssueKind,
-        ImportItem, ImportParagraph, ImportPreview, ImportText, ImportWhat,
+        ImportItem, ImportParagraph, ImportPreview, ImportText, ImportWhat, UnreadSources,
     },
 };
 use ai7_text::utf16_len;
@@ -43,6 +43,8 @@ pub struct Preview {
     levels: Vec<u32>,
     openers: BTreeMap<usize, Opener>,
     pub(super) own: Vec<Own>,
+    /// 查批注是不是从本机导出去的时候，读不出来的导出记录。跟着这一份预览，不写进库。
+    unread: Option<UnreadSources>,
     sight: Sight,
 }
 
@@ -108,6 +110,7 @@ impl Preview {
             file_name: file_name.to_string(),
             converted,
             own: vec![Own::default(); document.comments.len()],
+            unread: None,
             levels: body.iter().map(|laid| laid.level).collect(),
             document,
             loaded_hints: hints,
@@ -244,8 +247,13 @@ impl Preview {
             own_comments: self.own.iter().filter(|own| own.ours).count() as u32,
             issues: self.issues().len() as u32,
             items: self.items(),
-            unread_sources: None,
+            unread_sources: self.unread.clone(),
         }
+    }
+
+    /// 记下读不出来的导出记录：以后每次给预览都带着，调了章节重算也在。都读得出的给空。
+    pub fn note_unread(&mut self, unread: Option<UnreadSources>) {
+        self.unread = unread;
     }
 
     fn chapter_title(&self, at: usize, opener: &Opener) -> String {

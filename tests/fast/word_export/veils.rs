@@ -132,9 +132,16 @@ pub fn in_turn(wrote: &LazyCell<Wrote, impl FnOnce() -> Wrote>, marks: &mut [&Ma
 }
 
 /// 该读出来的：现在的稿子，带建议的连建议一起用上。几条建议挤在一处、先后说不准的没有。
-fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<(char, char)>>> {
+/// 每一段的每个字：是什么字、看得见还是怎么藏着。
+pub type Lines = Vec<Vec<(char, char)>>;
+/// 一条建议换上的字写在第几行的第几个到第几个。
+pub type Spans = Vec<(MarkId, usize, std::ops::Range<usize>)>;
+
+/// 同 [`wanted`]，连每条建议换上的字落在哪里。
+pub fn wanted_with(book: &Book, options: ExportOptions, built: &Built) -> Option<(Lines, Spans)> {
     let left: Vec<MarkId> = built.left_out.iter().map(|one| one.0).collect();
     let mut out = Vec::new();
+    let mut spans: Spans = Vec::new();
     let part = |one: &Part| match one {
         Part::Body => 0,
         Part::Footnote => 1,
@@ -171,19 +178,25 @@ fn wanted(book: &Book, options: ExportOptions, built: &Built) -> Option<Vec<Vec<
             let first = old.get(start).map_or('见', |one| one.1);
             let hidden = book.veiled.get(&mark.id).into_iter().flatten();
             let words = mark.replacement.as_deref().unwrap().chars().zip(0..);
+            let from = line.len();
             line.extend(words.map(|(letter, at)| {
                 let mut hidden = hidden.clone();
                 let own = hidden.find(|one| one.0 <= at && at < one.1);
                 let own = own.map_or('见', |one| sight(one.2));
                 (letter, if author { own } else { first })
             }));
+            spans.push((mark.id, out.len(), from..line.len()));
             at = end;
         }
         line.extend(&old[at..]);
         out.push(line);
     }
+    // 没有字的段不算一行，后面的行号往前挪。
+    for one in &mut spans {
+        one.1 -= out[..one.1].iter().filter(|line| line.is_empty()).count();
+    }
     out.retain(|one| !one.is_empty());
-    Some(out)
+    Some((out, spans))
 }
 
 fn show(all: &[Vec<(char, char)>]) -> String {
@@ -587,13 +600,15 @@ pub fn listed_right(book: &Book, options: ExportOptions, built: &Built) -> Resul
     Ok(())
 }
 
-/// 同一位作者在同一处插了两笔一样的字，藏得不一样，收进来的两条说不出谁先谁后。这时和算出来的不一样的
-/// 那几段，要和原件接受以后的一字不差，藏法也不差。
-fn twins_as_written(
+/// 同一位作者在同一处插了两笔一样的字，藏得不一样，收进来的两条说不出谁先谁后。这时只许这两笔对调：
+/// 和算出来的不一样的那一行，把同一行、同一处的这两笔的藏法换过来就一字不差，而且和原件接受以后的同一段
+/// 一模一样：照第几行对，段数对不上的不认，别的段长得一样也不能替它作证。别的行、同一行里别的字，照旧逐字比。
+pub fn twins_as_written(
     book: &Book,
+    options: ExportOptions,
     found: &[Vec<(char, char)>],
     wanted: &[Vec<(char, char)>],
-    flat: impl Fn(Vec<Vec<(char, char)>>) -> Vec<Vec<(char, char)>>,
+    spans: &Spans,
 ) -> bool {
     let twins = |one: &Mark, two: &Mark| {
         let key = |one: &Mark| (one.paragraph, one.start, one.end, one.replacement.clone());
@@ -601,22 +616,93 @@ fn twins_as_written(
             MarkSource::Author { name } => Some(name.clone()),
             _ => None,
         };
-        one.id != two.id
+        one.id < two.id
             && key(one) == key(two)
             && author(one).is_some()
             && author(one) == author(two)
             && book.veiled.get(&one.id) != book.veiled.get(&two.id)
     };
-    let mut all = book.marks.iter();
-    if found.len() != wanted.len() || !all.any(|one| book.marks.iter().any(|two| twins(one, two))) {
+    let place = |mark: &Mark| spans.iter().find(|one| one.0 == mark.id);
+    // 每一对落在第几行的哪两截，头一笔是原件的第几条建议。
+    let mut pairs = Vec::new();
+    for one in &book.marks {
+        for two in book.marks.iter().filter(|two| twins(one, two)) {
+            if let (Some(first), Some(second)) = (place(one), place(two))
+                && first.1 == second.1
+                && first.2.len() == second.2.len()
+            {
+                let which = one.imported.map(|one| one.which);
+                pairs.push((first.1, first.2.clone(), second.2.clone(), which));
+            }
+        }
+    }
+    if found.len() != wanted.len() || pairs.is_empty() {
         return false;
     }
-    let original = dressed(&book.original, View::Accept).into_iter();
-    let original = original.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
-    let original = flat(original.collect());
+    // 那一处在原件里是哪一段：把原件原样收一遍，看同一条建议落在第几行；原件接受以后字和那一行一样的几段里，
+    // 照先后是第几个就是第几个。作者动过段落标记的，两边段数不一样，所以不照行号对。
+    let original = looks(&book.original);
+    let pristine = Book::open(book.original.clone(), book.choice);
+    let home = pristine.build(options).ok();
+    let Some((lines, homes)) = home.and_then(|built| wanted_with(&pristine, options, &built))
+    else {
+        return false;
+    };
     let letters = |line: &[(char, char)]| line.iter().map(|one| one.0).collect::<String>();
-    let mut each = found.iter().zip(wanted).filter(|(one, two)| one != two);
-    each.all(|(one, two)| letters(one) == letters(two) && original.contains(one))
+    let at_home = |which: &Option<Which>| {
+        let same = |one: &&Mark| one.imported.map(|one| one.which) == *which;
+        let mark = pristine.marks.iter().find(same)?;
+        let line = homes.iter().find(|one| one.0 == mark.id)?.1;
+        let words = letters(lines.get(line)?);
+        let alike = |all: &[Vec<(char, char)>]| -> Vec<usize> {
+            let all = all.iter().enumerate();
+            all.filter(|one| letters(one.1) == words)
+                .map(|one| one.0)
+                .collect()
+        };
+        let (mine, theirs) = (alike(&lines), alike(&original));
+        let nth = mine.iter().position(|one| *one == line)?;
+        (mine.len() == theirs.len()).then(|| theirs[nth])
+    };
+    let each = found.iter().zip(wanted).enumerate();
+    let mut each = each.filter(|(_, (one, two))| one != two);
+    each.all(|(line, (one, two))| {
+        let mine: Vec<_> = pairs.iter().filter(|pair| pair.0 == line).collect();
+        // 几对里对调哪几对，一种一种试。
+        let ways = 1_usize << mine.len().min(16);
+        let turned = (1..ways).any(|way| {
+            let mut tried = two.clone();
+            for (nth, (_, first, second, _)) in mine.iter().enumerate() {
+                if way >> nth & 1 == 1 {
+                    for (a, b) in first.clone().zip(second.clone()) {
+                        let (one, other) = (tried[a].1, tried[b].1);
+                        (tried[a].1, tried[b].1) = (other, one);
+                    }
+                }
+            }
+            tried == *one
+        });
+        // 这一行在原件里就是这个样子：照这一处自己的那一段比，别的段长得一样不算。
+        let was = mine.first().and_then(|pair| at_home(&pair.3));
+        turned && was.is_some_and(|was| original.get(was) == Some(one))
+    })
+}
+
+/// 空白和底色一样不一样都看不出来。
+fn flat(mut all: Lines) -> Lines {
+    for one in all.iter_mut().flatten() {
+        if one.0.is_whitespace() && one.1 == '色' {
+            one.1 = '见';
+        }
+    }
+    all
+}
+
+/// 全部接受以后，文件里每一段的每个字和它藏不藏。
+pub fn looks(bytes: &[u8]) -> Lines {
+    let found = dressed(bytes, View::Accept).into_iter();
+    let found = found.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
+    flat(found.collect())
 }
 
 /// 导一份，逐字核藏不藏；记修订的，全部拒绝以后每个字和原件里一模一样，格式也算。
@@ -633,18 +719,7 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
     if told && texts(&built.bytes) != texts(&book.original) {
         return Err("改了文件，却没有把接受以后会变样的字补上".into());
     }
-    // 空白和底色一样不一样都看不出来。
-    let flat = |mut all: Vec<Vec<(char, char)>>| {
-        for one in all.iter_mut().flatten() {
-            if one.0.is_whitespace() && one.1 == '色' {
-                one.1 = '见';
-            }
-        }
-        all
-    };
-    let found = dressed(&built.bytes, View::Accept).into_iter();
-    let found = found.map(|one| one.iter().map(|one| (one.letter, one.sight)).collect());
-    let mut found = flat(found.collect());
+    let mut found = looks(&built.bytes);
     if told {
         // 接受以后会变样的，照它在自己那一段里的样子比；几个字怎么变，下面另数。
         let stay = dressed(&book.original, View::Stay);
@@ -691,9 +766,10 @@ pub fn check(book: &Book, options: ExportOptions) -> Result<Built, String> {
         return Err(format!("退回回车会看不见的 {fading:?}，说的是 {said:?}"));
     }
     listed_right(book, options, &built)?;
-    if let Some(wanted) = wanted(book, options, &built).map(flat)
+    let wanted = wanted_with(book, options, &built).map(|one| (flat(one.0), one.1));
+    if let Some((wanted, spans)) = wanted
         && found != wanted
-        && !twins_as_written(book, &found, &wanted, flat)
+        && !twins_as_written(book, options, &found, &wanted, &spans)
     {
         return Err(format!("读出\n{}该是\n{}", show(&found), show(&wanted)));
     }
@@ -1361,7 +1437,12 @@ pub fn play(seed: u64, kind: Kind) -> Result<(), String> {
             // 记着修订、带着建议的那一种，圈着哪几笔逐条照原件核。
             let one = one.and_then(|built| match kind {
                 Kind::Inserted if choice == AsMarks && options == SHOWN => {
-                    carried(&now, &built, &BTreeSet::new()).map(|()| built)
+                    let done = carried(&now, &built, &BTreeSet::new());
+                    if let Err(why) = &done {
+                        let name = format!("藏字圈插入-{seed}");
+                        super::returned::keep(&name, &now.original, &built.bytes, why);
+                    }
+                    done.map(|()| built)
                 }
                 _ => Ok(built),
             });

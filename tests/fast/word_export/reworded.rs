@@ -112,11 +112,12 @@ fn a_reworded_insertion_keeps_the_letters_that_were_circled() {
         ("甲〈乙〉丙", "甲丁乙丙", "乙", true),
         ("甲〈乙〉丙", "乙", "乙", true),
         ("甲〈乙丁〉丙", "甲乙新丁丙", "乙新丁", true),
-        // 全换掉了；多了、少了一个一样的，挪了先后：说不准是哪几个。
+        // 全换掉了；多了、少了一个一样的：说不准是哪几个。
         ("甲〈乙〉", "丙丁", "", false),
         ("甲〈乙〉", "甲乙乙", "乙乙", false),
         ("乙〈乙〉", "乙", "乙", false),
-        ("甲〈乙〉", "乙甲", "乙", false),
+        // 调换了先后的，两边都只有一个的字照样认得。
+        ("甲〈乙〉", "乙甲", "乙", true),
     ] {
         let book = Book::open(file(was), AsMarks);
         let library = stock(&book);

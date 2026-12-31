@@ -231,9 +231,16 @@ fn orderly(all: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// 配上的一对对：原稿的第几个、现稿的第几个。
+type Pairs = Vec<(usize, usize)>;
+
 /// 两边配上的，按先后。`stakes` 是不动的桩子，别的字只在桩子之间比。
-fn paired(old: &[Old], new: &[New], stakes: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
+///
+/// 后面给的是夹在两处改动中间、没动过的那一个字：修订并成一处写，它算删了又写上，可它是原来的哪一个字是知道的，
+/// 圈着它的批注、它的格式都还照它认。
+fn paired(old: &[Old], new: &[New], stakes: Pairs) -> (Pairs, Pairs) {
+    let mut pairs: Pairs = Vec::new();
+    let mut held: Pairs = Vec::new();
     let mut coded = Coded::default();
     let (mut one, mut two) = (0, 0);
     for (to_old, to_new) in stakes.into_iter().chain([(old.len(), new.len())]) {
@@ -245,25 +252,37 @@ fn paired(old: &[Old], new: &[New], stakes: Vec<(usize, usize)>) -> Vec<(usize, 
             .collect();
         let letters = |all: &[(usize, char)]| all.iter().map(|one| one.1).collect::<Vec<_>>();
         let (before, after) = (letters(&left), letters(&right));
-        let found = tidy(changes(&before, &after), &before, &after);
-        let (mut a, mut b) = (0, 0);
-        for change in found {
-            while a < change.old.0 {
-                pairs.push((left[a].0, right[b].0));
+        // 照改动走一遍，没动的一个对一个。
+        let walk = |found: &[Change]| -> Pairs {
+            let mut out = Vec::new();
+            let (mut a, mut b) = (0, 0);
+            for change in found {
+                while a < change.old.0 {
+                    out.push((left[a].0, right[b].0));
+                    (a, b) = (a + 1, b + 1);
+                }
+                (a, b) = (change.old.1, change.new.1);
+            }
+            while a < left.len() && b < right.len() {
+                out.push((left[a].0, right[b].0));
                 (a, b) = (a + 1, b + 1);
             }
-            (a, b) = (change.old.1, change.new.1);
-        }
-        while a < left.len() && b < right.len() {
-            pairs.push((left[a].0, right[b].0));
-            (a, b) = (a + 1, b + 1);
-        }
+            out
+        };
+        let raw = changes(&before, &after);
+        let apart = walk(&raw);
+        let together = walk(&tidy(raw, &before, &after));
+        // 并掉以后两边都没有着落的，才是夹在中间的那一个；改动挪过地方的，字已经另有一对了。
+        let (olds, news): (HashSet<usize>, HashSet<usize>) = together.iter().copied().unzip();
+        let lone = |one: &(usize, usize)| !olds.contains(&one.0) && !news.contains(&one.1);
+        held.extend(apart.into_iter().filter(lone));
+        pairs.extend(together);
         if to_old < old.len() {
             pairs.push((to_old, to_new));
         }
         (one, two) = (to_old + 1, to_new + 1);
     }
-    pairs
+    (pairs, held)
 }
 
 /// 比出一串事。`same` 是整段没动的字，各是两边的第几个；`anchor` 说一个原件记号是全书第几个锚点。
@@ -312,6 +331,7 @@ pub(super) fn compare(
             _ => 1,
         };
         let mut all: Vec<(usize, usize, u64)> = paired(old, new, orderly(settled))
+            .0
             .into_iter()
             .map(|one| (one.0, one.1, weight(one.1)))
             .collect();
@@ -329,7 +349,8 @@ pub(super) fn compare(
             .collect();
         both.retain(|one| !visits(one) || !lost.contains(&one.0));
     }
-    let pairs = paired(old, new, orderly(both));
+    let (pairs, held) = paired(old, new, orderly(both));
+    let held: HashMap<usize, usize> = held.into_iter().map(|one| (one.1, one.0)).collect();
 
     let mut items = Vec::with_capacity(old.len().max(new.len()));
     let (mut one, mut two) = (0, 0);
@@ -342,7 +363,7 @@ pub(super) fn compare(
         // 删掉的字排在它自己那一段里，不跑到前面新分出来的段里去。
         let mut gone = old[one..to_old].iter().peekable();
         let delete = |one: &Old| Item::new(What::Orig(one.tok), Ed::Deleted);
-        for fresh in &new[two..to_new] {
+        for (nth, fresh) in (two..to_new).zip(&new[two..to_new]) {
             while let Some(one) = gone.next_if(|one| one.home <= fresh.at.0) {
                 items.push(delete(one));
             }
@@ -357,6 +378,7 @@ pub(super) fn compare(
             let mut item = Item::new(what, Ed::Inserted);
             item.at = Some(fresh.at);
             item.veil = fresh.veil;
+            item.from = held.get(&nth).map(|at| old[*at].tok);
             items.push(item);
         }
         items.extend(gone.map(delete));

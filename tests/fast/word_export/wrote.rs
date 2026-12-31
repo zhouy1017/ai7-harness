@@ -264,8 +264,8 @@ impl Wrote {
     }
 }
 
-/// 清单里说圈不准的一样：说的是原件里的哪几号批注（长得一样的分不开），说了几次，有没有说可能多圈了。
-pub type Doubt = (BTreeSet<String>, usize, bool);
+/// 清单里说圈不准的一样：说的是原件里的哪几号批注（长得一样的分不开），说了几次、每一次有没有说可能多圈了。
+pub type Doubt = (BTreeSet<String>, Vec<bool>);
 
 /// 清单里说圈的地方可能不准的，一条条对到原件里的批注上：第几段、附近的字、谁写的、说的话都要对得上。
 /// 说的是谁对不上的，编辑看了也找不到，算错。
@@ -343,8 +343,8 @@ pub fn doubts(built: &Built, original: &[u8]) -> Result<Vec<Doubt>, String> {
         }
         let more = ["可能多了", "可能不准"].iter().any(|two| one.contains(two));
         match out.iter_mut().find(|one| one.0 == mine) {
-            Some(one) => (one.1, one.2) = (one.1 + 1, one.2 || more),
-            None => out.push((mine, 1, more)),
+            Some(one) => one.1.push(more),
+            None => out.push((mine, vec![more])),
         }
     }
     Ok(out)

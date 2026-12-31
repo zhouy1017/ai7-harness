@@ -22,7 +22,10 @@ use super::{
     library::{Desk, stock},
     make::{docx, para, plain},
     reader::{View, dressed},
-    veils::{ALL, EDITS, Kind, STYLES, VEILS, check, dress, keeps_style, play_all},
+    veils::{
+        ALL, EDITS, Kind, SHOWN, STYLES, VEILS, check, dress, keeps_style, looks, play_all,
+        twins_as_written, wanted_with,
+    },
 };
 
 /// 收进来，改一通，现稿和存下的这一版各导一遍，每一种选项都核。
@@ -737,6 +740,75 @@ fn two_insertions_alike_but_for_being_hidden_keep_their_order() {
     }
 }
 
+/// 那两笔说不出谁先谁后，只许它们俩对调：别的段、同一段里别的字，藏法错了照样是错。
+#[test]
+fn twins_excuse_nothing_but_their_own_order() {
+    let ins = |id: usize, who: &str, look: &str, words: &str| {
+        let who = format!("w:author=\"{who}\" w:date=\"2026-01-01T00:00:00Z\"");
+        format!("<w:ins w:id=\"{id}\" {who}>{}</w:ins>", dress(look, words))
+    };
+    let (unseen, small) = ("<w:vanish/>", "<w:sz w:val=\"3\"/>");
+    // 中间隔着别人插的，收进来才是两条。
+    let twins = ins(1, "甲", unseen, "潮") + &ins(2, "乙", "", "水灯") + &ins(3, "甲", small, "潮");
+    // 头一段是那两笔，后面跟着一个藏着的“甲”。第二段的“甲”看得见，第三段的藏着，第四段和头一段只差那个“甲”看得见。
+    let body = [
+        para(&(twins.clone() + &dress(unseen, "甲"))),
+        para(&dress("", "甲")),
+        para(&dress(unseen, "甲")),
+        para(&(dress(unseen, "潮") + &dress("", "水灯") + &dress(small, "潮") + &dress("", "甲"))),
+    ];
+    let book = Book::open(docx(&body.concat(), &[("styles", STYLES)]), AsMarks);
+    let built = book.build(SHOWN).ok().unwrap();
+    let found = looks(&built.bytes);
+    let (wanted, spans) = wanted_with(&book, SHOWN, &built).unwrap();
+    assert_eq!(found.len(), 4);
+    assert!(found == wanted || twins_as_written(&book, SHOWN, &found, &wanted, &spans));
+    // 那两笔对调了的，算对。
+    let mut swapped = wanted.clone();
+    swapped[0].swap(0, 3);
+    assert_ne!(swapped, wanted);
+    let other = if found == wanted { &swapped } else { &wanted };
+    assert!(twins_as_written(&book, SHOWN, &found, other, &spans));
+    // 第三段藏着的“甲”写成了看得见的：和第二段长得一样，也不行。
+    let mut bad = found.clone();
+    bad[2] = found[1].clone();
+    assert_ne!(bad[2], wanted[2]);
+    assert!(
+        !twins_as_written(&book, SHOWN, &bad, &wanted, &spans),
+        "别的段的错被放过了"
+    );
+    // 头一段里那两笔以外的“甲”写成了看得见的：和第四段长得一样，也不行。
+    let mut bad = found.clone();
+    bad[0] = found[3].clone();
+    assert!(
+        !twins_as_written(&book, SHOWN, &bad, &wanted, &spans),
+        "同一段里别的字的错被放过了"
+    );
+    // 另一段里也有这样两笔，先后正好反过来：头一段照它的样子写，对调得出来，可不是头一段在原件里的样子。
+    // 别的段长得一样，不能替这一段作证。
+    let turned =
+        ins(4, "甲", small, "潮") + &ins(5, "乙", "", "水灯") + &ins(6, "甲", unseen, "潮");
+    let both = para(&twins) + &para(&turned);
+    let pair = Book::open(docx(&both, &[("styles", STYLES)]), AsMarks);
+    let built = pair.build(SHOWN).ok().unwrap();
+    let found = looks(&built.bytes);
+    let (wanted, spans) = wanted_with(&pair, SHOWN, &built).unwrap();
+    assert!(found == wanted || twins_as_written(&pair, SHOWN, &found, &wanted, &spans));
+    assert_ne!(found[0], found[1]);
+    let mut bad = found.clone();
+    bad[0] = found[1].clone();
+    assert!(
+        !twins_as_written(&pair, SHOWN, &bad, &wanted, &spans),
+        "别的段替这一段作了证"
+    );
+    // 没有那两笔的稿子，什么也不放过。
+    let lone = Book::open(docx(&body[1..3].concat(), &[("styles", STYLES)]), AsMarks);
+    let found = looks(&lone.build(SHOWN).ok().unwrap().bytes);
+    let mut bad = found.clone();
+    bad[1] = found[0].clone();
+    assert!(!twins_as_written(&lone, SHOWN, &bad, &found, &Vec::new()));
+}
+
 #[test]
 fn hidden_words_stay_hidden_however_the_book_was_edited() {
     // 弄坏了会红的几个。四百个种子的在扩展里。
@@ -751,4 +823,12 @@ fn bold_and_italic_follow_their_words_however_the_book_was_edited() {
 #[test]
 fn circled_insertions_stay_circled_in_books_with_tables_and_hidden_words() {
     play_all([0, 2], Kind::Inserted);
+}
+
+/// 撞出过“同一处两笔同字、藏法不同”的那个种子，四类稿子都留着。
+#[test]
+fn the_seed_that_met_twins_still_passes() {
+    for kind in [Kind::Alike, Kind::Unique, Kind::Moved, Kind::Inserted] {
+        play_all([6_100_447], kind);
+    }
 }

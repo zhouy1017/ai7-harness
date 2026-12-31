@@ -697,10 +697,11 @@ fn blanks(book: &Book, options: ExportOptions, built: &Built) -> Result<(), Stri
         all.filter(|one| one.1 == BLANK).count()
     };
     let (found, before) = (count(&built.bytes), count(&book.original));
+    // 清单里说批注“圈的地方可能不准”的是另一回事（有相同的字、分不出圈着哪一个），不算在注号的账里。
     let said = built
         .lost
         .iter()
-        .filter(|one| one.author.is_empty())
+        .filter(|one| one.author.is_empty() && !one.body.contains("圈的地方可能"))
         .count();
     match options.show_edits {
         true if found <= before && said == 0 => Ok(()),

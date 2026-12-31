@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::{
     Built, ExportFailed, Failed, Lost, Request,
     check::{self, Join, Origins, Stream, Taken},
+    circle,
     claim::claim,
     compose::{Book, Original, Place, Region, Renewed},
     copies::Copies,
@@ -1172,6 +1173,7 @@ fn verify(
     let styles = texts.styles(&mut package, &rels)?;
     let seen = texts.seen(styles.as_ref());
     let faded = check::check(book, marks, original, (document, &seen), &elements, told)?;
+    circle::check(book, (&marks.lost, &marks.ledger), original.0, document)?;
     // 批注里藏着的字，写出去、引出来都不能露；留着的一条不少，一个字不差。
     let (old, new) = (remarks(book.request.original)?, remarks(bytes)?);
     if old.comments.is_some() || new.comments.is_some() || !marks.comments.is_empty() {

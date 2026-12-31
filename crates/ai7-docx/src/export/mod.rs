@@ -10,6 +10,7 @@
 mod again;
 mod build;
 mod check;
+mod circle;
 mod claim;
 mod compose;
 mod copies;
@@ -25,6 +26,7 @@ mod said;
 mod save;
 mod seen;
 mod veil;
+mod ways;
 mod write;
 mod xml;
 
