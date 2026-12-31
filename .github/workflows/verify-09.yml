@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15]
-        part: [后端, 后端快集, 后端大件, 网页一, 网页二, 扩展]
+        part: [后端, 后端快集, 后端大件, 网页一, 网页二, 扩展, 往返一, 往返二]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -118,10 +118,22 @@ jobs:
       - name: 扩展
         if: matrix.part == '扩展'
         run: |
-          cargo test --locked -p ai7-tests --test extended -- --include-ignored --skip r1::large --skip r1::marks
+          cargo test --locked -p ai7-tests --test extended -- --include-ignored --skip r1::large --skip r1::marks --skip word_export::
           cargo run --locked -q -p ai7-docx --example word_wps -- self-test
           python3 tools/perf/service.py self-test || python tools/perf/service.py self-test
           python3 tools/desktop-driver/run.py self-test || python tools/desktop-driver/run.py self-test
+
+      # 扩展里的 Word 往返最费时，另用两台：Mac 上和别的放在一起要超过 45 分钟。
+      # 两边用同一个词，一边跳过、一边只跑，加上上面跳过的那一组，合起来正好是整个扩展。
+      - name: 扩展里的往返
+        if: matrix.part == '往返一'
+        run: |
+          cargo test --locked -p ai7-tests --test extended word_export:: -- --include-ignored --skip _hundred_books
+
+      - name: 扩展里的往返，几百本一轮的
+        if: matrix.part == '往返二'
+        run: |
+          cargo test --locked -p ai7-tests --test extended _hundred_books -- --include-ignored
 
       - name: 检查没有改动文件
         run: git diff --exit-code
