@@ -1,19 +1,21 @@
 //! 读进来、还没写库的一份稿件：预览、改章节，最后排成要存的样子。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ai7_protocol::{
     ids::ImportId,
     ops::import::{
         HiddenWhy, ImportChange, ImportChapter, ImportHow, ImportIssue, ImportIssueKind,
-        ImportItem, ImportParagraph, ImportPreview, ImportText, ImportWhat,
+        ImportItem, ImportParagraph, ImportPreview, ImportText, ImportWhat, UnreadSources,
     },
 };
 use ai7_text::utf16_len;
 
 use super::{
     ImportRefused, chapters, marks,
-    read::Loaded,
+    own::Own,
+    read::{Loaded, zero_width},
+    sight::Sight,
     split::{slice, split},
 };
 use crate::model::{Anchor, Document, Inline, Laid, Part, View};
@@ -40,7 +42,10 @@ pub struct Preview {
     body: Vec<Laid>,
     levels: Vec<u32>,
     openers: BTreeMap<usize, Opener>,
-    pub(super) own: Vec<bool>,
+    pub(super) own: Vec<Own>,
+    /// 查批注是不是从本机导出去的时候，读不出来的导出记录。跟着这一份预览，不写进库。
+    unread: Option<UnreadSources>,
+    sight: Sight,
 }
 
 /// 指到了没有的段，或者给不开章的段改章名。一处不对，整批不做。
@@ -90,7 +95,11 @@ impl Preview {
         converted: Option<Vec<u8>>,
         lost: Vec<ImportItem>,
     ) -> Result<Self, ImportRefused> {
-        let Loaded { document, hints } = loaded;
+        let Loaded {
+            document,
+            hints,
+            sight,
+        } = loaded;
         let body: Vec<Laid> = document
             .lay_out(View::Clean)
             .into_iter()
@@ -100,10 +109,12 @@ impl Preview {
         let mut preview = Self {
             file_name: file_name.to_string(),
             converted,
-            own: vec![false; document.comments.len()],
+            own: vec![Own::default(); document.comments.len()],
+            unread: None,
             levels: body.iter().map(|laid| laid.level).collect(),
             document,
             loaded_hints: hints,
+            sight,
             lost,
             body,
             openers: BTreeMap::new(),
@@ -163,6 +174,11 @@ impl Preview {
 
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// 字放在哪一段里看不看得见，导出搬动字的时候要问。
+    pub(crate) fn sight(&self) -> &Sight {
+        &self.sight
     }
 
     /// 旧版 .doc 转换出来、实际读的那一份。图片和导出都认它。
@@ -228,11 +244,16 @@ impl Preview {
             characters: self.body.iter().map(|laid| characters(&laid.text)).sum(),
             revisions: self.document.revisions.len() as u32,
             comments: self.document.comments.len() as u32,
-            own_comments: self.own.iter().filter(|own| **own).count() as u32,
+            own_comments: self.own.iter().filter(|own| own.ours).count() as u32,
             issues: self.issues().len() as u32,
             items: self.items(),
-            unread_sources: None,
+            unread_sources: self.unread.clone(),
         }
+    }
+
+    /// 记下读不出来的导出记录：以后每次给预览都带着，调了章节重算也在。都读得出的给空。
+    pub fn note_unread(&mut self, unread: Option<UnreadSources>) {
+        self.unread = unread;
     }
 
     fn chapter_title(&self, at: usize, opener: &Opener) -> String {
@@ -288,6 +309,7 @@ impl Preview {
                 notes.entry(key).or_default().push(at);
             }
         }
+        let mut remarks = self.hidden_in_comments();
         // 一条注引了多少次都只看一次，挂在头一处。
         let mut seen = HashSet::new();
         for (at, laid) in self.body.iter().enumerate() {
@@ -311,6 +333,7 @@ impl Preview {
                     }
                 }
             }
+            hidden.extend(remarks.remove(&at).into_iter().flatten());
             let mut add = |kind, excerpt| {
                 found.push(ImportIssue {
                     paragraph: at as u32,
@@ -350,6 +373,67 @@ impl Preview {
             };
             (one.paragraph, order)
         });
+        found
+    }
+
+    /// 批注和回复里藏着的几处，各挂在圈着的那一段上：圈着几段的挂在头一段，注里的挂在引着它的那一段，哪里都没提到
+    /// 的挂在开头。开头写明是批注里的还是回复里的。
+    fn hidden_in_comments(&self) -> BTreeMap<usize, Vec<(HiddenWhy, String)>> {
+        let comments = &self.document.comments;
+        let mut found: BTreeMap<usize, Vec<(HiddenWhy, String)>> = BTreeMap::new();
+        if self.body.is_empty() {
+            return found;
+        }
+        let mut places: Vec<Option<usize>> = vec![None; comments.len()];
+        let mut notes: HashMap<(u8, &str), usize> = HashMap::new();
+        for (at, laid) in self.body.iter().enumerate() {
+            for (_, anchor) in &laid.anchors {
+                match anchor {
+                    Anchor::CommentStart(one) | Anchor::CommentPoint(one) => {
+                        places[*one].get_or_insert(at);
+                    }
+                    Anchor::Note { part, id } => {
+                        notes.entry((*part as u8, id)).or_insert(at);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for paragraph in &self.document.paragraphs {
+            let note = paragraph.note.as_deref();
+            let note = note.and_then(|id| notes.get(&(paragraph.part as u8, id)));
+            for inline in paragraph.content.iter().filter(|_| note.is_some()) {
+                if let Inline::Anchor(Anchor::CommentStart(one) | Anchor::CommentPoint(one)) =
+                    inline
+                {
+                    places[*one] = places[*one].or(note.copied());
+                }
+            }
+        }
+        let tops = marks::tops(&self.document);
+        for (nth, (comment, veils)) in comments.iter().zip(self.sight.said()).enumerate() {
+            let whose = match comment.parent {
+                Some(_) => "回复里：",
+                None => "批注里：",
+            };
+            let letters: Vec<_> = comment.text.chars().zip(veils.iter().copied()).collect();
+            let mut hidden: Vec<(HiddenWhy, String)> = Vec::new();
+            for part in letters.chunk_by(|one, two| one.1 == two.1) {
+                let words: String = part.iter().map(|one| one.0).collect();
+                if let Some(why) = part[0].1.filter(|_| !words.trim().is_empty()) {
+                    hidden.push((why, unseen(why, &words)));
+                }
+            }
+            if zero_width(&comment.text, None, None) {
+                let why = HiddenWhy::ZeroWidth;
+                hidden.push((why, unseen(why, &comment.text)));
+            }
+            // 回复自己没有写圈着哪里的，照它回的那一条。
+            let place = places[nth].or(places[tops[nth]]);
+            let hidden = hidden.into_iter();
+            let hidden = hidden.map(|(why, words)| (why, format!("{whose}{words}")));
+            found.entry(place.unwrap_or(0)).or_default().extend(hidden);
+        }
         found
     }
 

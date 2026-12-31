@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use ai7_protocol::ops::import::RevisionChoice;
 use ai7_text::{clusters, utf16_len};
 
-use super::split::{slice, split};
+use super::{
+    own::{Own, without_code},
+    split::{slice, split},
+};
 use crate::model::{
     Anchor, Document, HiddenWhy, Inline, Laid, Paragraph, Part, RevisionKind, Run, View,
 };
@@ -63,6 +66,8 @@ pub struct Annotation {
     pub paragraph: usize,
     pub start: u32,
     pub end: u32,
+    /// 原件里没有圈着字的，起、止停在第几段的哪里；`start..end` 是扩成的旁边一个字。
+    pub stands: Option<[(usize, u32); 2]>,
     pub quote: String,
     pub body: String,
     pub author: String,
@@ -76,6 +81,8 @@ pub struct Annotation {
     pub replies: Vec<Reply>,
     /// 是本机导出去的，不当成作者的新批注。
     pub own: bool,
+    /// 而且查得到是编辑这边写的：话和修订的说明一字不差也不是说明。
+    pub typed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +99,27 @@ pub(super) struct Chapter {
     pub from: usize,
     pub piece: u32,
     pub title: String,
+}
+
+/// 按作者的修订写的说明，一共这几种说法。
+const NUMBER_GONE: &str = "作者删掉了这个只有编号的标题。";
+const NUMBER_NEW: &str = "作者新加了这个只有编号的标题。";
+const GONE: &str = "作者删掉了这一段。";
+const JOINED: &str = "作者把这一段和下一段合并了。";
+const PARTED: &str = "作者从这里另起了一段。";
+const AWAY: &str = "作者把这几个字移到了别处。";
+const MOVED: (&str, &str) = ("作者把这几个字移到了“", "”那一段。");
+
+impl Annotation {
+    /// 早先导入时按作者的修订写的说明，导出时写成了批注，末尾带着短号：给出去掉短号的话。只看话像不像，
+    /// 作者、编辑自己也写得出来：是不是本机导出去的、是不是编辑写的，要看 [`own`](Self::own) 和
+    /// [`typed`](Self::typed)。
+    pub fn told(&self) -> Option<&str> {
+        let said = without_code(&self.body).filter(|_| self.comment.is_some())?;
+        let known = [NUMBER_GONE, NUMBER_NEW, GONE, JOINED, PARTED, AWAY].contains(&said);
+        let moved = said.starts_with(MOVED.0) && said.ends_with(MOVED.1);
+        (known || moved).then_some(said)
+    }
 }
 
 /// 给整段插入的段落占位，免得排版时因为没有字被去掉。
@@ -128,7 +156,7 @@ fn runs(paragraph: &Paragraph) -> impl Iterator<Item = &Run> {
 /// 哪几处移动在移走的地方留着原来的字，稿件里就照原处放、挂一条说明。
 ///
 /// 移走的字里有后来插入的，原处的底稿没有它们，这样的移动按删一处、插一处算。
-fn moved_out(document: &Document) -> Vec<bool> {
+pub(crate) fn moved_out(document: &Document) -> Vec<bool> {
     let mut original = vec![false; document.revisions.len()];
     let mut added = original.clone();
     for paragraph in &document.paragraphs {
@@ -206,10 +234,11 @@ struct Change {
     hidden: Vec<(u32, u32, HiddenWhy)>,
 }
 
-/// 一段原有的字的开头几个。
+/// 一段原有的字的开头几个。要写进说明里给人看的，藏着的字不算。
 fn excerpt(document: &Document, at: usize) -> String {
     runs(&document.paragraphs[at])
         .filter(|run| run.revised.inserted.is_none())
+        .filter(|run| run.hidden.is_none_or(|why| why == HiddenWhy::ZeroWidth))
         .flat_map(|run| run.text.chars())
         .take(12)
         .collect()
@@ -311,12 +340,12 @@ fn revisions(
                     })
                     && changes.contains_key(&(deleted, false));
                 let (start, end, body) = match whole {
-                    _ if number_only => (here, here, "作者删掉了这个只有编号的标题。"),
+                    _ if number_only => (here, here, NUMBER_GONE),
                     true => {
                         let change = changes.remove(&(deleted, false)).unwrap_or_default();
-                        (change.start, change.end, "作者删掉了这一段。")
+                        (change.start, change.end, GONE)
                     }
-                    false => (length, length, "作者把这一段和下一段合并了。"),
+                    false => (length, length, JOINED),
                 };
                 notes.push(revision_note(
                     document,
@@ -331,7 +360,7 @@ fn revisions(
                 && document.paragraphs[from].numbering.is_some()
                 && runs(&document.paragraphs[from]).next().is_none()
             {
-                let body = "作者新加了这个只有编号的标题。".into();
+                let body = NUMBER_NEW.into();
                 notes.push(revision_note(document, inserted, (nth, here, here), body));
             }
             // 底稿里照做了的回车不用说；没照做的，在原来该分开的地方说。
@@ -341,15 +370,15 @@ fn revisions(
                 && split_at != Some(here)
             {
                 split_at = Some(here);
-                let body = "作者从这里另起了一段。".into();
+                let body = PARTED.into();
                 notes.push(revision_note(document, inserted, (nth, here, here), body));
             }
         }
         for ((revision, _), change) in changes {
             if is_move(revision) && moved_out[revision] && !change.removed.is_empty() {
                 let body = match destinations.get(&revision) {
-                    Some(place) => format!("作者把这几个字移到了“{place}”那一段。"),
-                    None => "作者把这几个字移到了别处。".to_string(),
+                    Some(place) => format!("{}{place}{}", MOVED.0, MOVED.1),
+                    None => AWAY.to_string(),
                 };
                 let span = (nth, change.start, change.end);
                 notes.push(revision_note(document, revision, span, body));
@@ -424,7 +453,7 @@ fn comments(document: &Document, laid: &[Laid]) -> Vec<Note> {
 }
 
 /// 每条批注归到最上面那一条。绕成圈的停在圈里。走过的记下来，长长的回复链只走一遍。
-fn tops(document: &Document) -> Vec<usize> {
+pub(super) fn tops(document: &Document) -> Vec<usize> {
     let count = document.comments.len();
     let mut tops: Vec<Option<usize>> = vec![None; count];
     let mut walking = vec![false; count];
@@ -513,7 +542,7 @@ fn concealed(base: &Document, paragraphs: &[Laid], view: View) -> Vec<Concealed>
 
 pub(super) fn manuscript(
     document: &Document,
-    own: &[bool],
+    own: &[Own],
     choice: RevisionChoice,
     chapters: Vec<Chapter>,
     levels: &HashMap<(usize, u32), u32>,
@@ -615,6 +644,8 @@ pub(super) fn manuscript(
     let mut annotations = Vec::new();
     for note in notes {
         let mut spans: Vec<Span> = note.spans.iter().copied().flat_map(within).collect();
+        let ends = spans.first().zip(spans.last());
+        let ends = ends.map(|(one, two)| [(one.0, one.1), (two.0, two.2)]);
         // 跨段的批注，一个字也没盖到的那一段不挂。
         if spans.iter().any(|span| span.1 < span.2) {
             spans.retain(|span| span.1 < span.2);
@@ -624,6 +655,7 @@ pub(super) fn manuscript(
         let total = spans.len() as u32;
         for (nth, (paragraph, start, end)) in spans.into_iter().enumerate() {
             let text = &paragraphs[paragraph].text;
+            let stands = ends.filter(|_| start == end);
             let (start, end) = widen(text, start, end);
             let replies = match note.comment {
                 Some(of) if nth == 0 => answers
@@ -637,7 +669,7 @@ pub(super) fn manuscript(
                             body: reply.text.clone(),
                             author: reply.author.clone().unwrap_or_default(),
                             at: reply.at.clone(),
-                            own: own[at],
+                            own: own[at].ours,
                         }
                     })
                     .collect(),
@@ -647,6 +679,7 @@ pub(super) fn manuscript(
                 paragraph,
                 start,
                 end,
+                stands,
                 quote: slice(text, start, end).to_string(),
                 body: note.body.clone(),
                 author: note.author.clone().unwrap_or_default(),
@@ -655,7 +688,8 @@ pub(super) fn manuscript(
                 comment: note.comment,
                 part_of: (total > 1).then_some((nth as u32 + 1, total)),
                 replies,
-                own: note.comment.is_some_and(|at| own[at]),
+                own: note.comment.is_some_and(|at| own[at].ours),
+                typed: note.comment.is_some_and(|at| own[at].typed),
             });
         }
     }

@@ -16,7 +16,7 @@ use ai7_docx::{
     export::{self, Which, comment_digest},
     import::{
         Annotation, Concealed, Exported, MAX_FILE_MB, Manuscript, NoSuchParagraph, Preview,
-        Suggestion,
+        Suggestion, old_reply, own_mark, own_reply, without_code,
     },
     model::{self, Document, Laid, PARSER},
 };
@@ -36,17 +36,19 @@ use ai7_marks::{
 use ai7_protocol::{
     error::{
         Cancelled, EditInvalid, ErrorKind, ImportRefused, NotFound, PositionInvalid, ServiceError,
+        StorageFailed, TimedOut,
     },
     ids::{
         BookId, BundleId, ChapterId, DecisionId, ImportId, ManuscriptId, MarkId, ParagraphId,
-        ReplyId, RoundId, SourceId, VersionId,
+        RoundId, SourceId, VersionId,
     },
     message::{Area, PartitionVersion},
     ops::{
         import::{
             AdjustImport, CloseImport, ConfirmImport, ImportChapter, ImportInto, ImportIssue,
             ImportPreview, ImportReceipt, ImportText, OpenImport, ReadImport, ReadImportReceipt,
-            ReadImportText, RevisionChoice,
+            ReadImportText, RevisionChoice, UNREAD_SOURCES_SHOWN, UnreadSource, UnreadSourceWhy,
+            UnreadSources,
         },
         library::{BookShelf, ReadBooks},
         manuscript::{Anchor, Anchored, Chapter, Part},
@@ -228,8 +230,48 @@ fn read_beating(job: &mut Job, file: &Path) -> Result<OpenFile, ServiceError> {
     })
 }
 
+/// 书库正忙时，读的那一边最多等这么久（`ai7_store` 里只读连接的上限）。
+const LOOK_WAIT_MS: u32 = 5000;
+
+/// 是存的东西坏了，再试也读不出来；不是库忙、读写出错这种过一会儿就好的。没有数据库错误码的，是读到了，
+/// 可是这一行的内容不对。
+fn broken(error: &ServiceError) -> bool {
+    let unreadable = error.kind == ErrorKind::StorageFailed(StorageFailed::Unreadable);
+    unreadable
+        && error.detail.as_ref().is_none_or(|detail| {
+            let code = detail
+                .strip_prefix("sqlite ")
+                .and_then(|code| code.parse::<i32>().ok());
+            // 表不见了（通用的那个码本身，带细分的是别的事，有的再试就好）、文件坏了、不是数据库。
+            code.is_some_and(|code| code == 1 || [11, 26].contains(&(code & 0xff)))
+        })
+}
+
+/// 过一会儿就好的：库正忙、锁着、这一次读写出了错，或者等过了时限。
+fn passing(error: &ServiceError) -> bool {
+    const BUSY: [i32; 3] = [5, 6, 10];
+    let code = (error.detail.as_deref())
+        .and_then(|detail| detail.strip_prefix("sqlite "))
+        .and_then(|code| code.parse::<i32>().ok());
+    matches!(error.kind, ErrorKind::TimedOut(_))
+        || matches!(error.kind, ErrorKind::StorageFailed(_))
+            && code.is_some_and(|code| BUSY.contains(&(code & 0xff)))
+}
+
 /// 认出从这里导出去的批注。不知道是哪一本书导出去的，所以每本书的账都要看，都对上了就停。
 fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
+    mark_own_with(job, preview, &|reader, mark| ai7_marks::get(reader, mark))
+}
+
+/// 一条账记着的标记去库里查出来。平时就是 [`ai7_marks::get`]；模块里的用例换成半路出错的，核开好的库读到一半
+/// 出错时怎么收场。
+type Look<'a> = dyn Fn(&Connection, MarkId) -> Result<ai7_marks::Mark, ServiceError> + 'a;
+
+fn mark_own_with(
+    job: &mut Job,
+    preview: &mut Preview,
+    look: &Look<'_>,
+) -> Result<(), ServiceError> {
     // 从这里导出去的，末尾都有短号。没有短号的稿子占大多数，不用一本本打开书去查。
     let coded = preview.document().comments.iter();
     let mut left: Vec<_> = coded
@@ -240,7 +282,10 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
     if left.is_empty() {
         return Ok(());
     }
-    let mut ledger = Vec::new();
+    let (mut ledger, mut typed) = (Vec::new(), Vec::new());
+    let mut failed = None;
+    // 读不出来的导出记录：哪本书、哪一次导出、第几条、是账坏还是标记坏。同一行只算一次。
+    let mut unread: Vec<UnreadSource> = Vec::new();
     let books = job.books.clone();
     'books: for shelf in [BookShelf::InUse, BookShelf::Removed] {
         let mut asked = ReadBooks {
@@ -256,12 +301,41 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                 if !job.alive() {
                     return Err(cancelled());
                 }
-                // 有一本书打不开，不耽误读这一份。
-                let found = books
-                    .wait(one.id)
-                    .and_then(|using| exports::comments(&*using.store().read()?, one.manuscript));
-                let written = found.into_iter().flatten().filter_map(|row| row.comment);
-                for row in written.filter(|row| digests.contains(&row.digest)) {
+                // 有一本书打不开，不耽误读这一份：只在那本书里记着的，认不出是从这里导出去的，照作者的原话收，
+                // 末尾的短号也留着。一直打不开的书，不能让带短号的稿子从此都收不进来。正忙、一时读写不成的不一样：
+                // 过一会儿就好，和读账读到一半出错一样记下，别处查不全就请编辑再试。
+                let using = match books.wait(one.id) {
+                    Ok(using) => using,
+                    Err(error) => {
+                        if passing(&error) {
+                            failed.get_or_insert((one.id, error));
+                        }
+                        continue;
+                    }
+                };
+                // 每一行：账、是不是编辑这边写的、标记读不读得懂。
+                let found = (using.store().read()).and_then(|reader| {
+                    rows_of(
+                        &reader,
+                        (one.id, &one.info.title, one.manuscript),
+                        &digests,
+                        look,
+                    )
+                });
+                // 一时读不成的，不当成没有来源；别的书里都查得到的，用不着它。整本坏了、再试也读不出来的，和打不开一样。
+                // 读到一半出错的，前面读出来的那几行也不算数：半截结果不当成查过了。
+                let (found, bad) = found.unwrap_or_else(|error: ServiceError| {
+                    if !broken(&error) {
+                        failed.get_or_insert((one.id, error));
+                    }
+                    (Vec::new(), Vec::new())
+                });
+                for one in bad {
+                    if !unread.contains(&one) {
+                        unread.push(one);
+                    }
+                }
+                for (row, by_editor, clear) in found {
                     let row = Exported {
                         number: Some(row.number),
                         para_id: Some(row.para_id),
@@ -269,9 +343,12 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
                         signed_by: Some(row.signed_by),
                         digest: row.digest,
                     };
-                    // 别的书里也可能有同样的一句话，编号也对上了才算找到。
-                    left.retain(|(one, digest)| *digest != row.digest || !row.same_id(one));
+                    // 别的书里也可能有同样的一句话，编号也对上了才算找到。标记坏了的，别的书里也许还查得清。
+                    left.retain(|(one, digest)| {
+                        !clear || *digest != row.digest || !row.same_id(one)
+                    });
                     ledger.push(row);
+                    typed.push(by_editor);
                 }
             }
             asked.after = page.next;
@@ -280,15 +357,84 @@ fn mark_own(job: &mut Job, preview: &mut Preview) -> Result<(), ServiceError> {
             }
         }
     }
-    preview.mark_own(&ledger, comment_digest);
+    if let Some((book, error)) = failed.filter(|_| !left.is_empty()) {
+        // 再试一次就好的事，不能引着编辑去恢复备份。是哪本书只有号能写：技术细节里不写书名，也不写批注。
+        let why = error.detail.unwrap_or_else(|| format!("{:?}", error.kind));
+        // 真等过了时限的才说等得太久；读写出错的说这一次没读成。
+        let kind = match error.kind {
+            ErrorKind::TimedOut(_) => ErrorKind::TimedOut(TimedOut::NothingWritten {
+                limit_ms: LOOK_WAIT_MS,
+            }),
+            _ => ErrorKind::StorageFailed(StorageFailed::ReadInterrupted),
+        };
+        return Err(ServiceError {
+            detail: Some(format!("book {book}: {why}")),
+            ..kind.into()
+        });
+    }
+    preview.mark_own(&ledger, |row| typed[row], comment_digest);
+    // 读不出来的记录跟着这一份预览说给编辑，不写进库，也不进回执。
+    let total = u32::try_from(unread.len()).unwrap_or(u32::MAX);
+    unread.truncate(UNREAD_SOURCES_SHOWN);
+    preview.note_unread((total > 0).then_some(UnreadSources {
+        total,
+        first: unread,
+    }));
     Ok(())
 }
 
-/// 去掉导出时加在批注末尾的短号，如“〔12〕”。没有就是空的。
-fn without_code(text: &str) -> Option<&str> {
-    let (body, code) = text.strip_suffix('〕')?.rsplit_once('〔')?;
-    let number = !code.is_empty() && code.bytes().all(|one| one.is_ascii_digit());
-    number.then_some(body)
+/// 账上对得上的一行：带出去的那条批注、是不是编辑这边写的、它的标记读不读得懂。
+type OwnRow = (exports::Comment, bool, bool);
+
+/// 一本书的账里，和这份稿子的批注对得上的各行，和读不懂的各行（哪一次导出的第几条、是账坏还是标记坏）。
+/// 读到一半一时读不成的，整本算没读成：前面读出来的那几行不交出去，半截结果不当成查过了。
+fn rows_of(
+    reader: &Connection,
+    (book, title, manuscript): (BookId, &str, ManuscriptId),
+    digests: &HashSet<Vec<u8>>,
+    look: &Look<'_>,
+) -> Result<(Vec<OwnRow>, Vec<UnreadSource>), ServiceError> {
+    let gone = ErrorKind::NotFound(NotFound::Mark);
+    let (mut all, mut bad) = (Vec::new(), Vec::new());
+    for row in exports::comments(reader, manuscript)? {
+        let lost = |why: UnreadSourceWhy| UnreadSource {
+            book,
+            title: title.to_owned(),
+            exported_at: row.at,
+            number: row.number.clone(),
+            entry: row.place.map(|place| place + 1),
+            why,
+        };
+        let entry = match &row.entry {
+            Ok(entry) => entry,
+            // 这一行账读不懂：认不出它记的是哪条批注，告诉编辑，别的行照样认。
+            Err(error) if broken(error) => {
+                bad.push(lost(UnreadSourceWhy::Entry));
+                continue;
+            }
+            Err(error) => return Err(error.clone()),
+        };
+        let Some(written) = (entry.comment.clone()).filter(|one| digests.contains(&one.digest))
+        else {
+            continue;
+        };
+        // 回复都不是说明。标记已经删掉了的，说不清是谁写的，当作不知道。
+        let (typed, clear) = match entry.mark.filter(|_| entry.reply.is_none()) {
+            None => (entry.reply.is_some(), true),
+            Some(mark) => match look(reader, mark) {
+                Ok(mark) => (!matches!(mark.source, MarkSource::Author { .. }), true),
+                Err(error) if error.kind == gone => (false, true),
+                // 标记坏了，只有这一条说不清是谁写的，同一本书里别的照样认。
+                Err(error) if broken(&error) => {
+                    bad.push(lost(UnreadSourceWhy::Mark));
+                    (false, false)
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        all.push((written, typed, clear));
+    }
+    Ok((all, bad))
 }
 
 /// 全部里头的一页。游标是从第几个接着取。
@@ -745,37 +891,55 @@ impl Draft {
 
     fn comment(&mut self, clock: &Connection, nth: u32, one: Annotation, laid: &[Laid]) {
         let at = seconds(clock, one.at.as_deref());
-        // 从这里导出去的不是作者的话，算编辑自己的；末尾的短号是写文件时加的，再导出会有新的。
-        let (source, body, which) = if one.own {
-            let body = without_code(&one.body).unwrap_or(&one.body).to_owned();
-            (MarkSource::Editor, body, None)
-        } else {
-            let author = MarkSource::Author { name: one.author };
-            (author, one.body, Some(Which::Comment(nth)))
+        let author = MarkSource::Author {
+            name: one.author.clone(),
         };
-        let own = one.own;
-        let replies = one.replies.into_iter().map(|reply| export::Reply {
-            at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
-            author: reply.author,
-            // 自己那条下面的回复，再导出时跟着它重写一遍，又添一个短号，所以旧的也去掉。作者的批注留在原件里
-            // 不重写，导出时连回复一字不差才认得是原来那一条，去掉了整份都导不出去；这样的不会再添短号。
-            body: match without_code(&reply.body) {
-                Some(body) if own && reply.own => body.to_owned(),
-                _ => reply.body,
-            },
-        });
-        let mark = export::Mark {
-            body: Some(body),
-            source,
-            replies: replies.collect(),
+        let mut mark = export::Mark {
+            body: Some(one.body.clone()),
+            source: author,
+            replies: one
+                .replies
+                .iter()
+                .map(|reply| export::Reply {
+                    id: match reply.own {
+                        true => own_reply(self.source.id, reply.comment),
+                        false => old_reply(self.source.id, reply.comment),
+                    },
+                    at: seconds(clock, reply.at.as_deref()).unwrap_or_default(),
+                    author: reply.author.clone(),
+                    body: reply.body.clone(),
+                })
+                .collect(),
             ..self.bare(MarkKind::Comment, one.paragraph, (one.start, one.end))
         };
+        // 早先导入时加的说明，说的是作者改了什么，还是说明：短号去掉了再记编号，导出时才认得出是说明，
+        // 不是作者自己写了一样的话。编辑写了一样的话的，是编辑的批注，不是说明。
+        let told = one.told().filter(|_| one.own && !one.typed);
+        if let Some(said) = told {
+            mark.body = Some(said.to_owned());
+        }
+        // 照原件里的那一条算，不照下面改过的算。
+        let mut from = Some(imported(Which::Comment(nth), &mark, &laid[one.paragraph]));
+        // 从这里导出去的，末尾的短号是写文件时加的，不是批注里的话：再写一遍会有新的，留在原件里不重写的，
+        // 导出时不看短号也认得出。除了说明，别的不是作者的话，算编辑自己的。
+        if one.own && told.is_none() {
+            mark.body = Some(without_code(&one.body).unwrap_or(&one.body).to_owned());
+            mark.source = MarkSource::Editor;
+            from = None;
+            // 没有导入编号，编辑改写过，导出时就靠这个号认它是原件里的哪一条。
+            mark.id = own_mark(self.source.id, nth as usize);
+        }
+        for (reply, read) in mark.replies.iter_mut().zip(&one.replies) {
+            if let Some(body) = without_code(&read.body).filter(|_| read.own) {
+                reply.body = body.to_owned();
+            }
+        }
         let id = mark.id;
         // 预览里回复也算一条，这里跟着算：导进来的不会比看到的少。
         self.receipt.comments += mark.replies.len() as u32;
         for reply in &mark.replies {
             self.changes.push(MarkChange::Reply(ai7_marks::Reply {
-                id: ReplyId::random().to_string(),
+                id: reply.id.to_string(),
                 mark: id,
                 author: reply.author.clone(),
                 body: reply.body.clone(),
@@ -792,8 +956,7 @@ impl Draft {
                 at,
             }));
         }
-        let imported = which.map(|which| imported(which, &mark, &laid[one.paragraph]));
-        self.add(mark, imported, Vec::new(), at);
+        self.add(mark, from, Vec::new(), at);
         match one.part_of {
             Some((1, _)) => {
                 self.receipt.comments += 1;
@@ -1137,4 +1300,170 @@ fn seconds(clock: &Connection, at: Option<&str>) -> Option<i64> {
              ELSE unixepoch(substr(?1, 1, 19), 'utc') END";
     let read = clock.query_row(LOCAL, [at?], |row| row.get::<_, Option<i64>>(0));
     read.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, collections::HashSet, sync::Arc};
+
+    use ai7_manuscript::{books, exports};
+    use ai7_protocol::{
+        error::ServiceError,
+        ids::{ExportId, MarkId},
+        ops::import::UnreadSourceWhy,
+    };
+    use ai7_store::{queue::DataDir, shelf::Shelf};
+    use rusqlite::{Connection, Error, ffi, types::Type};
+
+    use super::{Look, broken, passing, rows_of};
+
+    /// 开好的库读到一半出错：前一行读出来了，下一行的标记这一次没读成。整本算没读成，前面那一行也不交出去，是
+    /// “再试一次”那一类；好了以后三行都认得回来。标记是坏了、再读也读不懂的，只有那一行单说，别的两行照样认。
+    /// 从头到尾只读，什么也没写。
+    #[test]
+    fn a_ledger_read_cut_off_half_way_is_not_half_a_result() {
+        let dir = Arc::new(DataDir::lock(&ai7_tests::new_data_dir()).unwrap());
+        let shelf = Shelf::open(dir, |_| Ok(()));
+        let manuscript = books::create(&shelf, "自拟", &["秋夜。".into()]).unwrap();
+        let book = books::find(&shelf.library().read().unwrap(), manuscript).unwrap();
+        let store = shelf.book(book);
+        let paragraph: String = (store.read().unwrap())
+            .query_row("SELECT id FROM paragraphs", [], |row| row.get(0))
+            .unwrap();
+        let entries: Vec<_> = (1..=3_u8)
+            .map(|nth| exports::Entry {
+                mark: Some(MarkId::random()),
+                reply: None,
+                paragraph: paragraph.parse().unwrap(),
+                comment: Some(exports::Comment {
+                    number: nth.into(),
+                    para_id: format!("{nth:08X}"),
+                    durable_id: format!("{nth:08X}"),
+                    code: String::new(),
+                    signed_by: "编辑".into(),
+                    signed_at: 0,
+                    digest: vec![nth],
+                }),
+                quote: String::new(),
+                before: String::new(),
+                after: String::new(),
+                removed: None,
+                inserted: None,
+            })
+            .collect();
+        let export = exports::Export {
+            id: ExportId::random(),
+            manuscript,
+            round: None,
+            version: None,
+            options: Default::default(),
+            number: "一".into(),
+            at: None,
+        };
+        store
+            .run(move |write| exports::record(write, &export, &entries))
+            .unwrap();
+        let digests: HashSet<Vec<u8>> = (1..=3_u8).map(|nth| vec![nth]).collect();
+        let reader = store.read().unwrap();
+        let count = |table: &str| -> i64 {
+            let ask = format!("SELECT count(*) FROM {table}");
+            reader.query_row(&ask, [], |row| row.get(0)).unwrap()
+        };
+        let before = (count("export_entries"), count("marks"));
+        let ask = |look: &Look<'_>| rows_of(&reader, (book, "自拟", manuscript), &digests, look);
+        // 第二行的标记照 `second` 说的出错，别的照常去库里查（库里没有这几条标记，当作删掉了的）。
+        let cut = |second: fn() -> ServiceError| {
+            let calls = Cell::new(0);
+            move |reader: &Connection, mark: MarkId| {
+                calls.set(calls.get() + 1);
+                match calls.get() {
+                    2 => Err(second()),
+                    _ => ai7_marks::get(reader, mark),
+                }
+            }
+        };
+        let (all, bad) = ask(&|reader, mark| ai7_marks::get(reader, mark)).unwrap();
+        assert_eq!((all.len(), bad.len()), (3, 0));
+        // 一时读不成：整本算没读成。
+        let busy = || {
+            let code = ffi::Error::new(ffi::SQLITE_IOERR_READ);
+            ai7_store::unreadable(Error::SqliteFailure(code, None))
+        };
+        let error = ask(&cut(busy)).unwrap_err();
+        assert!(!broken(&error) && passing(&error), "{error:?}");
+        // 好了以后都认得回来。
+        let (all, bad) = ask(&|reader, mark| ai7_marks::get(reader, mark)).unwrap();
+        assert_eq!((all.len(), bad.len()), (3, 0));
+        // 标记坏了的：只有那一行说不清，告诉编辑是第 2 条、标记坏。
+        let (all, bad) = ask(&cut(ai7_manuscript::record::corrupt)).unwrap();
+        let clear: Vec<bool> = all.iter().map(|one| one.2).collect();
+        assert_eq!(clear, [true, false, true]);
+        let told: Vec<_> = bad
+            .iter()
+            .map(|one| (one.book, one.entry, one.why))
+            .collect();
+        assert_eq!(told, [(book, Some(2), UnreadSourceWhy::Mark)]);
+        assert_eq!((count("export_entries"), count("marks")), before);
+    }
+
+    /// 坏了的不拦着收稿，过一会儿就好的要请编辑再试：分错了，不是稿子从此收不进来，就是把自己的批注当成作者的。
+    #[test]
+    fn what_is_broken_is_told_from_what_can_be_tried_again() {
+        let failed =
+            |code| ai7_store::unreadable(Error::SqliteFailure(ffi::Error::new(code), None));
+        for code in [
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_CORRUPT_INDEX,
+            ffi::SQLITE_NOTADB,
+        ] {
+            assert!(broken(&failed(code)), "{code}");
+        }
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_BUSY_RECOVERY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_PROTOCOL,
+        ] {
+            assert!(!broken(&failed(code)), "{code}");
+        }
+        let wrong = Error::InvalidColumnType(0, "x".into(), Type::Null);
+        assert!(broken(&ai7_store::unreadable(wrong)));
+        assert!(broken(&ai7_manuscript::record::corrupt()));
+        // 通用的那个码本身是表不见了；带细分的是别的事，里头有再试就好的，不能一起当成坏了。
+        assert!(broken(&failed(ffi::SQLITE_ERROR)));
+        for code in [
+            ffi::SQLITE_ERROR_RETRY,
+            ffi::SQLITE_ERROR_MISSING_COLLSEQ,
+            ffi::SQLITE_ERROR_SNAPSHOT,
+        ] {
+            assert!(!broken(&failed(code)), "{code}");
+        }
+    }
+
+    /// 书库打不开时，只有过一会儿就好的才请编辑再试；别的打不开（文件没了、版本不对）照旧跳过这本书，
+    /// 不然带短号的稿子从此收不进来。
+    #[test]
+    fn only_what_passes_asks_the_editor_to_try_again() {
+        let failed =
+            |code| ai7_store::unreadable(Error::SqliteFailure(ffi::Error::new(code), None));
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_BUSY_RECOVERY,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR_READ,
+        ] {
+            assert!(passing(&failed(code)) && !broken(&failed(code)), "{code}");
+        }
+        for code in [
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_NOTADB,
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_ERROR,
+        ] {
+            assert!(!passing(&failed(code)), "{code}");
+        }
+        assert!(!passing(&ai7_manuscript::record::corrupt()));
+    }
 }

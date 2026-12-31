@@ -90,6 +90,7 @@ fn ledger_rows(built: &Built) -> Vec<Exported> {
 fn a_reply_to_a_suggestion_without_a_word_of_why_goes_out() {
     let mut book = book();
     book.suggest(0, "潮水", "海潮").replies = vec![ai7_docx::export::Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "作者电话里同意了。".into(),
         at: super::AT,
@@ -115,6 +116,7 @@ fn suggestions_and_comments_at_both_ends_and_the_ledger_that_finds_them_again() 
     book.suggest(0, "船。", "渔船。");
     let note = book.comment(1, "灯塔建于光绪年间。", "请核实");
     note.replies.push(ai7_docx::export::Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "已核。".into(),
         at: super::AT,
@@ -168,7 +170,7 @@ fn suggestions_and_comments_at_both_ends_and_the_ledger_that_finds_them_again() 
 
     // 导回来认得出是自己导出去的。
     let mut preview = import::open("返稿.docx", &built.bytes).unwrap();
-    preview.mark_own(&ledger_rows(&built), comment_digest);
+    preview.mark_own(&ledger_rows(&built), |_| false, comment_digest);
     assert_eq!(preview.summary(super::book_id()).own_comments, 4);
 }
 
@@ -350,6 +352,7 @@ fn author_marks_kept_as_marks_are_answered_one_by_one() {
     book.marks[0].state = MarkState::Accepted;
     book.marks[1].state = MarkState::Rejected;
     book.marks[2].replies.push(ai7_docx::export::Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "改过了。".into(),
         at: super::AT,
@@ -448,6 +451,7 @@ fn the_export_number_follows_every_word_that_goes_out() {
     let parts = [("footnotes", &*notes)];
     let mut book = open(&body, &parts, RevisionChoice::AsMarks);
     book.comment(0, "潮水", "多高").replies = vec![Reply {
+        id: ai7_protocol::ids::ReplyId::random(),
         author: "编辑".into(),
         body: "同意改".into(),
         at: AT,

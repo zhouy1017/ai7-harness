@@ -27,6 +27,7 @@ use ai7_protocol::{
     operation::{OperationEnd, OperationKind, OperationStatus},
     ops::{
         ActData, ActOp, ReadData, ReadOp, WriteOp,
+        backup::BackupScope,
         import::*,
         library::{BookInfo, BookShelf, BookSummary, CreateBook, ReadBook, ReadBooks},
         manuscript::{Anchor, Anchored, CommitEdit, EditChange, Part, TextChange},
@@ -34,14 +35,18 @@ use ai7_protocol::{
         versions::{ReadRestorePreview, RestoreVersion},
     },
 };
-use ai7_store::{queue::DataDir, shelf::Shelf};
-use rusqlite::{Connection, OpenFlags};
+use ai7_store::{backup::Scope, queue::DataDir, shelf::Shelf};
+use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest as _, Sha256};
 
-use super::support::{
-    Client, choose, no_such_manuscript, only_a_chosen_file, options, seed, status,
+use super::{
+    recovery::back_up,
+    support::{Client, choose, no_such_manuscript, only_a_chosen_file, options, seed, status},
 };
-use crate::word_export::{AT, Book as Exporter};
+use crate::{
+    restore::Machine,
+    word_export::{AT, Book as Exporter, said},
+};
 
 const NOTHING: ErrorKind = ErrorKind::Cancelled(Cancelled::NothingWritten);
 
@@ -297,6 +302,7 @@ impl Stored {
                 replies: replies
                     .into_iter()
                     .map(|one| export::Reply {
+                        id: one.id.parse().unwrap(),
                         author: one.author,
                         body: one.body,
                         at: one.at.unwrap(),
@@ -330,6 +336,7 @@ impl Stored {
             .collect();
         let request = export::Request {
             original: &original,
+            source: self.source.id,
             parser: self.source.parser.unwrap(),
             choice: self.source.revisions().unwrap().unwrap(),
             paragraphs: &paragraphs,
@@ -1095,9 +1102,13 @@ async fn a_change_inside_one_letter_keeps_the_rest_of_it() {
     let [before, after] = [&fs::read(&path).unwrap(), &built.bytes]
         .map(|bytes| word::open("稿.docx", bytes).unwrap());
     for choice in [RevisionChoice::IntoText, RevisionChoice::AsMarks] {
-        let [before, after] = [&before, &after].map(|one| -> Vec<String> {
-            let all = one.manuscript(choice).paragraphs.into_iter();
-            all.map(|one| one.text).collect()
+        let [before, after] = [&before, &after].map(|one| {
+            let mut one = one.manuscript(choice);
+            let all = one.paragraphs.into_iter().map(|one| one.text);
+            // 补成整个字、几处并成一条的，藏着的字也还是那几个。零宽的不是格式，从哪里起跟着文件里怎么
+            // 分截走。
+            one.hidden.retain(|one| one.why != HiddenWhy::ZeroWidth);
+            (all.collect::<Vec<_>>(), one.hidden)
         });
         assert_eq!(before, after);
     }
@@ -1754,6 +1765,7 @@ async fn comments_exported_from_here_are_not_the_authors() {
     let words: String = book.paragraphs[at].text.chars().take(4).collect();
     book.comment(at, &words, "请核实");
     book.marks.last_mut().unwrap().replies.push(export::Reply {
+        id: ReplyId::random(),
         author: "某作者".into(),
         body: "查过了".into(),
         at: AT,
@@ -1829,6 +1841,435 @@ async fn comments_exported_from_here_are_not_the_authors() {
     let built = stored.export(&dir);
     let again = word::open("再导.docx", &built.bytes).unwrap();
     assert_eq!(again.document().comments.len(), 2);
+}
+
+/// 一本书导出过这几条批注。
+fn note_sent(dir: &Path, book: BookId, ledger: Vec<word::Exported>) {
+    let sent = ledger.into_iter().map(|one| exports::Comment {
+        number: one.number.unwrap(),
+        para_id: one.para_id.unwrap(),
+        durable_id: one.durable_id.unwrap(),
+        code: String::new(),
+        signed_by: one.signed_by.unwrap(),
+        signed_at: AT,
+        digest: one.digest,
+    });
+    let held = Arc::new(DataDir::lock(dir).unwrap());
+    let shelf = Shelf::open(held, |_| Ok(()));
+    note_exported(&shelf, book, sent.collect());
+    shelf.close(|_| Ok(())).unwrap();
+}
+
+/// 一时读不成（读写出错、库正忙），不能当成没有来源悄悄收下：报错，再试一次就成。别的书里都查到了的，不耽误；
+/// 整本书打不开的，照旧收，查不到来源的照作者的原话。
+#[tokio::test]
+async fn a_failed_look_into_the_ledger_is_not_taken_for_no_source() {
+    // 出错的那一本先查到、后查到都一样；别的连接正写着（读的要等）和整个独占着（连读也不让）两种占法都一样。
+    for (bad, good, alone) in [(0, 1, false), (1, 0, false), (0, 1, true)] {
+        let dir = ai7_tests::new_data_dir();
+        look_into(&dir, bad, good, alone).await;
+    }
+}
+
+/// 两本书里，`bad` 那本的账一时读不成，`good` 那本查得到。
+async fn look_into(dir: &Path, bad: usize, good: usize, alone: bool) {
+    let books = seed(dir, &[("自拟", "秋夜"), ("另一本", "春晨")]);
+    let (bytes, ledger) = said::returned();
+    let file = dir.join("收回来.docx");
+    fs::write(&file, &bytes).unwrap();
+    note_sent(dir, books[bad], ledger.clone());
+    let mut client = Client::open(options(dir)).await;
+    let busy = Busy::hold(dir, books[bad], alone);
+    let error = open(&mut client, &file).await.unwrap_err();
+    // 给编辑看的话是“再试一次”，不是“从备份恢复”，也不是“等的时间太长”：这一次没读成。详情里只有书的号，
+    // 没有书名。
+    let interrupted = ErrorKind::StorageFailed(ai7_protocol::error::StorageFailed::ReadInterrupted);
+    assert_eq!(error.kind, interrupted, "{error:?}");
+    assert!(error.retryable);
+    let detail = error.detail.clone().unwrap_or_default();
+    assert!(
+        !detail.contains("自拟") && !detail.contains("另一本"),
+        "{detail}"
+    );
+    busy.let_go();
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 3));
+    client.close().await;
+
+    // 另一本书里也有同样的账，查得到。
+    note_sent(dir, books[good], ledger);
+    let mut client = Client::open(options(dir)).await;
+    let busy = Busy::hold(dir, books[bad], alone);
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 3));
+    busy.let_go();
+    client.close().await;
+
+    // 两本都打不开。
+    for book in books {
+        let path = dir.join("books").join(format!("{book}.sqlite"));
+        fs::write(path, "坏了".repeat(4096)).unwrap();
+    }
+    let mut client = Client::open(options(dir)).await;
+    let preview = open(&mut client, &file).await.unwrap();
+    assert_eq!((preview.comments, preview.own_comments), (3, 0));
+    client.close().await;
+}
+
+/// 读不出来的导出记录跟着打开的那一份预览说给编辑：两本书各坏了几行都算上，同一行不重复；至多列二百条，实际
+/// 几条照实说；位置读不出来的那一条没有“第几条”。调过章节以后重算的那一份里还在。收稿以后不写进新书的库里，
+/// 回执里也没有：单独带走这本书的人看不到别的书名。
+#[tokio::test]
+async fn unread_export_rows_stay_with_the_preview_they_were_found_for() {
+    for count in [UNREAD_SOURCES_SHOWN - 1, UNREAD_SOURCES_SHOWN] {
+        let dir = ai7_tests::new_data_dir();
+        let books = seed(&dir, &[("自拟", "秋夜"), ("另一本", "春晨")]);
+        let word = "<w:p><w:r><w:t>海上有灯塔</w:t></w:r></w:p>";
+        let original = docx(&dir.join("原稿.docx"), word);
+        let mut book = Exporter::open(fs::read(original).unwrap(), RevisionChoice::AsMarks);
+        // 末尾带号、哪本账里都查不到的一条：每本书的账都得翻到底。
+        book.comment(0, "灯塔", "自己记的〔7〕");
+        let built = book.export(ExportOptions::default());
+        let file = dir.join("收回来.docx");
+        fs::write(&file, &built.bytes).unwrap();
+        // 头一本书里坏 `count` 行，第二本书里坏一行，连第几条也读不出来。
+        let row = |nth: usize| word::Exported {
+            number: Some(nth as u32 + 100),
+            para_id: Some(format!("{nth:08X}")),
+            durable_id: Some(format!("{nth:08X}")),
+            signed_by: Some("编辑".into()),
+            digest: vec![nth as u8, (nth >> 8) as u8],
+        };
+        note_sent(&dir, books[0], (0..count).map(row).collect());
+        note_sent(&dir, books[1], vec![row(999)]);
+        let held = Arc::new(DataDir::lock(&dir).unwrap());
+        let shelf = Shelf::open(held, |_| Ok(()));
+        for (book, spoil) in [
+            (books[0], "UPDATE export_entries SET paragraph = '坏了'"),
+            // 位置成了负数，读不成“第几条”。
+            (
+                books[1],
+                "UPDATE export_entries SET paragraph = '坏了', place = -5",
+            ),
+        ] {
+            shelf
+                .book(book)
+                .run(move |write| {
+                    write
+                        .execute("DROP TRIGGER export_entries_keep", [])
+                        .unwrap();
+                    assert!(write.execute(spoil, []).unwrap() > 0);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        shelf.close(|_| Ok(())).unwrap();
+        drop(shelf);
+
+        let mut client = Client::open(options(&dir)).await;
+        let preview = open(&mut client, &file).await.unwrap();
+        assert_eq!((preview.comments, preview.own_comments), (1, 0));
+        let unread = preview
+            .unread_sources
+            .clone()
+            .expect("坏了的行没有告诉编辑");
+        assert_eq!(unread.total as usize, count + 1);
+        assert_eq!(unread.first.len(), (count + 1).min(UNREAD_SOURCES_SHOWN));
+        // 头一本书的各行：第几条照原来的位置数，从 1 起，不重复。
+        let first: Vec<_> = unread
+            .first
+            .iter()
+            .filter(|one| one.book == books[0])
+            .collect();
+        let places: Vec<_> = first.iter().map(|one| one.entry).collect();
+        let wanted: Vec<_> = (1..=first.len() as u32).map(Some).collect();
+        assert_eq!(places, wanted);
+        assert!(
+            first
+                .iter()
+                .all(|one| one.title == "自拟" && one.why == UnreadSourceWhy::Entry)
+        );
+        // 第二本书的那一行：列得下的一定在，位置读不出来。
+        let other: Vec<_> = unread
+            .first
+            .iter()
+            .filter(|one| one.book == books[1])
+            .collect();
+        assert_eq!(first.len() + other.len(), unread.first.len());
+        assert!(other.len() == 1 || count + 1 > UNREAD_SOURCES_SHOWN && other.is_empty());
+        for one in other {
+            assert_eq!((&*one.title, one.entry), ("另一本", None));
+        }
+        // 调过章节，重算的那一份里还在。
+        let import = preview.import;
+        let adjust = ActOp::ImportAdjust(AdjustImport {
+            import,
+            changes: vec![ImportChange::OneChapter],
+        });
+        let Ok(ActData::ImportAdjust(after)) = client.act(adjust).await else {
+            panic!("应当改得成");
+        };
+        assert_eq!(after.unread_sources, Some(unread));
+        // 收下以后：新书的库里、回执里都没有别的书名。
+        let asked = new_book(import, "收回来", RevisionChoice::AsMarks);
+        let receipt = confirm(&mut client, &asked).await.unwrap();
+        client.close().await;
+        let said = serde_json::to_string(&receipt).unwrap();
+        assert!(!said.contains("自拟") && !said.contains("另一本"), "{said}");
+        let ImportInto::NewBook { book, .. } = asked.into else {
+            panic!("应当是新书");
+        };
+        for name in ["sqlite", "sqlite-wal"] {
+            let path = dir.join("books").join(format!("{book}.{name}"));
+            let stored = fs::read(path).unwrap_or_default();
+            for title in ["自拟", "另一本"] {
+                let found = stored
+                    .windows(title.len())
+                    .any(|one| one == title.as_bytes());
+                assert!(!found, "新书的库里写着别的书名“{title}”");
+            }
+        }
+    }
+}
+
+/// 一本书正被别的连接占着写，一时打不开、读不成：是真的忙，Windows 和 Mac 上都一样。放开就好了。
+/// 已经打开的书造不出这种忙（库用的是预写日志，读的不等写的；独占的锁又拿不到），所以趁服务还没有打开它的时候占。
+struct Busy {
+    writer: Connection,
+}
+
+impl Busy {
+    /// `alone`：整个独占着，别的连接连读也不行；不然只是占着写。
+    fn hold(dir: &Path, book: BookId, alone: bool) -> Self {
+        let path = dir.join("books").join(format!("{book}.sqlite"));
+        let writer = Connection::open(path).unwrap();
+        let begin = match alone {
+            true => "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE",
+            false => "BEGIN IMMEDIATE",
+        };
+        writer.execute_batch(begin).unwrap();
+        Self { writer }
+    }
+
+    fn let_go(self) {
+        self.writer.execute_batch("ROLLBACK").unwrap();
+    }
+}
+
+/// 导入时加的说明，编辑也写得出一样的话。
+const NOTE: &str = "作者把这一段和下一段合并了。";
+
+/// 同一本书里两条一样的话，先一条是作者改稿的说明，后一条是编辑写的；另有一条作者自己写的，末尾碰巧带号，
+/// 哪本账里都没有。先一条的账或者标记坏了：只有它查不到归属，后一条照样认回编辑，带号的那条也不挡着收稿。
+#[tokio::test]
+async fn one_broken_row_does_not_take_the_rest_of_the_book_with_it() {
+    let editor = MarkSource::Editor;
+    for broken in ["", "账", "账的编号", "标记", "标记的来源"] {
+        let dir = ai7_tests::new_data_dir();
+        let books = seed(&dir, &[("自拟", "秋夜")]);
+        let word = ["海上有灯塔", "潮水退了", "天快亮了"]
+            .map(|one| format!("<w:p><w:r><w:t>{one}</w:t></w:r></w:p>"));
+        let original = docx(&dir.join("原稿.docx"), &word.concat());
+        let mut book = Exporter::open(fs::read(original).unwrap(), RevisionChoice::AsMarks);
+        book.comment(0, "灯塔", NOTE);
+        book.comment(1, "潮水", NOTE);
+        book.comment(2, "天", "自己记的〔7〕");
+        let built = book.export(ExportOptions::default());
+        let file = dir.join("收回来.docx");
+        fs::write(&file, &built.bytes).unwrap();
+        let sent = built.ledger.iter().filter_map(|row| row.comment.as_ref());
+        let sent: Vec<_> = sent.collect();
+        let name = sent[0].signed_by.clone();
+        let author = MarkSource::Author { name };
+        let known = [&sent[0], &sent[1]].map(|one| word::Exported {
+            number: Some(one.number),
+            para_id: Some(one.hex()),
+            durable_id: Some(one.hex()),
+            signed_by: Some(one.signed_by.clone()),
+            digest: one.digest.clone(),
+        });
+        note_sent(&dir, books[0], known.to_vec());
+
+        let held = Arc::new(DataDir::lock(&dir).unwrap());
+        let shelf = Shelf::open(held, |_| Ok(()));
+        let numbers = [sent[0].number, sent[1].number];
+        let sources = [&author, &editor].map(|one| serde_json::to_string(one).unwrap());
+        shelf
+            .book(books[0])
+            .run(move |write| {
+                for (number, source) in numbers.iter().zip(&sources) {
+                    let put = "INSERT INTO marks (id, manuscript, kind, paragraph, range_start, range_end, quote, body, source)
+                               SELECT e.mark, p.manuscript, 'comment', p.id, 0, 0, '', '', ?2
+                               FROM export_entries AS e, paragraphs AS p WHERE e.comment_number = ?1";
+                    assert_eq!(write.execute(put, params![number, source]).unwrap(), 1);
+                }
+                let free = "DROP TRIGGER export_entries_keep";
+                write.execute(free, []).unwrap();
+                let mark = "(SELECT mark FROM export_entries WHERE comment_number = ?1)";
+                let spoil = match broken {
+                    "账" => "UPDATE export_entries SET paragraph = '坏了' WHERE comment_number = ?1".into(),
+                    "账的编号" => "UPDATE export_entries SET para_id = NULL WHERE comment_number = ?1".into(),
+                    "标记" => format!("UPDATE marks SET format = 9999 WHERE id = {mark}"),
+                    "标记的来源" => format!("UPDATE marks SET source = '坏了' WHERE id = {mark}"),
+                    _ => return Ok(()),
+                };
+                assert_eq!(write.execute(&spoil, [numbers[0]]).unwrap(), 1);
+                Ok(())
+            })
+            .unwrap();
+        shelf.close(|_| Ok(())).unwrap();
+        drop(shelf);
+
+        let mut client = Client::open(options(&dir)).await;
+        let preview = open(&mut client, &file).await.unwrap();
+        let lost = broken.starts_with("账");
+        let own = if lost { 1 } else { 2 };
+        assert_eq!(
+            (preview.comments, preview.own_comments),
+            (3, own),
+            "{broken}"
+        );
+        // 读不出来的那一行告诉编辑：哪本书、哪一次导出的第几条、是账坏还是标记坏。旁边好的一行不算，没有坏的就没有
+        // 这一项。
+        match (broken, &preview.unread_sources) {
+            ("", unread) => assert_eq!(*unread, None),
+            (_, Some(unread)) => {
+                assert_eq!((unread.total, unread.first.len()), (1, 1), "{broken}");
+                let one = &unread.first[0];
+                let why = match lost {
+                    true => UnreadSourceWhy::Entry,
+                    false => UnreadSourceWhy::Mark,
+                };
+                assert_eq!(
+                    (one.book, &*one.title, one.entry, one.why),
+                    (books[0], "自拟", Some(1), why),
+                    "{broken}"
+                );
+                assert!(one.number.is_some(), "{broken}");
+            }
+            (_, None) => panic!("{broken}：坏了的那一行没有告诉编辑"),
+        }
+        let asked = new_book(preview.import, "收回来", RevisionChoice::AsMarks);
+        let receipt = confirm(&mut client, &asked).await.unwrap();
+        client.close().await;
+        let stored = Stored::read(&dir, &receipt);
+        let found = stored
+            .marks
+            .iter()
+            .map(|one| (one.body.clone().unwrap(), &one.source));
+        // 账里查不到的照作者的原话收，末尾的号也留着。
+        let first = if lost {
+            format!("{NOTE}〔1〕")
+        } else {
+            NOTE.into()
+        };
+        let wanted = [
+            (first, &author),
+            (NOTE.into(), &editor),
+            ("自己记的〔7〕〔3〕".into(), &author),
+        ];
+        assert_eq!(found.collect::<Vec<_>>(), wanted, "{broken}");
+    }
+}
+
+/// 同一份收回来的稿子收进两本书：批注和回复各编各的号，不会撞；从哪一本导出去，都还认得哪几个字原来藏着，
+/// 改写过的整条藏着。
+#[tokio::test]
+async fn one_file_taken_in_twice_keeps_its_hidden_words_in_both_books() {
+    let dir = ai7_tests::new_data_dir();
+    let books = seed(&dir, &[("自拟", "秋夜")]);
+    let (bytes, ledger) = said::returned();
+    let file = dir.join("收回来.docx");
+    fs::write(&file, &bytes).unwrap();
+    note_sent(&dir, books[0], ledger);
+
+    let mut client = Client::open(options(&dir)).await;
+    let mut taken = Vec::new();
+    for title in ["头一本", "第二本"] {
+        let preview = open(&mut client, &file).await.unwrap();
+        assert_eq!((preview.comments, preview.own_comments), (3, 3));
+        let asked = new_book(preview.import, title, RevisionChoice::AsMarks);
+        taken.push(confirm(&mut client, &asked).await.unwrap());
+    }
+    client.close().await;
+
+    let mut ids = Vec::new();
+    for receipt in &taken {
+        let mut stored = Stored::read(&dir, receipt);
+        assert!(stored.marks[0].imported.is_none());
+        ids.push(stored.marks[0].id.to_string());
+        ids.extend(stored.marks[0].replies.iter().map(|one| one.id.to_string()));
+        assert_eq!(said::heard(&stored.export(&dir).bytes), said::RETURNED);
+        stored.marks[0].body = Some("密语".into());
+        let now = said::heard(&stored.export(&dir).bytes);
+        assert_eq!(now, ["[密][语]", said::RETURNED[1], said::RETURNED[2]]);
+    }
+    assert_eq!(ids.len(), 6);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 6);
+}
+
+/// 一台上收的稿子，合并到还没有收稿的另一台：批注和回复的号都不变，还认得哪几个字原来藏着。
+#[tokio::test]
+async fn a_manuscript_merged_into_another_library_keeps_its_hidden_words() {
+    let dir = ai7_tests::new_data_dir();
+    let books = seed(&dir, &[("自拟", "秋夜")]);
+    let (bytes, ledger) = said::returned();
+    let file = dir.join("收回来.docx");
+    fs::write(&file, &bytes).unwrap();
+    note_sent(&dir, books[0], ledger);
+    let manuscript = ManuscriptId::random();
+    let create = ActOp::CreateBook(CreateBook {
+        book: BookId::random(),
+        manuscript,
+        info: BookInfo {
+            title: "先建的书".into(),
+            number: None,
+            series: None,
+            volume: None,
+            stage: None,
+        },
+        people: vec![],
+    });
+    let package = ai7_tests::new_data_dir().join("整库.zip");
+    let mut client = Client::open(options(&dir)).await;
+    client.act(create).await.unwrap();
+    back_up(&mut client, &package).await;
+    client.close().await;
+
+    let (mut here, mut there) = (Machine::empty(), Machine::empty());
+    for one in [&mut here, &mut there] {
+        one.restore(&package, BackupScope::Library).unwrap();
+        one.close();
+    }
+    let mut client = Client::open(options(&there.dir)).await;
+    let preview = open(&mut client, &file).await.unwrap();
+    let asked = ConfirmImport {
+        import: preview.import,
+        into: ImportInto::EmptyBook { manuscript },
+        revisions: RevisionChoice::AsMarks,
+    };
+    let receipt = confirm(&mut client, &asked).await.unwrap();
+    client.close().await;
+    let ids = |dir: &Path| {
+        let mark = Stored::read(dir, &receipt).marks.remove(0);
+        let replies: Vec<ReplyId> = mark.replies.iter().map(|one| one.id).collect();
+        (mark.id, replies)
+    };
+    let before = ids(&there.dir);
+
+    here.start();
+    there.start();
+    here.merge(&there.backup(Scope::Library), None);
+    here.close();
+    there.close();
+    assert_eq!(ids(&here.dir), before);
+    let mut stored = Stored::read(&here.dir, &receipt);
+    assert_eq!(said::heard(&stored.export(&here.dir).bytes), said::RETURNED);
+    stored.marks[0].body = Some("密语".into());
+    let now = said::heard(&stored.export(&here.dir).bytes);
+    assert_eq!(now, ["[密][语]", said::RETURNED[1], said::RETURNED[2]]);
 }
 
 /// 一段字也没有的文件也导得进来。

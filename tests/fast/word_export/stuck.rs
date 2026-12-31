@@ -6,16 +6,17 @@ use ai7_docx::{
     export::{Built, ExportOptions, Lost},
     import::RevisionChoice::{AsMarks, IntoText},
 };
-use ai7_protocol::ops::marks::{MarkKind, MarkState};
+use ai7_protocol::ops::marks::{MarkKind, MarkSource, MarkState};
 
 use super::{
     Book,
-    make::{para, plain, run},
+    make::{bold, docx, para, plain, run},
     places::{
         ALL, BODY, HIDDEN, SHOWN, by, comments, del, export, footnotes, image, ins, named, note,
         noted, open, part,
     },
-    reader::{self, View, laid},
+    reader::{self, View, dressed, laid},
+    veils::check,
 };
 
 /// 不带建议，编辑的改动记成修订。
@@ -1227,4 +1228,39 @@ fn a_short_first_piece_takes_its_comment_along() {
             assert_eq!(found[4], "‹1是1›^1船", "{found:?}");
         }
     }
+}
+
+/// 注音只动了一半的，没动的那几个字另写，粗体照它自己原来的：前面有个一样的字也不能拿错。
+#[test]
+fn half_a_ruby_word_keeps_its_own_bold() {
+    let words = format!("{}{}", run("船灯"), bold("船"));
+    let ruby = ruby("灯塔").replace(&run("灯塔"), &words);
+    let body = para(&format!("{}{ruby}{}", run("那"), run("呢。")));
+    let heavy = |book: &Book| {
+        let built = check(book, SHOWN).unwrap();
+        let all = dressed(&built.bytes, View::Accept).concat();
+        all.iter()
+            .map(|one| (one.letter, one.bold))
+            .collect::<Vec<_>>()
+    };
+    let wanted = |tail: &str| {
+        let plain = |one| (one, false);
+        let mut all = vec![plain('那'), plain('塔'), ('船', true)];
+        all.extend(tail.chars().map(plain));
+        all
+    };
+    // 后面的字也换了，挨着谁就认不出来了：两个“船”，前一个不粗。直接改字的，留下的是哪一个单看文字
+    // 说不准，不在这里考。
+    for (tail, new) in [("呢。", None), ("吗？", Some("吗？"))] {
+        let mut book = Book::open(docx(&body, &[]), IntoText);
+        assert!(book.paragraphs[0].text.contains("船灯船"));
+        if let Some(new) = new {
+            book.replace(0, "呢。", new);
+        }
+        book.suggest(0, "船灯", "塔").source = MarkSource::Editor;
+        assert_eq!(heavy(&book), wanted(tail), "{tail}");
+    }
+    let mut book = Book::open(docx(&body, &[]), IntoText);
+    book.replace(0, "船灯", "塔");
+    assert_eq!(heavy(&book), wanted("呢。"));
 }

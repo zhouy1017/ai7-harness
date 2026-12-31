@@ -195,6 +195,65 @@ fn hidden_words_are_listed_one_by_one_and_kept() {
     );
 }
 
+/// 自动颜色在深的底色上显示成白的，看得见，也盖得掉样式里的白字；只有黑色的突出显示上它还是黑的。真 Word 里量过。
+#[test]
+fn automatic_colour_is_only_lost_on_a_black_highlight() {
+    let black = "w:val=\"clear\" w:color=\"auto\" w:fill=\"000000\"";
+    let (auto, lit) = (
+        "<w:color w:val=\"auto\"/>",
+        "<w:highlight w:val=\"black\"/>",
+    );
+    let white = "<w:pPr><w:pStyle w:val=\"White\"/></w:pPr>";
+    let run = |look: &str, text: &str| format!("<w:r><w:rPr>{look}</w:rPr><w:t>{text}</w:t></w:r>");
+    let body = [
+        format!(
+            "<w:p><w:pPr><w:shd {black}/></w:pPr>{}</w:p>",
+            run("", "深底")
+        ),
+        format!(
+            "<w:p><w:pPr><w:shd {black}/></w:pPr>{}</w:p>",
+            run(auto, "写明")
+        ),
+        format!("<w:p>{}</w:p>", run(&format!("<w:shd {black}/>"), "底纹")),
+        format!("<w:p>{white}{}{}</w:p>", run(auto, "黑字"), run("", "白字")),
+        format!("<w:p>{white}{}</w:p>", run(lit, "反白")),
+        format!(
+            "<w:p>{}{}</w:p>",
+            run(lit, "涂一"),
+            run(&format!("{auto}{lit}"), "涂二")
+        ),
+    ];
+    let space = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    let styles = "<w:style w:type=\"paragraph\" w:styleId=\"White\"><w:name w:val=\"白段\"/>\
+                  <w:rPr><w:color w:val=\"FFFFFF\"/></w:rPr></w:style>";
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, xml) in [
+        (
+            "word/document.xml",
+            format!("<w:document {space}><w:body>{}</w:body></w:document>", body.concat()),
+        ),
+        ("word/styles.xml", format!("<w:styles {space}>{styles}</w:styles>")),
+        (
+            "word/_rels/document.xml.rels",
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+             <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+                .to_string(),
+        ),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
+    let preview = import::open("a.docx", &zip.finish().unwrap().into_inner()).unwrap();
+    let found = preview
+        .issues()
+        .into_iter()
+        .filter_map(|one| match one.kind {
+            import::ImportIssueKind::HiddenText { .. } => Some(one.excerpt),
+            _ => None,
+        });
+    assert_eq!(found.collect::<Vec<_>>(), ["白字", "涂一涂二"]);
+}
+
 /// 最简单的读法：正文里 `w:t` 的字接起来，制表符当空格，换行不算，图形里的不取。
 /// 不用被测的读法，自己读一遍才比得出少了什么。
 fn bare_words(file: &[u8]) -> String {
