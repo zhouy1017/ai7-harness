@@ -379,7 +379,7 @@ fn comments_this_machine_exported_are_recognised() {
         // 编号相同、文字不同：不认。
         row(3, "样例编辑", "这里改过了。"),
     ];
-    preview.mark_own(&ledger, digest);
+    preview.mark_own(&ledger, |_| false, digest);
     assert_eq!(preview.summary(import_id()).own_comments, 2);
     let marked = marked(&preview);
     let own: Vec<_> = marked

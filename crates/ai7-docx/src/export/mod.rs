@@ -10,8 +10,11 @@
 mod again;
 mod build;
 mod check;
+mod circle;
+mod claim;
 mod compose;
 mod copies;
+mod dress;
 mod flatten;
 mod leaves;
 mod marks;
@@ -19,13 +22,19 @@ mod package;
 mod pair;
 mod plan;
 mod printed;
+mod said;
 mod save;
+mod seen;
+mod veil;
+mod ways;
 mod write;
 mod xml;
 
+use std::collections::HashMap;
+
 use ai7_protocol::{
     error::BlockedAt,
-    ids::{BundleId, MarkId, ParagraphId},
+    ids::{BundleId, MarkId, ParagraphId, ReplyId, SourceId},
     ops::{
         import::RevisionChoice,
         manuscript::{Anchor, Part, TableCell},
@@ -40,6 +49,9 @@ pub use save::save;
 
 #[cfg(doc)]
 use crate::model::PARSER;
+
+/// 带不出去的标记，原文给编辑看几个字。
+pub const OPENING: usize = 40;
 
 /// 稿件里现在的一段。交进来时照稿件的先后：正文，脚注，尾注。
 #[derive(Clone, PartialEq, Eq)]
@@ -107,6 +119,9 @@ pub enum Which {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Reply {
+    /// 原件里带来的，是 [`old_reply`](crate::import::old_reply) 算的那个号；收的时候去掉了短号的，是
+    /// [`own_reply`](crate::import::own_reply) 算的。
+    pub id: ReplyId,
     pub author: String,
     pub body: String,
     pub at: i64,
@@ -116,6 +131,9 @@ pub struct Reply {
 pub struct Request<'a> {
     /// 最后一稿的原件；旧版 .doc 给转换出来的那一份。
     pub original: &'a [u8],
+    /// 收下这一稿时的来源号。收回来的自己的批注和回复照它认是原件里的哪一条，见
+    /// [`own_mark`](crate::import::own_mark)。
+    pub source: SourceId,
     /// 这一稿是哪一版读文件的程序读的。
     pub parser: u32,
     /// 导入时带修订和批注的稿子是怎么带进来的。
@@ -144,6 +162,8 @@ pub struct Built {
     pub edits: u32,
     /// 带不出去或者换了带法的标记。
     pub left_out: Vec<(MarkId, LeftOut)>,
+    /// 稿子里有藏着的字的，这些标记圈着的原文引给人看时这样说。没有列的，照标记里存着的引。
+    pub unsaid: HashMap<MarkId, String>,
     /// 原件里的批注，圈着的字或所在的文本框没有了，一起去掉了。并入正文的稿子里它没有标记，
     /// 只能这样说。一个字也没有的脚注、尾注，注号没地方放的，也在这里说。
     pub lost: Vec<Lost>,

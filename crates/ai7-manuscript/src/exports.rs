@@ -297,32 +297,53 @@ const ENTRIES: &str = concat!(
 );
 /// 账是一笔一笔查的，不按批注的编号查：各家软件存盘以后，留下的编号不一定是哪几种。
 const COMMENTS: &str = concat!(
-    entry_columns!(),
+    "SELECT e.mark, e.reply, e.paragraph, e.comment_number, e.para_id, e.durable_id,
+            e.short_code, e.signed_by, e.signed_at, e.comment_hash, e.quote, e.before, e.after,
+            e.removed, e.inserted, x.at, x.number, e.place FROM ",
     "exports AS x CROSS JOIN export_entries AS e ON e.export = x.id
      WHERE x.manuscript = ?1 AND e.comment_number IS NOT NULL ORDER BY x.at, x.id, e.place"
 );
 
-/// 一次导出的每一行，照记的先后。
+/// 一次导出的每一行，照记的先后。遇到头一行读不懂的就停。
 pub fn entries(connection: &Connection, export: ExportId) -> Result<Vec<Entry>, ServiceError> {
-    listed(connection, ENTRIES, &export.to_string())
+    let mut query = connection.prepare_cached(ENTRIES).map_err(unreadable)?;
+    let mut rows = query.query([export.to_string()]).map_err(unreadable)?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next().map_err(unreadable)? {
+        all.push(read(row)?);
+    }
+    Ok(all)
+}
+
+/// 历次导出带出去的批注里的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// 读得懂的是账；读不懂的是为什么。
+    pub entry: Result<Entry, ServiceError>,
+    /// 是哪一次导出的（时间和导出号）、那一次里的第几条（从 0 数）。连这几样也读不出来的没有。
+    pub at: Option<i64>,
+    pub number: Option<String>,
+    pub place: Option<u32>,
 }
 
 /// 这部稿件历次导出带出去的批注，先导的在前。导入时拿它认出哪些批注是自己写的。
 ///
-/// 同一稿本导出过两次的，同一条批注就有两行，编号和摘要都一样。
+/// 同一稿本导出过两次的，同一条批注就有两行，编号和摘要都一样。坏了、再读也读不懂的一行不让别的行跟着认不回来：
+/// 一行一行给，读不懂的说是哪一次导出的第几条，由用的人告诉编辑。库一时读不成的照样报错。
 pub fn comments(
     connection: &Connection,
     manuscript: ManuscriptId,
-) -> Result<Vec<Entry>, ServiceError> {
-    listed(connection, COMMENTS, &manuscript.to_string())
-}
-
-fn listed(connection: &Connection, sql: &str, of: &str) -> Result<Vec<Entry>, ServiceError> {
-    let mut query = connection.prepare_cached(sql).map_err(unreadable)?;
-    let mut rows = query.query([of]).map_err(unreadable)?;
+) -> Result<Vec<Listed>, ServiceError> {
+    let mut query = connection.prepare_cached(COMMENTS).map_err(unreadable)?;
+    let mut rows = query.query([manuscript.to_string()]).map_err(unreadable)?;
     let mut all = Vec::new();
     while let Some(row) = rows.next().map_err(unreadable)? {
-        all.push(read(row)?);
+        all.push(Listed {
+            entry: read(row),
+            at: row.get::<_, Option<i64>>(15).ok().flatten(),
+            number: row.get::<_, Option<String>>(16).ok().flatten(),
+            place: row.get::<_, Option<u32>>(17).ok().flatten(),
+        });
     }
     Ok(all)
 }
@@ -458,7 +479,17 @@ mod tests {
         assert_eq!(entries(&reader, first.id).unwrap(), one);
         assert_eq!(get(&reader, ExportId::random()).unwrap(), None);
         let sent = [&one[..2], &two[..2]].concat();
-        assert_eq!(comments(&reader, manuscript).unwrap(), sent);
+        let listed = comments(&reader, manuscript).unwrap();
+        // 每一行都带着是哪一次导出的第几条。
+        assert!(
+            listed
+                .iter()
+                .all(|one| one.at.is_some() && one.number.is_some())
+        );
+        let places: Vec<_> = listed.iter().map(|one| one.place).collect();
+        assert!(places.iter().all(Option::is_some), "{places:?}");
+        let read: Vec<Entry> = listed.into_iter().map(|one| one.entry.unwrap()).collect();
+        assert_eq!(read, sent);
     }
 
     /// 文件写好、记账以前断了，或者答复丢了，都拿同一个号再来：账只有一笔，是最先记的那一笔。
